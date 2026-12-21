@@ -3,6 +3,9 @@ declare(strict_types=1);
 
 namespace WebCareProScanner\System;
 
+use WebCareProScanner\Security\VaultCredentials;
+use WebCareProScanner\Security\VaultKeyring;
+
 if (!defined('ABSPATH')) {
     exit;
 }
@@ -21,7 +24,6 @@ class SettingsManager {
     /**
      * Tracks whether SecretVault persistence failed while sanitizing targeted allowlist rules.
      */
-    private static bool $last_webhook_secret_store_failed = false;
 
     /**
      * Structured diagnostic metadata for the most recent save/undo/reset failure.
@@ -121,12 +123,16 @@ class SettingsManager {
      * @return array{cache_key: string, table_name: string, schema_name: string|null}|null
      */
     private static function resolve_options_table_identity(): ?array {
-        global $wpdb;
-        if (!($wpdb instanceof \wpdb) || !isset($wpdb->options) || !is_string($wpdb->options)) {
+        $wpdb = $GLOBALS['wpdb'] ?? null;
+        if (!is_object($wpdb) || !isset($wpdb->options) || !is_string($wpdb->options)) {
             return null;
         }
 
         $raw_table = $wpdb->options;
+        $raw_dbname = $wpdb->dbname ?? '';
+        if (!$wpdb instanceof \wpdb) {
+            return null;
+        }
         if ($raw_table === '' || str_contains($raw_table, "\0") || preg_match('/\s/', $raw_table) === 1) {
             return null;
         }
@@ -135,7 +141,7 @@ class SettingsManager {
         $table_name = $raw_table;
         if (str_contains($raw_table, '.')) {
             $parts = explode('.', $raw_table, 2);
-            $s_part = self::unquote_sql_identifier((string) ($parts[0] ?? ''));
+            $s_part = self::unquote_sql_identifier($parts[0]);
             $t_part = self::unquote_sql_identifier((string) ($parts[1] ?? ''));
             if ($s_part === null || $t_part === null || str_contains($t_part, '.')) {
                 return null;
@@ -152,7 +158,6 @@ class SettingsManager {
 
         $db_id = $schema_name;
         if ($db_id === null) {
-            $raw_dbname = $wpdb->dbname ?? '';
             if (!is_string($raw_dbname)) {
                 return null;
             }
@@ -438,6 +443,8 @@ class SettingsManager {
     /**
      * Safely renew an active, unexpired mutation lock owned by $token via atomic SQL compare-and-swap
      * with database-level expiry enforcement. Refuses renewal if already expired or owned by another token.
+     *
+     * @phpstan-impure A lease can expire or change hands between two renewals.
      */
     public static function renew_mutation_lock(string $token, int $ttl = self::MUTATION_LOCK_TTL): bool {
         if ($token === '' || $ttl <= 0) {
@@ -670,7 +677,7 @@ class SettingsManager {
             }
 
             $serialized = (string) maybe_serialize($value);
-            $autoload_val = ($autoload === 'yes' || $autoload === true) ? 'yes' : 'no';
+            $autoload_val = ($autoload === 'yes') ? 'yes' : 'no';
             $res = \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::run_internal_query(
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                 static fn() => $wpdb->query(
@@ -708,7 +715,7 @@ class SettingsManager {
         if ($existed && $existing === $value && empty($GLOBALS['wp_mock_update_option_failures'][$option])) {
             return true;
         }
-        return \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option($option, $value, ($autoload === 'yes' || $autoload === true));
+        return \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option($option, $value, ($autoload === 'yes'));
     }
 
     /**
@@ -994,7 +1001,7 @@ class SettingsManager {
                     return false;
                 }
                 $committed = true;
-                $committed_writes = is_array(self::$active_tx_writes) ? self::$active_tx_writes : [];
+                $committed_writes = self::$active_tx_writes;
             } finally {
                 self::$active_tx_writes = null;
                 if (!$committed) {
@@ -1043,7 +1050,7 @@ class SettingsManager {
                 }
                 return false;
             }
-            $committed_writes = is_array(self::$active_tx_writes) ? self::$active_tx_writes : [];
+            $committed_writes = self::$active_tx_writes;
         } finally {
             self::$active_tx_writes = null;
         }
@@ -1176,7 +1183,7 @@ class SettingsManager {
             'scan_nist_cve_audit_enabled'    => false, // Opt-in: Query NIST NVD 2.0 during Quick/Complete/Custom scans
 
             // 4b. 100% Privacy-First Strict Local Mode & Per-Channel Outbound Opt-Ins
-            'privacy_strict_local_mode'           => true,  // Zero outbound bytes leave the server by default
+            'privacy_strict_local_mode'           => true,  // Optional plugin connections start disabled.
             'privacy_allow_selective_intel'       => false, // Opt-in k-anonymous Ed25519 stack hash shards from GitHub Pages
             'selective_intel_auto_delta'          => true,  // Async delta sync on plugin/theme update when channel is enabled
             'privacy_allow_wp_org_checksums'      => false, // api.wordpress.org / downloads.wordpress.org / SVN
@@ -1643,7 +1650,8 @@ class SettingsManager {
         return array_values(array_unique($valid));
     }
 
-    public static function sanitize_targeted_allowlist_rules(mixed $rules): array {
+    public static function sanitize_targeted_allowlist_rules(mixed $rules, ?bool &$secret_failed = null): array {
+        $secret_failed = false;
         if (is_string($rules)) {
             $parsed = json_decode($rules, true);
         } elseif (is_array($rules)) {
@@ -1756,7 +1764,7 @@ class SettingsManager {
             if ($raw_secret !== '') {
                 $ref = $clean_rule['webhook_secret_ref'] !== '' ? $clean_rule['webhook_secret_ref'] : 'wcp_wh_sec_' . $clean_rule['id'];
                 if (!\WebCareProScanner\Firewall\Core\AllowlistManager::store_webhook_secret($ref, $raw_secret)) {
-                    self::$last_webhook_secret_store_failed = true;
+                    $secret_failed = true;
                     continue;
                 }
                 $clean_rule['webhook_secret_ref'] = $ref;
@@ -1807,7 +1815,6 @@ class SettingsManager {
             'webcareproscan_audit_behavioral_baseline'      => 'allowed',
             'webcareproscan_get_containment_status'         => 'allowed',
             'webcareproscan_list_staged_actions'            => 'allowed',
-            'webcareproscan_whitelist_finding'              => 'confirmation_required',
             'webcareproscan_rollback_remediation'           => 'confirmation_required',
             'webcareproscan_deploy_virtual_patch'           => 'confirmation_required',
             'webcareproscan_quarantine_file'                => 'confirmation_required',
@@ -2044,13 +2051,72 @@ class SettingsManager {
      * @return array<string, mixed>|false
      */
     public static function save_settings(array $input, bool $record_snapshot = true): array|false {
+        return self::save_settings_at_revision($input, null, $record_snapshot);
+    }
+
+    /** Publish sealed credential changes and the data keyring in the same fenced transaction. */
+    public static function publish_vault_rotation(string $expected, string $ring, array $before, array $after): bool {
+        if (is_multisite() || !current_user_can('manage_options') || get_current_user_id() < 1
+            || array_keys($before) !== array_keys($after) || array_diff(array_keys($after), VaultCredentials::OPTIONS)) {
+            return false;
+        }
+        VaultKeyring::key(null, $ring);
+        $lock = self::acquire_mutation_lock();
+        if ($lock === null) {
+            return false;
+        }
+        try {
+            $revision = self::read_raw_revision();
+            $touched = array_merge([VaultKeyring::OPTION, VaultKeyring::INITIALIZED, self::OPTION_REVISION_KEY], array_keys($after));
+            return self::execute_fenced_transaction($lock, $revision, static function () use ($expected, $ring, $before, $after, $revision): bool {
+                if (!current_user_can('manage_options') || self::transactional_read_option_for_update(VaultKeyring::OPTION, '') !== $expected) {
+                    return false;
+                }
+                $current = [];
+                $stored = VaultCredentials::read(static function (string $key) use (&$current) {
+                    $current[$key] = self::transactional_read_option_for_update($key);
+                    return $current[$key];
+                });
+                if ($stored !== $before) {
+                    return false;
+                }
+                foreach ($after as $name => $value) {
+                    if (is_array($value) && (!is_array($stored[$name]) || array_keys($value) !== array_keys($stored[$name]))) {
+                        return false;
+                    }
+                    // Preserve unrelated settings, including a newer non-secret edit.
+                    $next = is_array($value) ? array_replace($current[$name], $value) : $value;
+                    if (!self::transactional_upsert_option($name, $next)) {
+                        return false;
+                    }
+                }
+                return self::transactional_upsert_option(VaultKeyring::OPTION, $ring)
+                    && self::transactional_upsert_option(VaultKeyring::INITIALIZED, '1')
+                    && self::transactional_upsert_option(self::OPTION_REVISION_KEY, $revision + 1);
+            }, $touched);
+        } finally {
+            self::release_mutation_lock($lock);
+        }
+    }
+
+    /** Apply a draft under the normal write lock, optionally requiring a specific saved revision. */
+    public static function save_settings_at_revision(array $input, ?int $expected_revision, bool $record_snapshot = true): array|false {
         self::$last_save_error = null;
+        foreach ($input as $key => $value) {
+            if (is_string($key) && ($key === 'privacy_strict_local_mode' || str_starts_with($key, 'privacy_allow_')) && !is_bool($value)) {
+                self::set_last_save_error('invalid_privacy_choice', __('Choose on or off for each privacy setting.', 'webcare-pro-security'));
+                return false;
+            }
+        }
         $lock_token = self::acquire_mutation_lock();
         if ($lock_token === null) {
             return false;
         }
 
         try {
+            if (!self::revision_matches($expected_revision)) {
+                return false;
+            }
             return self::save_settings_locked($input, $lock_token, $record_snapshot);
         } catch (\Throwable $e) {
             $msg = $e->getMessage();
@@ -2063,6 +2129,15 @@ class SettingsManager {
         } finally {
             self::release_mutation_lock($lock_token);
         }
+    }
+
+    /** Check the owner's snapshot while holding the same lock as the write. */
+    private static function revision_matches(?int $expected): bool {
+        if ($expected === null || $expected === self::read_raw_revision()) {
+            return true;
+        }
+        self::set_last_save_error('revision_conflict', __('Settings changed in another window. Review the saved values before saving your edits.', 'webcare-pro-security'));
+        return false;
     }
 
     /**
@@ -2086,7 +2161,6 @@ class SettingsManager {
             return false;
         }
 
-        self::$last_webhook_secret_store_failed = false;
 
         if (function_exists('wp_cache_delete')) {
             wp_cache_delete(self::OPTION_KEY, 'options');
@@ -2220,22 +2294,12 @@ class SettingsManager {
         $clean['scan_nist_cve_audit_enabled'] = !empty($merged['scan_nist_cve_audit_enabled']);
 
         // 4b. 100% Privacy-First Strict Local Mode & Per-Channel Outbound Opt-Ins
-        $clean['privacy_strict_local_mode']           = array_key_exists('privacy_strict_local_mode', $merged) ? !empty($merged['privacy_strict_local_mode']) : true;
-        $clean['privacy_allow_selective_intel']       = !empty($merged['privacy_allow_selective_intel']);
-        $clean['selective_intel_auto_delta']          = array_key_exists('selective_intel_auto_delta', $merged) ? !empty($merged['selective_intel_auto_delta']) : true;
-        $clean['privacy_allow_wp_org_checksums']      = !empty($merged['privacy_allow_wp_org_checksums']);
-        $clean['privacy_allow_cve_bulk_feed']         = !empty($merged['privacy_allow_cve_bulk_feed']);
-        $clean['privacy_allow_wpvuln_lookup']         = !empty($merged['privacy_allow_wpvuln_lookup']);
-        $clean['privacy_allow_threat_intel_ip']       = !empty($merged['privacy_allow_threat_intel_ip']);
-        $clean['privacy_allow_crawler_feeds']         = !empty($merged['privacy_allow_crawler_feeds']);
-        $clean['privacy_allow_hibp_range']            = !empty($merged['privacy_allow_hibp_range']);
-        $clean['privacy_allow_self_defense_manifest'] = !empty($merged['privacy_allow_self_defense_manifest']);
-        $clean['privacy_allow_cloudflare_edge']       = !empty($merged['privacy_allow_cloudflare_edge']);
-        $clean['privacy_allow_ai_byok']               = !empty($merged['privacy_allow_ai_byok']);
-        $clean['privacy_allow_user_webhooks']         = !empty($merged['privacy_allow_user_webhooks']);
-        $clean['privacy_allow_site_diagnostics']      = !empty($merged['privacy_allow_site_diagnostics']);
-        $clean['privacy_allow_visitor_dns']           = !empty($merged['privacy_allow_visitor_dns']);
-        $clean['privacy_allow_plugin_email']          = !empty($merged['privacy_allow_plugin_email']);
+        $clean['privacy_strict_local_mode'] = ($merged['privacy_strict_local_mode'] ?? null) !== false;
+        foreach (\WebCareProScanner\Core\PrivacyGate::get_channel_catalog() as $channel) {
+            $key = $channel['setting_key'];
+            $clean[$key] = ($merged[$key] ?? null) === true;
+        }
+        $clean['selective_intel_auto_delta'] = array_key_exists('selective_intel_auto_delta', $merged) ? !empty($merged['selective_intel_auto_delta']) : true;
 
         // 5. Exclusions & Ignore Rules
         $clean['excluded_paths']           = sanitize_textarea_field($merged['excluded_paths'] ?? $defaults['excluded_paths']);
@@ -2360,7 +2424,8 @@ class SettingsManager {
 
         // Targeted User-Agent, Endpoint & IP Allowlist Rules
         $raw_targeted = $merged['waf_targeted_allowlist_rules'] ?? '[]';
-        $clean_targeted = self::sanitize_targeted_allowlist_rules($raw_targeted);
+        $secret_failed = null;
+        $clean_targeted = self::sanitize_targeted_allowlist_rules($raw_targeted, $secret_failed);
         $clean['waf_targeted_allowlist_rules']    = wp_json_encode($clean_targeted);
 
         $clean['waf_block_forbidden_usernames']   = !empty($merged['waf_block_forbidden_usernames']);
@@ -2754,8 +2819,7 @@ class SettingsManager {
             $clean = array_merge($clean, \WebCareProScanner\Core\ModuleRegistry::sanitize_module_settings($merged, $current, $input));
         }
 
-        if (self::$last_webhook_secret_store_failed) {
-            self::$last_webhook_secret_store_failed = false;
+        if ($secret_failed) {
             self::set_last_save_error(
                 'webhook_secret_store_failed',
                 __('Failed to encrypt and store targeted allowlist webhook signing secret in SecretVault.', 'webcare-pro-security')
@@ -2891,7 +2955,7 @@ class SettingsManager {
                 if ($is_firewall) {
                     // Determine user-friendly description if single rule was toggled
                     $current_user = wp_get_current_user();
-                    $user_login = ($current_user && $current_user->exists()) ? $current_user->user_login : 'admin';
+                    $user_login = $current_user->exists() ? $current_user->user_login : 'admin';
                     $ip = class_exists('\WebCareProScanner\Firewall\FirewallEngine')
                         ? \WebCareProScanner\Firewall\FirewallEngine::get_client_ip()
                         : (isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '127.0.0.1');
@@ -3155,7 +3219,7 @@ class SettingsManager {
         $now_utc = time();
         $time_str = !empty($settings['schedule_time']) ? $settings['schedule_time'] : '02:00';
         $parts = explode(':', $time_str);
-        $target_hour = isset($parts[0]) ? (int) $parts[0] : 2;
+        $target_hour = (int) $parts[0];
         $target_minute = isset($parts[1]) ? (int) $parts[1] : 0;
 
         // Use WordPress site timezone for clean datetime arithmetic
@@ -3220,13 +3284,13 @@ class SettingsManager {
      *
      * @return array<string, mixed>
      */
-    public static function import_settings(array $payload): array {
+    public static function import_settings(array $payload, ?int $expected_revision = null): array {
         if (empty($payload['settings']) || !is_array($payload['settings'])) {
             throw new \Exception(esc_html__('Invalid settings backup file format.', 'webcare-pro-security'));
         }
 
-        $saved = self::save_settings($payload['settings']);
-        if ($saved === false || !is_array($saved)) {
+        $saved = self::save_settings_at_revision($payload['settings'], $expected_revision);
+        if ($saved === false) {
             throw new \RuntimeException(esc_html__('Unable to apply imported settings due to concurrent lock contention or storage failure.', 'webcare-pro-security'));
         }
         return $saved;
@@ -3237,7 +3301,7 @@ class SettingsManager {
      *
      * @return array<string, mixed>|false
      */
-    public static function reset_defaults(): array|false {
+    public static function reset_defaults(?int $expected_revision = null): array|false {
         self::$last_save_error = null;
         $lock_token = self::acquire_mutation_lock();
         if ($lock_token === null) {
@@ -3245,6 +3309,9 @@ class SettingsManager {
         }
 
         try {
+            if (!self::revision_matches($expected_revision)) {
+                return false;
+            }
             $baseline_revision = self::read_raw_revision();
             $current = get_option(self::OPTION_KEY, []);
             $current = is_array($current) ? $current : [];
@@ -3649,13 +3716,14 @@ class SettingsManager {
                 }
             }
 
-            // Merge restored non-secret settings with active secrets
-            $merged_restoration = array_merge($restored_subset, $active_secrets);
+            // Undo restores only non-secret input. The normal partial-save path retains the
+            // current sealed values without treating ciphertext as a new credential.
+            $merged_restoration = array_diff_key($restored_subset, array_flip(self::SECRET_KEYS));
 
             // Phase 1: Apply restoration directly via private lock-aware save_settings_locked() without mutating snapshot history yet
             $expected_clean = null;
             $saved = self::save_settings_locked($merged_restoration, $lock_token, false, $expected_clean);
-            if ($saved === false || (function_exists('is_wp_error') && is_wp_error($saved)) || !is_array($saved) || !is_array($expected_clean)) {
+            if ($saved === false || !is_array($expected_clean)) {
                 return [
                     'success'             => false,
                     'message'             => __('Settings undo failed: unable to persist restored settings.', 'webcare-pro-security'),
@@ -3673,11 +3741,11 @@ class SettingsManager {
 
             $raw_persisted = get_option(self::OPTION_KEY, []);
             $read_back = self::get_settings();
-            if (!is_array($raw_persisted) || empty($raw_persisted) || !is_array($read_back) || empty($read_back)) {
+            if (!is_array($raw_persisted) || empty($raw_persisted) || empty($read_back)) {
                 return [
                     'success'             => false,
                     'message'             => __('Settings undo verification failed: unable to read back restored state.', 'webcare-pro-security'),
-                    'settings'            => is_array($read_back) ? $read_back : [],
+                    'settings'            => $read_back,
                     'snapshots_remaining' => count($snapshots),
                 ];
             }
@@ -3995,10 +4063,7 @@ class SettingsManager {
         }
 
         // Tokenize PHP to inspect actual AST tokens
-        $tokens = @token_get_all($normalized_content);
-        if (!is_array($tokens)) {
-            return false;
-        }
+        $tokens = token_get_all($normalized_content);
 
         $allowed_token_ids = [
             T_OPEN_TAG,

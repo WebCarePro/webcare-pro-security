@@ -26,51 +26,13 @@ final class FirewallTelemetryService {
      * Get statistics & summary of firewall activity
      */
     public static function get_status(): array {
+        $revision = SettingsManager::get_settings_revision();
         $settings = SettingsManager::get_settings();
         $env = FirewallEngine::detect_environment();
 
-        $total_blocks = 0;
-        $blocks_24h   = 0;
-        $blocks_today = 0;
-        $unique_ips   = 0;
-        $top_rules    = [];
-
-        // 1. Fetch aggregate metrics scoped strictly to TODAY's single partition file to eliminate multi-month JSON scan overhead
-        $today_file   = WafFileLogger::get_storage_dir() . DIRECTORY_SEPARATOR . WafFileLogger::get_daily_filename();
-        $today_exists = file_exists($today_file);
-
-        if ($today_exists) {
-            $file_stats   = WafFileLogger::get_log_stats('today');
-            $blocks_today = (int) ($file_stats['blocked_24h'] ?? 0);
-            $unique_ips   = (int) ($file_stats['unique_attack_ips'] ?? 0);
-            $top_rules    = array_slice($file_stats['top_categories'] ?? [], 0, 5);
-        }
-
-        // Fast O(1) lifetime persistent counter via Vault JSON (zero SQL overhead)
-        $vault_stats      = \WebCareProScanner\Firewall\Core\WafVaultManager::get_stats_summary();
-        $lifetime_counter = $vault_stats['lifetime_blocked'];
-        if ($lifetime_counter < $blocks_today) {
-            $lifetime_counter = $blocks_today;
-        }
-
-        $total_blocks = $lifetime_counter;
-        $blocks_24h   = $blocks_today;
-
-        // 2. Fallback to Zero-MySQL SqliteVault ring metrics if today's daily file is absent
-        if (!$today_exists) {
-            $vault_total = \WebCareProScanner\Vault\SqliteVault::countWafEvents('blocked');
-            $vault_24h   = \WebCareProScanner\Vault\SqliteVault::countWafEvents('blocked', gmdate('Y-m-d H:i:s', time() - 86400));
-            if ($vault_total > $total_blocks) {
-                $total_blocks = $vault_total;
-            }
-            if ($vault_24h > $blocks_24h) {
-                $blocks_24h   = $vault_24h;
-                $blocks_today = $vault_24h;
-            }
-        }
-
+        $stats = WafFileLogger::get_log_stats('today');
         $active_mode = 'disabled';
-        if (!empty($settings['waf_enabled'])) {
+        if (!empty($settings['waf_enabled']) && ($settings['waf_mode'] ?? '') !== 'disabled') {
             if (($settings['waf_mode'] ?? 'enabled') === 'learning') {
                 $active_mode = 'learning';
             } elseif (!empty($settings['waf_complementary_mode']) && $env['has_coexisting_waf']) {
@@ -81,17 +43,15 @@ final class FirewallTelemetryService {
         }
 
         return [
-            'enabled'            => !empty($settings['waf_enabled']),
+            'revision'           => $revision,
+            'enabled'            => $active_mode !== 'disabled',
             'mode'               => $settings['waf_mode'] ?? 'enabled',
             'active_mode'        => $active_mode,
             'environment'        => $env,
-            'total_blocks'       => $total_blocks,
-            'blocks_24h'         => $blocks_24h,
-            'blocks_today'       => $blocks_today,
-            'today_date'         => current_time('M j, Y'),
-            'today_date_full'    => current_time('F j, Y'),
-            'unique_attack_ips'  => $unique_ips,
-            'top_rules'          => $top_rules,
+            'blocks_today'       => $stats['blocked'] ?? null,
+            'today_date'         => $stats['through_utc'],
+            'unique_attack_ips'  => $stats['unique_attack_ips'] ?? null,
+            'top_rules'          => array_slice($stats['top_categories'] ?? [], 0, 5),
             'client_ip'          => FirewallEngine::get_client_ip(),
             'threat_intel'       => ThreatIntelService::get_status(),
             'edge_advisor'       => class_exists('\\WebCareProScanner\\Cloudflare\\CloudflareService')

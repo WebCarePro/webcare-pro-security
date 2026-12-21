@@ -650,7 +650,7 @@ class WebCareActivityLogger {
     /**
      * Universal hook listener for updated_option.
      *
-     * @param string $option
+     * @param mixed $option Option name supplied by a hook.
      * @param mixed  $old_value
      * @param mixed  $value
      */
@@ -751,6 +751,7 @@ class WebCareActivityLogger {
             'webcareproscan_scan_progress',
             'webcareproscan_live_scan_status',
             'webcareproscan_active_backup_session',
+            'webcareproscan_last_backup_session',
             'webcareproscan_waf_events',
             'webcareproscan_waf_blocked_ips',
 
@@ -829,7 +830,7 @@ class WebCareActivityLogger {
     /**
      * Universal hook listener for added_option.
      *
-     * @param string $option
+     * @param mixed $option Option name supplied by a hook.
      * @param mixed  $value
      */
     public static function on_option_added($option, $value): void {

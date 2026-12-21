@@ -348,7 +348,7 @@ final class CloudflareController extends AbstractApiController {
 
         if (!empty($result['success']) && class_exists('\WebCareProScanner\System\WebCareActivityLogger')) {
             $current_user = wp_get_current_user();
-            $user_login = ($current_user && $current_user->exists()) ? $current_user->user_login : 'admin';
+            $user_login = $current_user->exists() ? $current_user->user_login : 'admin';
             $client_ip = class_exists('\WebCareProScanner\Firewall\FirewallEngine')
                 ? \WebCareProScanner\Firewall\FirewallEngine::get_client_ip()
                 : (isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '127.0.0.1');
@@ -379,7 +379,7 @@ final class CloudflareController extends AbstractApiController {
 
         if (!empty($result['success']) && class_exists('\WebCareProScanner\System\WebCareActivityLogger')) {
             $current_user = wp_get_current_user();
-            $user_login = ($current_user && $current_user->exists()) ? $current_user->user_login : 'admin';
+            $user_login = $current_user->exists() ? $current_user->user_login : 'admin';
             $client_ip = class_exists('\WebCareProScanner\Firewall\FirewallEngine')
                 ? \WebCareProScanner\Firewall\FirewallEngine::get_client_ip()
                 : (isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '127.0.0.1');
@@ -411,7 +411,7 @@ final class CloudflareController extends AbstractApiController {
 
         if (!empty($result['success']) && class_exists('\WebCareProScanner\System\WebCareActivityLogger')) {
             $current_user = wp_get_current_user();
-            $user_login = ($current_user && $current_user->exists()) ? $current_user->user_login : 'admin';
+            $user_login = $current_user->exists() ? $current_user->user_login : 'admin';
             $client_ip = class_exists('\WebCareProScanner\Firewall\FirewallEngine')
                 ? \WebCareProScanner\Firewall\FirewallEngine::get_client_ip()
                 : (isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '127.0.0.1');
@@ -442,7 +442,7 @@ final class CloudflareController extends AbstractApiController {
 
         if (!empty($result['success']) && class_exists('\WebCareProScanner\System\WebCareActivityLogger')) {
             $current_user = wp_get_current_user();
-            $user_login = ($current_user && $current_user->exists()) ? $current_user->user_login : 'admin';
+            $user_login = $current_user->exists() ? $current_user->user_login : 'admin';
             $client_ip = class_exists('\WebCareProScanner\Firewall\FirewallEngine')
                 ? \WebCareProScanner\Firewall\FirewallEngine::get_client_ip()
                 : (isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '127.0.0.1');
@@ -502,10 +502,6 @@ final class CloudflareController extends AbstractApiController {
         $errors               = [];
 
         foreach ($unique_ips as $entry) {
-            if ($entry === '') {
-                continue;
-            }
-
             // Already synced according to ledger
             if (isset($active_edge_bans[$entry])) {
                 $already_synced_count++;
@@ -527,7 +523,7 @@ final class CloudflareController extends AbstractApiController {
 
         if ($synced_count > 0 && class_exists('\WebCareProScanner\System\WebCareActivityLogger')) {
             $current_user = wp_get_current_user();
-            $user_login   = ($current_user && $current_user->exists()) ? $current_user->user_login : 'admin';
+            $user_login   = $current_user->exists() ? $current_user->user_login : 'admin';
             \WebCareProScanner\System\WebCareActivityLogger::notice(
                 'cloudflare_batch_sync_completed',
                 'firewall',
@@ -586,7 +582,7 @@ final class CloudflareController extends AbstractApiController {
 
         if (!empty($result['success']) && class_exists('\WebCareProScanner\System\WebCareActivityLogger')) {
             $current_user = wp_get_current_user();
-            $user_login = ($current_user && $current_user->exists()) ? $current_user->user_login : 'admin';
+            $user_login = $current_user->exists() ? $current_user->user_login : 'admin';
             $client_ip = class_exists('\WebCareProScanner\Firewall\FirewallEngine')
                 ? \WebCareProScanner\Firewall\FirewallEngine::get_client_ip()
                 : (isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '127.0.0.1');
@@ -621,7 +617,7 @@ final class CloudflareController extends AbstractApiController {
 
         if (!empty($result['success']) && class_exists('\WebCareProScanner\System\WebCareActivityLogger')) {
             $current_user = wp_get_current_user();
-            $user_login = ($current_user && $current_user->exists()) ? $current_user->user_login : 'admin';
+            $user_login = $current_user->exists() ? $current_user->user_login : 'admin';
             $client_ip = class_exists('\WebCareProScanner\Firewall\FirewallEngine')
                 ? \WebCareProScanner\Firewall\FirewallEngine::get_client_ip()
                 : (isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '127.0.0.1');
@@ -675,7 +671,7 @@ final class CloudflareController extends AbstractApiController {
 
             if (class_exists('\WebCareProScanner\System\WebCareActivityLogger')) {
                 $current_user = wp_get_current_user();
-                $user_login = ($current_user && $current_user->exists()) ? $current_user->user_login : 'admin';
+                $user_login = $current_user->exists() ? $current_user->user_login : 'admin';
                 $client_ip = class_exists('\WebCareProScanner\Firewall\FirewallEngine')
                     ? \WebCareProScanner\Firewall\FirewallEngine::get_client_ip()
                     : (isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '127.0.0.1');
@@ -710,7 +706,7 @@ final class CloudflareController extends AbstractApiController {
 
         if (!empty($result['success']) && class_exists('\WebCareProScanner\System\WebCareActivityLogger')) {
             $current_user = wp_get_current_user();
-            $user_login = ($current_user && $current_user->exists()) ? $current_user->user_login : 'admin';
+            $user_login = $current_user->exists() ? $current_user->user_login : 'admin';
             $client_ip = class_exists('\WebCareProScanner\Firewall\FirewallEngine')
                 ? \WebCareProScanner\Firewall\FirewallEngine::get_client_ip()
                 : (isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '127.0.0.1');
@@ -803,7 +799,7 @@ final class CloudflareController extends AbstractApiController {
     }
 
     public static function get_domain_reputation_status() {
-        return rest_ensure_response(\WebCareProScanner\Firewall\DomainReputationMonitor::run_reputation_audit(false));
+        return rest_ensure_response(\WebCareProScanner\Firewall\DomainReputationMonitor::saved_report());
     }
 
     public static function check_domain_reputation_now() {
@@ -1033,18 +1029,10 @@ final class CloudflareController extends AbstractApiController {
      */
     public static function import_advisory_snapshot(\WP_REST_Request $request) {
         $params = $request->get_json_params();
-        $raw_json = '';
-        $allow_unsigned = false;
+        $raw_json = is_array($params) && is_string($params['snapshot_json'] ?? null)
+            ? $params['snapshot_json'] : (string) $request->get_body();
 
-        if (is_array($params) && isset($params['snapshot_json']) && is_string($params['snapshot_json'])) {
-            $raw_json = $params['snapshot_json'];
-            $allow_unsigned = !empty($params['allow_unsigned']);
-        } else {
-            $raw_json = (string) $request->get_body();
-            $allow_unsigned = !empty($request->get_param('allow_unsigned'));
-        }
-
-        $res = \WebCareProScanner\Firewall\AdvisorySnapshotStore::import_snapshot_json($raw_json, $allow_unsigned);
+        $res = \WebCareProScanner\Firewall\AdvisorySnapshotStore::import_snapshot_json($raw_json);
         if (empty($res['success'])) {
             return new \WP_REST_Response([
                 'success' => false,

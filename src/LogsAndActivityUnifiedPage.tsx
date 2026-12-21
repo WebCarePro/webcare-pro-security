@@ -155,10 +155,7 @@ export const LogsAndActivityUnifiedPage: React.FC<LogsAndActivityUnifiedPageProp
               title="Inspecting Malware & Integrity Scan History"
               description="Compare past scan durations, threat counts, risk scores, and downloadable forensic reports across scheduled and manual runs."
             />
-            <ScanLogsPage
-              apiRequest={apiRequest}
-              onNavigateToScanner={() => navigateToRoute('webcare-pro-scanner', 'malware')}
-            />
+            <ScanLogsPage apiRequest={apiRequest} />
           </>
         )}
       </div>

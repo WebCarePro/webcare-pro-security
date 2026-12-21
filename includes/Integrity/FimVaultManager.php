@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Integrity;
 
 use WebCareProScanner\Security\SecretVault;
@@ -7,23 +9,9 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-/**
- * FimVaultManager
- *
- * Enterprise-grade File Integrity Monitoring (FIM) Vault Engine.
- * Manages sharded, cryptographically authenticated filesystem manifests
- * in isolated storage (outside database) to support 1M+ file footprints.
- *
- * Features:
- * - Collects rich forensic metadata: Path, Type, Permissions, Owner, Group, Mtime, Ctime, Size, SHA-256
- * - HMAC-SHA256 authenticated tamper-detection for all manifest shards
- * - Gzip compression (.json.gz) maintaining low disk (< 1.5MB per 50k files) & memory footprint
- * - Scope sharding: Core, Plugins, Themes, Root Config, and Uploads Code
- * - Fail-closed security with instant tamper alarms if any shard is altered outside WebCare
- */
+/** Authenticated file integrity manifests and encrypted recovery baselines in private storage. */
 class FimVaultManager {
 
-    const VAULT_FOLDER = 'webcare-pro-security/fim-vault';
     const MANIFEST_EXT = '.manifest.gz';
     const META_FILE    = 'fim_meta.json';
     const OPTION_STATUS = 'webcareproscan_fim_vault_status';
@@ -36,12 +24,6 @@ class FimVaultManager {
         'uploads'     => 'Uploads Directory Code & Executables',
     ];
 
-    /**
-     * Get or create the isolated, hardened vault directory in uploads.
-     *
-     * @return string Absolute directory path
-     * @throws \RuntimeException
-     */
     private const int MAX_DECOMPRESS_BYTES = 16777216; // 16 MiB cap
 
     public static function get_vault_dir(): string {
@@ -53,25 +35,7 @@ class FimVaultManager {
             return wp_normalize_path($private_dir);
         }
 
-        $upload_dir = wp_upload_dir();
-        if (!empty($upload_dir['error']) || empty($upload_dir['basedir'])) {
-            $err = !empty($upload_dir['error']) ? $upload_dir['error'] : 'Uploads directory unavailable.';
-            throw new \RuntimeException(esc_html("FIM Vault requires a functional WordPress uploads directory: {$err}"));
-        }
-        $base = $upload_dir['basedir'];
-        $vault_dir = wp_normalize_path(rtrim($base, '/\\') . '/' . self::VAULT_FOLDER);
-
-        if (!is_dir($vault_dir)) {
-            if (!wp_mkdir_p($vault_dir)) {
-                throw new \RuntimeException(esc_html("Failed to initialize FIM Vault directory at: {$vault_dir}"));
-            }
-        }
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-        @chmod($vault_dir, 0750);
-
-        self::lockdown_vault_directory($vault_dir);
-
-        return $vault_dir;
+        throw new \RuntimeException(esc_html__('Private storage is unavailable for file integrity checks. Check vault isolation.', 'webcare-pro-security'));
     }
 
     /**

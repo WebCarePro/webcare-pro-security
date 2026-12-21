@@ -4,17 +4,17 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 return [
-    'dashboard' => '13b8528ea452e9b0',
-    'base' => '16b60974ccb22b4e',
-    'overview' => '51859f637da294d2',
-    'controls' => '57a5815fada7828b',
-    'forensics' => '2ca06c3b94d0e78c',
-    'protection' => '2ec683e9ea4ae6b8',
+    'dashboard' => '403ebf4ea56509c0',
+    'base' => '97658f9769937399',
+    'overview' => '3d5b88817dce7073',
+    'controls' => '11faaddad737a07f',
+    'forensics' => '67774aa605eba455',
+    'protection' => 'd649416a326e52f4',
     'inspector' => '243a65d08525400a',
     'sessions' => '828c53857a0f344c',
-    'activity' => '0dc01bba0e07f06e',
-    'setup' => '57d2ccbad07108a6',
+    'activity' => '0414dfce45c1083e',
+    'setup' => 'a016074bfb0a8079',
     'cron' => '5831052287f9958b',
     'builder' => '385bdd86bdcbc4c8',
-    'details' => 'f90e6e227903e35d',
+    'details' => 'ef346ad8ec206c49',
 ];

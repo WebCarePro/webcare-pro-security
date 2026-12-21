@@ -8,38 +8,10 @@ if (!defined('ABSPATH')) {
 
 class RemediationManager {
 
-    private $backup_dir;
+    private string $backup_dir;
 
     public function __construct() {
-        $uploads = wp_upload_dir();
-        if (!empty($uploads['error']) || empty($uploads['basedir'])) {
-            $this->backup_dir = '';
-            return;
-        }
-        $base = untrailingslashit($uploads['basedir']);
-        // Primary vault: Dot-prefixed protected directory blocked by Nginx /\.(?!well-known).* rules
-        $this->backup_dir = $base . '/webcare-pro-security/.backups/remediation';
-        $this->ensure_backup_directory();
-    }
-
-    /**
-     * Ensure backup directory exists and is heavily locked down against public web access.
-     */
-    private function ensure_backup_directory() {
-        if (!is_dir($this->backup_dir)) {
-            wp_mkdir_p($this->backup_dir);
-        }
-
-        $htaccess = $this->backup_dir . '/.htaccess';
-        if (!file_exists($htaccess)) {
-            $rules = "# Block all public access\nOptions -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<FilesMatch \".*\">\n    <IfModule mod_authz_core.c>\n        Require all denied\n    </IfModule>\n</FilesMatch>\n";
-            @file_put_contents($htaccess, $rules);
-        }
-
-        $index = $this->backup_dir . '/index.html';
-        if (!file_exists($index)) {
-            @file_put_contents($index, "<!-- Directory listing disabled. -->");
-        }
+        $this->backup_dir = \WebCareProScanner\Firewall\Core\WafVaultManager::require_private_subdir('file-backups') ?? '';
     }
 
     /**
@@ -540,7 +512,8 @@ class RemediationManager {
         if (!\WebCareProScanner\Filesystem\PathValidator::allows_direct_remediation($original_path)) {
             return ['success' => false, 'message' => __('Restore this file through WordPress or your hosting provider. The backup has been preserved.', 'webcare-pro-security')];
         }
-        if (!file_exists($backup_path)) {
+        if ($this->backup_dir === '' || !is_string($backup_path) || is_link($backup_path)
+            || !\WebCareProScanner\Filesystem\PathValidator::is_inside_root($backup_path, $this->backup_dir, true)) {
             return ['success' => false, 'message' => 'Physical backup file is missing from storage.'];
         }
 
@@ -549,8 +522,8 @@ class RemediationManager {
             return ['success' => false, 'message' => 'Security restriction: Rollback destination resides outside WordPress root directory.'];
         }
 
-        $temp_dest = $original_path . '.webcare_rst_tmp_' . bin2hex(random_bytes(6));
-        $dec_res   = \WebCareProScanner\Security\SecretVault::decrypt_vault_to_file($backup_path, $temp_dest, null, true);
+        $temp_dest = $this->backup_dir . '/.restore-' . bin2hex(random_bytes(12));
+        $dec_res = \WebCareProScanner\Security\SecretVault::decrypt_vault_to_file($backup_path, $temp_dest);
         if (empty($dec_res['success'])) {
             if (file_exists($temp_dest)) {
                 wp_delete_file($temp_dest);
@@ -622,15 +595,6 @@ class RemediationManager {
         return array_values(array_reverse($backups));
     }
 
-    /**
-     * Mark issue as repaired in database by ID
-     */
-    private function mark_issue_repaired($issue_id) {
-        if (!$issue_id) {
-            return;
-        }
-        \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $issue_id, ['status' => 'repaired']);
-    }
 
     /**
      * Mark issues associated with a file (and/or specific issue_id) as repaired in vault

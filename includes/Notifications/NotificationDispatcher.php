@@ -522,8 +522,8 @@ class NotificationDispatcher {
             'weekly_peace_of_mind_digest' => [
                 'category'       => 'executive_digests',
                 'category_label' => __('Executive Reports & Digests', 'webcare-pro-security'),
-                'title'          => __('Monday Morning Peace-of-Mind Digest', 'webcare-pro-security'),
-                'description'    => __('Calm weekly Monday summary of blocked threats, WooCommerce checkout defenses, and verified clean files. Disabled by default.', 'webcare-pro-security'),
+                'title'          => __('Weekly security summary', 'webcare-pro-security'),
+                'description'    => __('Email includes saved firewall counts and the last scan state. Webhooks receive an event notice. Off by default.', 'webcare-pro-security'),
                 'severity'       => 'info',
             ],
         ];
@@ -629,7 +629,7 @@ class NotificationDispatcher {
         } elseif (!empty($event_cfg['webhook'])) {
             $webhook = WebhookService::enqueue_event($event_key);
         }
-        if ($test === null && empty($event_cfg['email']) && empty($payload['force_email'])) {
+        if ($test === null && empty($event_cfg['email'])) {
             return ['email' => null, 'webhook' => $webhook];
         }
 
@@ -916,7 +916,7 @@ class NotificationDispatcher {
             return (bool) wp_mail($to, $subject, $html, $headers);
         } catch (\Throwable $e) {
             // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
-            error_log('WebCare Pro: wp_mail failed due to mailer engine error: ' . $e->getMessage());
+            error_log('WebCare Pro: WordPress could not accept the notification email.');
             return false;
         }
     }

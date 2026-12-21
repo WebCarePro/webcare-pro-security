@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from '@wordpress/element';
-import apiFetch from '@wordpress/api-fetch';
+import { observeBackup } from '../utils/backupObserver';
 import { showConfirm, showAlert } from '../utils/dialog';
 import { copyToClipboard as copyTextToClipboard } from '../utils/clipboard';
 import {
@@ -172,7 +172,8 @@ interface SessionState {
 
 export default function DatabaseBackupVault() {
   const [backups, setBackups] = useState<BackupItem[]>([]);
-  const [loadingBackups, setLoadingBackups] = useState<boolean>(false);
+  const [loadingBackups, setLoadingBackups] = useState(true);
+  const [listStatus, setListStatus] = useState<'pending' | 'ready' | 'error'>('pending');
   const [preflight, setPreflight] = useState<PreflightInfo | null>(null);
   const [preflightLoading, setPreflightLoading] = useState<boolean>(false);
   const [showTablesDrawer, setShowTablesDrawer] = useState<boolean>(false);
@@ -187,8 +188,12 @@ export default function DatabaseBackupVault() {
   const [elapsedTimer, setElapsedTimer] = useState<number>(0);
   const [copiedFilename, setCopiedFilename] = useState<string | null>(null);
 
-  const isRunningRef = useRef<boolean>(false);
-  isRunningRef.current = isRunning;
+  const [monitor, setMonitor] = useState<'checking' | 'ready' | 'unknown'>('checking');
+  const listRead = useRef<AbortController | null>(null);
+  const activeRead = useRef<AbortController | null>(null);
+  const preflightRead = useRef<AbortController | null>(null);
+  const mutating = useRef(false);
+  const runningId = isRunning && monitor === 'ready' ? activeSession?.session_id : undefined;
 
   const timerRef = useRef<any>(null);
 
@@ -197,7 +202,7 @@ export default function DatabaseBackupVault() {
     const root = (window as any).webcareScannerSettings?.root || '/wp-json/webcare-pro-security/v1';
     const nonce = (window as any).webcareScannerSettings?.nonce || '';
     const cleanPath = path.replace('/webcare-pro-security/v1', '');
-    const url = `${root}${cleanPath}`;
+    const url = `${root.replace(/\/$/, '')}${cleanPath}`;
 
     const headers: any = {
       'X-WP-Nonce': nonce,
@@ -210,16 +215,20 @@ export default function DatabaseBackupVault() {
       headers,
     });
 
-    return await res.json();
+    if (!res.ok) throw new Error('The backup service is unavailable.');
+    return res.json();
   };
 
   // 1. Load Preflight info
   const loadPreflight = async () => {
+    preflightRead.current?.abort();
+    const controller = new AbortController();
+    preflightRead.current = controller;
     try {
       setPreflightLoading(true);
-      const res: any = await callApi('/backup/preflight');
-      if (res?.success && res.info) {
-        setPreflight(res.info);
+      const res: any = await callApi('/backup/preflight', { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      if (res?.success && res.info?.database && res.info.storage && res.info.server_environment) {
         if (res.info.database.scale_tier === 'massive') {
           setPacingMode('gentle');
           setThrottleMs(60);
@@ -229,60 +238,84 @@ export default function DatabaseBackupVault() {
         } else {
           setThrottleMs(res.info.server_environment.recommended_throttle_ms || 40);
         }
-      }
-    } catch (e) {
-      console.error('Failed to load preflight info', e);
+        setPreflight(res.info);
+      } else setPreflight(null);
+    } catch {
+      if (!controller.signal.aborted) setPreflight(null);
     } finally {
-      setPreflightLoading(false);
+      if (!controller.signal.aborted) setPreflightLoading(false);
     }
   };
 
-  // 2. Load existing backups
   const loadBackups = async () => {
+    listRead.current?.abort();
+    const controller = new AbortController();
+    listRead.current = controller;
     try {
       setLoadingBackups(true);
-      const res: any = await callApi('/backup/list');
-      if (res?.success && Array.isArray(res.backups)) {
-        setBackups(res.backups);
-      }
-    } catch (e) {
-      console.error('Failed to load backups list', e);
+      const res = await callApi('/backup/list', { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      if (!res?.success || !Array.isArray(res.backups)) throw new Error();
+      setBackups(res.backups);
+      setListStatus('ready');
+    } catch {
+      if (!controller.signal.aborted) setListStatus('error');
     } finally {
-      setLoadingBackups(false);
+      if (!controller.signal.aborted) setLoadingBackups(false);
     }
   };
 
-  // 3. Inspect and connect to any active background backup session
+  const receiveSession = (session: any) => {
+    const running = session.state.status === 'running';
+    setActiveSession(session.state);
+    setTelemetry(session.telemetry ?? null);
+    setElapsedTimer(Math.round(session.telemetry?.elapsed_seconds || session.state.total_time_seconds || 0));
+    setIsRunning(running);
+  };
+
   const checkAndResumeActiveSession = async () => {
+    activeRead.current?.abort();
+    const controller = new AbortController();
+    activeRead.current = controller;
+    setMonitor('checking');
+    const timeout = window.setTimeout(() => controller.abort(), 20000);
     try {
-      const activeRes: any = await callApi('/backup/active');
-      if (activeRes?.success && activeRes?.session) {
-        const sess = activeRes.session;
-        if (sess.state) {
-          setActiveSession(sess.state);
-        }
-        if (sess.telemetry) {
-          setTelemetry(sess.telemetry);
-        }
-        if (activeRes.is_running && sess.session_id) {
-          setIsRunning(true);
-          // If elapsed seconds available, seed elapsed timer
-          if (sess.telemetry?.elapsed_seconds) {
-            setElapsedTimer(Math.round(sess.telemetry.elapsed_seconds));
-          }
-          // Resume monitoring the background session
-          runSessionPolling(sess.session_id);
-        }
+      const res = await callApi('/backup/active', { signal: controller.signal });
+      if (controller.signal.aborted || !res?.success || typeof res.is_running !== 'boolean') throw new Error();
+      if (res.session) {
+        const session = res.session;
+        if (!session.session_id || session.state?.session_id !== session.session_id ||
+          !['running','completed','failed','cancelled'].includes(session.state.status) ||
+          res.is_running !== (session.state.status === 'running')) throw new Error();
+        receiveSession(session);
+        if (!res.is_running && isRunning) void loadBackups();
+      } else if (res.is_running || isRunning) {
+        throw new Error();
+      } else {
+        setActiveSession(null);
+        setIsRunning(false);
       }
-    } catch (e) {
-      console.error('Failed checking active backup session', e);
+      setMonitor('ready');
+    } catch {
+      if (activeRead.current === controller) setMonitor('unknown');
+    } finally {
+      window.clearTimeout(timeout);
     }
   };
 
   useEffect(() => {
-    loadPreflight();
-    loadBackups();
-    checkAndResumeActiveSession();
+    const timer = window.setTimeout(() => {
+      void loadPreflight();
+      void loadBackups();
+      void checkAndResumeActiveSession();
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      activeRead.current?.abort();
+      activeRead.current = null;
+      preflightRead.current?.abort();
+      listRead.current?.abort();
+    };
   }, []);
 
   // Update throttle when pacing mode changes
@@ -295,8 +328,8 @@ export default function DatabaseBackupVault() {
 
   // Stopwatch effect while running
   useEffect(() => {
-    if (isRunning) {
-      const startMs = Date.now();
+    if (runningId) {
+      const startMs = Date.now() - elapsedTimer * 1000;
       timerRef.current = setInterval(() => {
         if (typeof document !== 'undefined' && document.hidden) return;
         setElapsedTimer(Math.floor((Date.now() - startMs) / 1000));
@@ -307,7 +340,7 @@ export default function DatabaseBackupVault() {
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
     };
-  }, [isRunning]);
+  }, [runningId]);
 
   // Format seconds to HH:MM:SS
   const formatTime = (sec: number | null | undefined): string => {
@@ -333,69 +366,19 @@ export default function DatabaseBackupVault() {
     return (bytes / 1024).toFixed(1) + ' KB';
   };
 
-  // Reusable background session monitor and progressive stepping loop
-  const runSessionPolling = async (sessionId: string) => {
-    let finished = false;
-    while (!finished && isRunningRef.current) {
-      try {
-        const stepRes: any = await callApi('/backup/session/step', {
-          method: 'POST',
-          body: JSON.stringify({
-            session_id: sessionId,
-            throttle_ms: throttleMs,
-          }),
-        });
-
-        if (!stepRes?.success) {
-          if (stepRes?.status === 'running') {
-            await new Promise((resolve) => setTimeout(resolve, 1500));
-            continue;
-          }
-          finished = true;
-          setIsRunning(false);
-          if (stepRes?.state) {
-            setActiveSession(stepRes.state);
-          }
-          if (stepRes?.telemetry) {
-            setTelemetry(stepRes.telemetry);
-          }
-          break;
-        }
-
-        if (stepRes.state) {
-          setActiveSession(stepRes.state);
-        }
-        if (stepRes.telemetry) {
-          setTelemetry(stepRes.telemetry);
-        }
-        if (stepRes.busy) {
-          await new Promise((resolve) => setTimeout(resolve, 500));
-        }
-
-        if (stepRes.status === 'completed') {
-          finished = true;
-          setIsRunning(false);
-          await loadBackups();
-          await loadPreflight();
-          break;
-        }
-
-        if (stepRes.status === 'failed' || stepRes.status === 'cancelled') {
-          finished = true;
-          setIsRunning(false);
-          break;
-        }
-      } catch (stepErr: any) {
-        console.error('Step request error', stepErr);
-        // Wait 1.5s before retry to handle brief network hiccup
-        await new Promise((r) => setTimeout(r, 1500));
+  useEffect(() => {
+    if (!runningId) return;
+    return observeBackup(callApi, runningId, session => {
+      receiveSession(session);
+      if (session.state.status !== 'running') {
+        void loadBackups();
+        void loadPreflight();
       }
-    }
-  };
+    }, () => setMonitor('unknown'));
+  }, [runningId]);
 
-  // Start backup session and step loop
   const handleStartBackup = async () => {
-    if (isRunning) return;
+    if (isRunning || mutating.current || monitor !== 'ready' || !preflight) return;
 
     // Safety verification if disk space is critical
     if (preflight && preflight.storage.disk_safety === 'critical') {
@@ -404,9 +387,8 @@ export default function DatabaseBackupVault() {
     }
 
     try {
-      setIsRunning(true);
-      setElapsedTimer(0);
-      setTelemetry(null);
+      mutating.current = true;
+      setMonitor('checking');
 
       // 1. Initialize session
       const startRes: any = await callApi('/backup/session/start', {
@@ -417,29 +399,24 @@ export default function DatabaseBackupVault() {
         }),
       });
 
-      if (!startRes?.success || !startRes.session_id) {
-        setIsRunning(false);
-        await showAlert(startRes?.message || 'Failed to initialize database backup session.', 'Backup Session Error');
+      if (!startRes?.success || !startRes.session_id || startRes.state?.session_id !== startRes.session_id ||
+        startRes.state.status !== 'running') {
+        await checkAndResumeActiveSession();
+        await showAlert(startRes?.message || 'Check the current backup before trying again.', 'Backup start not confirmed');
         return;
       }
-
-      setActiveSession(startRes.state);
-      setTelemetry(startRes.telemetry);
-
-      const sessionId = startRes.session_id;
-
-      // 2. Drive progress loop in frontend while present (backend also self-drives via WP-Cron/loopback)
-      await runSessionPolling(sessionId);
-    } catch (e: any) {
-      console.error('Backup initiation error', e);
-      setIsRunning(false);
-      await showAlert('Error initiating database backup session.', 'Backup Initiation Error');
+      receiveSession(startRes);
+      setMonitor('ready');
+    } catch {
+      setMonitor('unknown');
+    } finally {
+      mutating.current = false;
     }
   };
 
   // Cancel running session
   const handleCancelBackup = async () => {
-    if (!activeSession?.session_id) return;
+    if (!runningId || mutating.current) return;
     const confirmed = await showConfirm({
       title: 'Cancel Database Backup',
       message: 'Are you sure you want to stop and cancel the active database backup? Partial archives will be cleaned up.',
@@ -451,19 +428,20 @@ export default function DatabaseBackupVault() {
     }
 
     try {
+      mutating.current = true;
+      setMonitor('checking');
       const result: any = await callApi('/backup/session/cancel', {
         method: 'POST',
-        body: JSON.stringify({ session_id: activeSession.session_id }),
+        body: JSON.stringify({ session_id: runningId }),
       });
-      if (!result?.success) {
-        await showAlert(result?.message || 'Could not cancel the backup.', 'Backup Cancellation');
-        return;
+      await checkAndResumeActiveSession();
+      if (!result?.success || result.status !== 'cancelled') {
+        await showAlert(result?.message || 'The backup may have finished. Check its latest status.', 'Cancellation not confirmed');
       }
-      setIsRunning(false);
-      setActiveSession((prev) => (prev ? { ...prev, status: result.status } : null));
-      await loadBackups();
-    } catch (e) {
-      console.error('Failed to cancel session', e);
+    } catch {
+      setMonitor('unknown');
+    } finally {
+      mutating.current = false;
     }
   };
 
@@ -484,12 +462,12 @@ export default function DatabaseBackupVault() {
         body: JSON.stringify({ filename }),
       });
       if (res?.success) {
-        setBackups((prev) => prev.filter((b) => b.filename !== filename));
+        await loadBackups();
       } else {
         await showAlert('Could not delete backup file.', 'Delete Error');
       }
     } catch (e) {
-      console.error('Failed to delete backup', e);
+      await showAlert('Deletion was not confirmed. Refresh the archive list before retrying.', 'Backup deletion');
     }
   };
 
@@ -532,14 +510,18 @@ export default function DatabaseBackupVault() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '22px' }}>
-      {/* 1. TOP HEADER & INSTANT BACKUP CONTROLLER */}
+      {monitor === 'unknown' && <div className="webcare-card" role="alert">
+        Progress unavailable. The job may still be running. Check again before starting another backup.{' '}
+        <button className="webcare-btn webcare-btn-secondary" onClick={checkAndResumeActiveSession}>Check again</button>
+      </div>}
+      {!preflight && !preflightLoading && <p role="status">Storage checks unavailable. Refresh to check before starting a backup.</p>}
       <div
         className="webcare-dark-hero webcare-db-vault-hero"
         style={{
-          background: 'linear-gradient(135deg, #0f172a 0%, #1e293b 100%)',
+          background: 'var(--webcare-bg-panel)',
           padding: '28px',
           borderRadius: '16px',
-          color: '#ffffff',
+          color: 'var(--webcare-text-primary)',
           boxShadow: '0 10px 25px -5px rgba(15, 23, 42, 0.25)',
           border: '1px solid rgba(255, 255, 255, 0.08)',
           position: 'relative',
@@ -550,13 +532,11 @@ export default function DatabaseBackupVault() {
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '20px' }}>
             <div style={{ maxWidth: '780px' }}>
               <div className="webcare-db-vault-badge" style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', padding: '4px 12px', background: 'rgba(59, 130, 246, 0.18)', borderRadius: '20px', border: '1px solid rgba(59, 130, 246, 0.35)', color: '#93c5fd', fontSize: '12px', fontWeight: 600, marginBottom: '12px' }}>
-                <Database size={14} /> One-Click Database Backup Vault
+                <Database size={14} /> Recovery
               </div>
-              <h1 className="webcare-db-vault-title" style={{ margin: '0 0 10px 0', fontSize: '24px', fontWeight: 700, letterSpacing: '-0.02em', color: '#ffffff', display: 'flex', alignItems: 'center', gap: '12px' }}>
-                High-Performance, Memory-Safe Database Backup Engine
-              </h1>
-              <p className="webcare-db-vault-desc" style={{ margin: 0, color: '#cbd5e1', fontSize: '14px', lineHeight: 1.6 }}>
-                Safely captures complete MySQL dumps with maximum Gzip compression (<code>.sql.gz</code>). Features progressive chunked execution, primary-key streaming, and dynamic server-pacing designed to back up large databases (including &gt; 5GB) without memory exhaustion or CPU pressure.
+              <h1 className="webcare-db-vault-title">Database backups</h1>
+              <p className="webcare-db-vault-desc">
+                Create a private copy of the selected tables. This excludes site files. Download the archive and test a restore on a disposable site before relying on it.
               </p>
             </div>
 
@@ -566,7 +546,7 @@ export default function DatabaseBackupVault() {
                 {isRunning ? (
                   <button
                     className="webcare-btn"
-                    onClick={handleCancelBackup}
+                    onClick={handleCancelBackup} disabled={!runningId}
                     style={{
                       background: '#ef4444',
                       color: '#ffffff',
@@ -582,13 +562,13 @@ export default function DatabaseBackupVault() {
                       boxShadow: '0 4px 12px rgba(239, 68, 68, 0.3)',
                     }}
                   >
-                    <XCircle size={16} /> Stop / Cancel Backup
+                    <XCircle size={16} /> Cancel backup
                   </button>
                 ) : (
                   <button
                     className="webcare-btn"
                     onClick={handleStartBackup}
-                    disabled={preflight?.storage.disk_safety === 'critical'}
+                    disabled={monitor !== 'ready' || !preflight || preflightLoading || preflight.storage.disk_safety === 'critical'}
                     style={{
                       background: preflight?.storage.disk_safety === 'critical' ? '#64748b' : 'linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)',
                       color: '#ffffff',
@@ -605,7 +585,7 @@ export default function DatabaseBackupVault() {
                       transition: 'all 0.2s ease',
                     }}
                   >
-                    <Download size={18} /> Create Instant Backup
+                    <Download size={18} /> Create backup
                   </button>
                 )}
 
@@ -614,6 +594,7 @@ export default function DatabaseBackupVault() {
                   onClick={() => {
                     loadPreflight();
                     loadBackups();
+                    if (!mutating.current) void checkAndResumeActiveSession();
                   }}
                   disabled={loadingBackups || preflightLoading}
                   style={{
@@ -900,7 +881,7 @@ export default function DatabaseBackupVault() {
                     fontWeight: 700,
                   }}
                 >
-                  <Loader2 size={16} className="webcare-spin" /> BACKUP IN PROGRESS
+                  {runningId ? <><Loader2 size={16} className="webcare-spin" /> Backup in progress</> : 'Last seen running'}
                 </div>
               ) : activeSession?.status === 'completed' ? (
                 <div
@@ -1096,12 +1077,12 @@ export default function DatabaseBackupVault() {
               <div style={{ fontSize: '18px', fontWeight: 700, color: 'var(--webcare-text-primary, #0f172a)' }}>
                 {telemetry?.cpu_usage_percent !== null && telemetry?.cpu_usage_percent !== undefined
                   ? `${telemetry.cpu_usage_percent}%`
-                  : 'Cool / Normal'}
+                  : 'Not measured'}
               </div>
               <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
                 {telemetry?.cpu_load_average
                   ? `Load: ${telemetry.cpu_load_average['1m']}, ${telemetry.cpu_load_average['5m']}`
-                  : 'Zero Server Spike'}
+                  : 'Load unknown'}
               </div>
             </div>
 
@@ -1127,7 +1108,7 @@ export default function DatabaseBackupVault() {
                 {telemetry?.rows_per_second ? `${telemetry.rows_per_second.toLocaleString()}` : '--'} rows/s
               </div>
               <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
-                {isRunning ? (telemetry?.eta_seconds ? `~ ${formatTime(telemetry.eta_seconds)} remaining` : 'Calculating ETA...') : 'Completed'}
+                {runningId ? (telemetry?.eta_seconds ? `~ ${formatTime(telemetry.eta_seconds)} remaining` : 'Estimating time…') : activeSession?.status === 'completed' ? 'Completed' : '—'}
               </div>
             </div>
           </div>
@@ -1246,9 +1227,9 @@ export default function DatabaseBackupVault() {
       <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap' }}>
         <div className="webcare-metric-card" style={{ flex: 1, minWidth: '220px' }}>
           <div>
-            <div className="webcare-metric-label">Vault Security</div>
-            <div className="webcare-metric-val" style={{ fontSize: '17px', color: '#10b981', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Lock size={18} /> .htaccess, web.config & index.php Locked
+            <div className="webcare-metric-label">Archive verification</div>
+            <div className="webcare-metric-val">
+              <Lock size={18} /> Test a restore separately
             </div>
           </div>
         </div>
@@ -1256,7 +1237,7 @@ export default function DatabaseBackupVault() {
           <div>
             <div className="webcare-metric-label">Stored Backups</div>
             <div className="webcare-metric-val" style={{ fontSize: '22px' }}>
-              {backups.length}
+              {listStatus === 'ready' ? backups.length : '—'}
             </div>
           </div>
         </div>
@@ -1264,15 +1245,7 @@ export default function DatabaseBackupVault() {
           <div>
             <div className="webcare-metric-label">Total Vault Storage</div>
             <div className="webcare-metric-val" style={{ fontSize: '22px' }}>
-              {totalVaultSizeMb >= 1024 ? `${(totalVaultSizeMb / 1024).toFixed(2)} GB` : `${totalVaultSizeMb.toFixed(2)} MB`}
-            </div>
-          </div>
-        </div>
-        <div className="webcare-metric-card" style={{ flex: 1, minWidth: '220px' }}>
-          <div>
-            <div className="webcare-metric-label">Vault Storage Path</div>
-            <div className="webcare-metric-val" style={{ fontSize: '13px', fontFamily: 'monospace', color: '#475569', wordBreak: 'break-all' }}>
-              uploads/webcare-pro-security/.db-backups/
+              {listStatus !== 'ready' ? '—' : totalVaultSizeMb >= 1024 ? `${(totalVaultSizeMb / 1024).toFixed(2)} GB` : `${totalVaultSizeMb.toFixed(2)} MB`}
             </div>
           </div>
         </div>
@@ -1284,7 +1257,7 @@ export default function DatabaseBackupVault() {
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <h3 style={{ margin: 0 }}>Existing Database Backups in Vault</h3>
             <span className="webcare-pill webcare-pill-count">
-              {backups.length} archives
+              {listStatus === 'ready' ? `${backups.length} archives` : loadingBackups ? 'Reading archives…' : 'Count unavailable'}
             </span>
           </div>
           <button
@@ -1296,13 +1269,15 @@ export default function DatabaseBackupVault() {
           </button>
         </div>
 
-        {backups.length === 0 ? (
+        {listStatus === 'error' && <p role="alert">Backup list unavailable. {backups.length ? 'Showing the last known list. ' : ''}Use Refresh List to retry.</p>}
+        {backups.length === 0 && listStatus !== 'ready' ? null : backups.length === 0 ? (
           <div style={{ padding: '48px', textAlign: 'center', color: '#64748b' }}>
             <Database size={48} color="#94a3b8" style={{ margin: '0 auto 12px auto' }} />
-            <h4 className="webcare-empty-title" style={{ margin: '0 0 6px 0', fontSize: '18px' }}>No Backups Created Yet</h4>
-            <p className="webcare-empty-desc" style={{ margin: 0, fontSize: '14px' }}>Click "Create Instant Backup" above to generate a full SQL snapshot before running remediations.</p>
+            <h4 className="webcare-empty-title">No archives in this vault</h4>
+            <p className="webcare-empty-desc">Choose Create backup to save the selected database tables.</p>
           </div>
         ) : (
+          <div role="region" aria-label="Backup archives" tabIndex={0} style={{overflowX:'auto'}}>
           <table className="webcare-table">
             <thead>
               <tr>
@@ -1353,6 +1328,7 @@ export default function DatabaseBackupVault() {
                       <button
                         className="webcare-btn"
                         style={{ background: '#fee2e2', color: '#b91c1c', border: '1px solid #fecaca', padding: '6px 12px', fontSize: '12px' }}
+                        disabled={listStatus !== 'ready' || loadingBackups}
                         onClick={() => handleDeleteBackup(b.filename)}
                       >
                         <Trash2 size={13} /> Delete
@@ -1362,7 +1338,7 @@ export default function DatabaseBackupVault() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
         )}
       </div>
     </div>

@@ -10,6 +10,7 @@ if (!defined('ABSPATH')) {
 class DatabaseBackup {
 
     const OPTION_ACTIVE_SESSION = 'webcareproscan_active_backup_session';
+    private const string OPTION_LAST_SESSION = 'webcareproscan_last_backup_session';
     const CRON_STEP_HOOK = \WebCareProScanner\System\Scheduler::BACKUP_STEP_HOOK;
 
     private $backup_dir;
@@ -146,18 +147,26 @@ class DatabaseBackup {
     }
 
     /**
+     * wpdb updates last_error as a side effect of each query.
+     * @phpstan-impure
+     */
+    private static function query_failed(\wpdb $db): bool {
+        return $db->last_error !== '';
+    }
+
+    /**
      * Compute CPU utilization metrics.
      *
      * @param float|null $step_start
-     * @param array|null $step_ru_start
+     * @param array|false|null $step_ru_start
      * @return array
      */
-    public static function get_cpu_metrics($step_start = null, $step_ru_start = null): array {
+    public static function get_cpu_metrics($step_start = null, array|false|null $step_ru_start = null): array {
         $cpu_percent = null;
         if ($step_start && $step_ru_start && function_exists('getrusage')) {
             $wall_time = max(0.001, microtime(true) - $step_start);
             $ru_end = @getrusage();
-            if (is_array($ru_end) && is_array($step_ru_start)) {
+            if (is_array($ru_end)) {
                 $user_start = ($step_ru_start['ru_utime.tv_sec'] ?? 0) + (($step_ru_start['ru_utime.tv_usec'] ?? 0) / 1000000);
                 $sys_start  = ($step_ru_start['ru_stime.tv_sec'] ?? 0) + (($step_ru_start['ru_stime.tv_usec'] ?? 0) / 1000000);
                 $user_end   = ($ru_end['ru_utime.tv_sec'] ?? 0) + (($ru_end['ru_utime.tv_usec'] ?? 0) / 1000000);
@@ -170,7 +179,7 @@ class DatabaseBackup {
         $load_avg = null;
         if (function_exists('sys_getloadavg')) {
             $load = @sys_getloadavg();
-            if (is_array($load) && count($load) >= 3) {
+            if (is_array($load)) {
                 $load_avg = [
                     '1m'  => round($load[0], 2),
                     '5m'  => round($load[1], 2),
@@ -339,8 +348,6 @@ class DatabaseBackup {
      * @return array
      */
     public function start_session(array $options = []): array {
-        global $wpdb;
-
         if ($this->backup_dir === '' || !wp_is_writable($this->backup_dir)) {
             return [
                 'success' => false,
@@ -366,6 +373,69 @@ class DatabaseBackup {
             }
         }
 
+        // Serialize starts before any table enumeration or archive write. Workers use their own writer lock.
+        $lock = $this->session_lock();
+        if (!$lock) {
+            return ['success' => false, 'message' => __('A backup is being started. Check progress again.', 'webcare-pro-security'), 'error' => 'backup_busy'];
+        }
+        try {
+            $existing = $this->get_active_session();
+            if ($existing && $existing['status'] === 'unavailable') {
+                return ['success' => false, 'message' => __('The saved backup progress is unreadable. Check storage permissions before retrying.', 'webcare-pro-security'), 'error' => 'backup_checkpoint_unavailable'];
+            }
+            if ($existing && $existing['status'] === 'running') {
+                return ['success' => false, 'message' => __('Another backup is running. Follow its progress here.', 'webcare-pro-security'), 'error' => 'backup_busy'];
+            }
+            if ($existing) {
+                // A previous worker may have stopped after committing its terminal state.
+                update_option(self::OPTION_LAST_SESSION, $existing['session_id'], false);
+                delete_option(self::OPTION_ACTIVE_SESSION);
+                wp_clear_scheduled_hook(self::CRON_STEP_HOOK);
+            }
+            return $this->initialize_session($options);
+        } finally {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Release the short-lived start lock.
+            fclose($lock);
+        }
+    }
+
+    /** @return resource|false */
+    private function session_lock() {
+        $path = $this->backup_dir . '/.session.lock';
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- A stable inode coordinates local writers.
+        $lock = @fopen($path, 'c');
+        if (!$lock) {
+            return false;
+        }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Private, non-blocking coordination.
+        if (!@chmod($path, 0600) || !flock($lock, LOCK_EX | LOCK_NB)) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- A competing writer owns this lock.
+            fclose($lock);
+            return false;
+        }
+        return $lock;
+    }
+
+    private function finish_session(string $session_id): void {
+        $lock = $this->session_lock();
+        if (!$lock) {
+            // The durable checkpoint already records the outcome. The next start can also finish this transition.
+            return;
+        }
+        try {
+            if (get_option(self::OPTION_ACTIVE_SESSION) === $session_id) {
+                update_option(self::OPTION_LAST_SESSION, $session_id, false);
+                delete_option(self::OPTION_ACTIVE_SESSION);
+                wp_clear_scheduled_hook(self::CRON_STEP_HOOK);
+            }
+        } finally {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Release the session lock.
+            fclose($lock);
+        }
+    }
+
+    private function initialize_session(array $options): array {
+        global $wpdb;
         $preflight = $this->get_preflight_info();
         if ($preflight['storage']['disk_safety'] === 'critical') {
             return [
@@ -407,7 +477,7 @@ class DatabaseBackup {
             $pk_col = null;
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
             $keys = $wpdb->get_results($wpdb->prepare("SHOW KEYS FROM %i WHERE Key_name = 'PRIMARY'", $t), ARRAY_A);
-            if ($wpdb->last_error !== '' || !is_array($keys)) {
+            if (self::query_failed($wpdb) || !is_array($keys)) {
                 return ['success' => false, 'message' => 'Unable to inspect the primary key of a backup table.', 'error' => 'table_key_metadata_failed'];
             }
             usort($keys, static fn(array $a, array $b): int => (int) $a['Seq_in_index'] <=> (int) $b['Seq_in_index']);
@@ -428,7 +498,7 @@ class DatabaseBackup {
                 // Exact duplicate rows are interchangeable in an unchanged table.
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                 $columns = $wpdb->get_col($wpdb->prepare('SHOW FULL COLUMNS FROM %i', $t));
-                if ($wpdb->last_error !== '' || empty($columns)) {
+                if (self::query_failed($wpdb) || empty($columns)) {
                     return ['success' => false, 'message' => 'Unable to inspect the columns of a backup table.', 'error' => 'table_column_metadata_failed'];
                 }
                 $order_by = array_map(static fn(string $column): string => 'CAST(' . self::quote_identifier($column) . ' AS BINARY)', $columns);
@@ -436,7 +506,7 @@ class DatabaseBackup {
 
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
             $count = (int) $wpdb->get_var($wpdb->prepare('SELECT COUNT(*) FROM %i', $t));
-            if ($wpdb->last_error !== '') {
+            if (self::query_failed($wpdb)) {
                 return ['success' => false, 'message' => 'Unable to count the rows of a backup table.', 'error' => 'table_count_failed'];
             }
             $total_est_rows += $count;
@@ -462,11 +532,9 @@ class DatabaseBackup {
 
         $header = "-- ============================================================\n"
                 . "-- WebCare Pro Security & Firewall - Progressive Database Backup Vault\n"
-                . "-- Generated By: Mir Alamin (WebCare Pro) Solo Security Engine\n"
+                . "-- Generated by Mir Alamin (WebCare Pro)\n"
                 . "-- Date: " . current_time('mysql') . "\n"
-                . "-- Session ID: {$session_id}\n"
                 . "-- WordPress Version: " . get_bloginfo('version') . "\n"
-                . "-- MySQL Host: " . DB_HOST . " | Database: " . DB_NAME . "\n"
                 . "-- Character Set: utf8mb4 | Compression: " . ($use_gzip ? 'Gzip (.sql.gz)' : 'Plaintext (.sql)') . "\n"
                 . "-- Server Pacing: Enabled ({$throttle_ms}ms throttle pause per chunk)\n"
                 . "-- ============================================================\n\n"
@@ -488,16 +556,10 @@ class DatabaseBackup {
             wp_delete_file($filepath);
             return ['success' => false, 'message' => 'Could not commit the backup header.', 'error' => 'backup_header_write_failed'];
         }
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-        @chmod($filepath, 0600);
-
-        // Lock file permissions strictly to 0600 to prevent shared hosting unauthorized reads
-        global $wp_filesystem;
-        if (!empty($wp_filesystem) && method_exists($wp_filesystem, 'chmod')) {
-            $wp_filesystem->chmod($filepath, 0600);
-        } else {
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-            @chmod($filepath, 0600);
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Private SQL archives require owner-only access.
+        if (!@chmod($filepath, 0600)) {
+            wp_delete_file($filepath);
+            return ['success' => false, 'message' => __('Could not make the archive private.', 'webcare-pro-security'), 'error' => 'backup_permissions'];
         }
 
         $now_time = current_time('mysql');
@@ -516,7 +578,7 @@ class DatabaseBackup {
             'batch_size'            => $batch_size,
             'tables'                => $table_metadata,
             'current_table_index'   => 0,
-            'current_table_name'    => $table_metadata[0]['name'] ?? '',
+            'current_table_name'    => $table_metadata[0]['name'],
             'current_row_offset'    => 0,
             'last_primary_id'       => null,
             'table_rows_processed'  => 0,
@@ -537,7 +599,11 @@ class DatabaseBackup {
             wp_delete_file($filepath);
             return ['success' => false, 'message' => 'Could not save the backup checkpoint.', 'error' => 'backup_checkpoint_failed'];
         }
-        update_option(self::OPTION_ACTIVE_SESSION, $session_id, false);
+        if (!update_option(self::OPTION_ACTIVE_SESSION, $session_id, false) || get_option(self::OPTION_ACTIVE_SESSION) !== $session_id) {
+            wp_delete_file($filepath);
+            wp_delete_file($this->backup_dir . "/.state_{$session_id}.json");
+            return ['success' => false, 'message' => __('Could not record the active backup.', 'webcare-pro-security'), 'error' => 'backup_checkpoint_failed'];
+        }
 
         // Schedule / dispatch initial background worker pulse
         self::dispatch_background_worker($session_id);
@@ -682,7 +748,7 @@ class DatabaseBackup {
                     $write_fn("DROP TABLE IF EXISTS {$quoted_table};\n");
                     // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.SchemaChange
                     $create_res = $wpdb->get_row($wpdb->prepare('SHOW CREATE TABLE %i', $table_name), ARRAY_A);
-                    if ($wpdb->last_error !== '' || empty($create_res['Create Table'])) {
+                    if (self::query_failed($wpdb) || empty($create_res['Create Table'])) {
                         throw new \RuntimeException('Unable to read the table definition during backup.');
                     }
                     $write_fn($create_res['Create Table'] . ";\n\n");
@@ -711,8 +777,8 @@ class DatabaseBackup {
                 $wpdb->last_error = '';
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- The page query above binds cursor and pagination values and uses the backup table's escaped identifiers.
                 $rows = $wpdb->get_results($query, ARRAY_A);
-                if ($wpdb->last_error !== '' || $rows === null) {
-                    throw new \RuntimeException('Database query failed during backup: ' . ($wpdb->last_error !== '' ? $wpdb->last_error : 'null result set'));
+                if (self::query_failed($wpdb) || $rows === null) {
+                    throw new \RuntimeException('Database query failed during backup. The current batch was not confirmed.');
                 }
 
                 if (!empty($rows)) {
@@ -860,8 +926,7 @@ class DatabaseBackup {
                 ]);
             }
 
-            delete_option(self::OPTION_ACTIVE_SESSION);
-            wp_clear_scheduled_hook(self::CRON_STEP_HOOK);
+            $this->finish_session($session_id);
 
             return [
                 'success'   => false,
@@ -901,8 +966,11 @@ class DatabaseBackup {
      */
     public function cancel_session(string $session_id): array {
         $state = $this->get_session_state($session_id);
-        if (!$state || $state['status'] !== 'running') {
-            return ['success' => true, 'status' => $state['status'] ?? 'cancelled'];
+        if (!$state) {
+            return ['success' => false, 'message' => __('Could not confirm the backup state.', 'webcare-pro-security')];
+        }
+        if ($state['status'] !== 'running') {
+            return ['success' => true, 'status' => $state['status']];
         }
 
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Share the writer's stable lock.
@@ -915,8 +983,11 @@ class DatabaseBackup {
                 return ['success' => false, 'message' => 'A backup step is in progress. Retry cancellation shortly.'];
             }
             $state = $this->get_session_state($session_id);
-            if (!$state || $state['status'] !== 'running') {
-                return ['success' => true, 'status' => $state['status'] ?? 'cancelled'];
+            if (!$state) {
+                return ['success' => false, 'message' => __('Could not confirm the backup state.', 'webcare-pro-security')];
+            }
+            if ($state['status'] !== 'running') {
+                return ['success' => true, 'status' => $state['status']];
             }
             if (!empty($state['archive_ready'])) {
                 return ['success' => false, 'message' => 'The backup archive is committed and is awaiting publication.'];
@@ -927,8 +998,7 @@ class DatabaseBackup {
             if (!$this->save_session_state($session_id, $state)) {
                 return ['success' => false, 'message' => 'Could not commit the cancellation.'];
             }
-            delete_option(self::OPTION_ACTIVE_SESSION);
-            wp_clear_scheduled_hook(self::CRON_STEP_HOOK);
+            $this->finish_session($session_id);
 
             // Remove partial file
             if (!empty($state['filepath']) && file_exists($state['filepath'])) {
@@ -975,7 +1045,9 @@ class DatabaseBackup {
         $cpu_metrics = self::get_cpu_metrics($step_start, $step_ru_start);
 
         $now_micro = microtime(true);
-        $elapsed_seconds = max(0.1, round($now_micro - (float) $state['start_micro'], 1));
+        $elapsed_seconds = $state['status'] === 'running'
+            ? max(0.1, round($now_micro - (float) $state['start_micro'], 1))
+            : max(0.0, (float) ($state['total_time_seconds'] ?? 0));
 
         $total_rows_processed = (int) $state['total_rows_processed'];
         $total_est_rows = max(1, (int) $state['total_estimated_rows']);
@@ -988,6 +1060,10 @@ class DatabaseBackup {
         $archive_size = 0;
         if (!empty($state['filepath']) && file_exists($state['filepath'])) {
             $archive_size = @filesize($state['filepath']) ?: 0;
+        }
+        if ($state['status'] === 'completed') {
+            $overall_percent = 100.0;
+            $archive_size = (int) ($state['committed_bytes'] ?? 0);
         }
         $archive_size_mb = round($archive_size / (1024 * 1024), 2);
 
@@ -1044,7 +1120,8 @@ class DatabaseBackup {
             $json = @file_get_contents($state_file);
             if ($json) {
                 $decoded = json_decode($json, true);
-                if (is_array($decoded)) {
+                if (is_array($decoded) && ($decoded['session_id'] ?? '') === $session_id
+                    && in_array($decoded['status'] ?? '', ['running', 'completed', 'failed', 'cancelled'], true)) {
                     return $decoded;
                 }
             }
@@ -1058,21 +1135,22 @@ class DatabaseBackup {
      *
      * @return array|null
      */
-    public function get_active_session(): ?array {
+    public function get_active_session(bool $include_last = false): ?array {
         $session_id = get_option(self::OPTION_ACTIVE_SESSION);
+        $running_pointer = !empty($session_id);
+        if (!$running_pointer && $include_last) {
+            $session_id = get_option(self::OPTION_LAST_SESSION);
+        }
         if (!$session_id) {
             return null;
         }
 
-        $state = $this->get_session_state($session_id);
+        $state = is_string($session_id) ? $this->get_session_state($session_id) : null;
         if (!$state) {
-            delete_option(self::OPTION_ACTIVE_SESSION);
-            return null;
+            return $running_pointer ? ['status' => 'unavailable'] : null;
         }
-
-        // If marked completed, failed or cancelled, verify whether it stopped cleanly
-        if ($state['status'] !== 'running') {
-            delete_option(self::OPTION_ACTIVE_SESSION);
+        if (!$running_pointer && $state['status'] === 'running') {
+            return null;
         }
 
         return [
@@ -1105,8 +1183,9 @@ class DatabaseBackup {
         $backup = new self();
         $state = $backup->get_session_state($session_id);
         if (!$state || $state['status'] !== 'running') {
-            delete_option(self::OPTION_ACTIVE_SESSION);
-            wp_clear_scheduled_hook(self::CRON_STEP_HOOK);
+            if ($state) {
+                $backup->finish_session($session_id);
+            }
             return;
         }
 
@@ -1116,7 +1195,7 @@ class DatabaseBackup {
         while ($chunks < 12 && (microtime(true) - $step_start) < 18.0) {
             $chunks++;
             $res = $backup->step_session($session_id);
-            if (empty($res['success']) || ($res['status'] ?? '') !== 'running') {
+            if (!empty($res['busy']) || empty($res['success']) || ($res['status'] ?? '') !== 'running') {
                 break;
             }
         }
@@ -1167,7 +1246,8 @@ class DatabaseBackup {
         $json = wp_json_encode($state);
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Stage a private checkpoint before replacing it.
         if (!is_string($json) || @file_put_contents($temporary, $json) !== strlen($json)
-            || $this->sync_archive($temporary) !== strlen($json)) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Protect the checkpoint before publication.
+            || !@chmod($temporary, 0600) || $this->sync_archive($temporary) !== strlen($json)) {
             wp_delete_file($temporary);
             return false;
         }
@@ -1223,8 +1303,7 @@ class DatabaseBackup {
         if (!$this->save_session_state($session_id, $state)) {
             throw new \RuntimeException('Could not record backup completion.');
         }
-        delete_option(self::OPTION_ACTIVE_SESSION);
-        wp_clear_scheduled_hook(self::CRON_STEP_HOOK);
+        $this->finish_session($session_id);
         if (class_exists('\WebCareProScanner\Notifications\NotificationDispatcher')) {
             \WebCareProScanner\Notifications\NotificationDispatcher::trigger('backup_db_completed', [
                 'severity' => 'info',
@@ -1284,7 +1363,7 @@ class DatabaseBackup {
      *
      * @return array
      */
-    public function list_backups(): array {
+    public function list_backups(bool $require_readable = false): array {
         $backups = [];
         $dirs = [
             $this->backup_dir,
@@ -1293,11 +1372,17 @@ class DatabaseBackup {
         $seen = [];
         foreach ($dirs as $dir) {
             if (!is_dir($dir)) {
+                if ($require_readable) {
+                    throw new \RuntimeException('Backup storage unavailable.');
+                }
                 continue;
             }
 
             $files = @scandir($dir, SCANDIR_SORT_DESCENDING);
             if (!$files) {
+                if ($require_readable) {
+                    throw new \RuntimeException('Backup list unreadable.');
+                }
                 continue;
             }
 

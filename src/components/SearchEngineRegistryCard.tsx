@@ -1,3 +1,5 @@
+import { useWebCareRoute } from '../hooks/useWebCareRoute';
+import { navigateToRoute } from '../utils/routeRegistry';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
@@ -88,20 +90,7 @@ export const SearchEngineRegistryCard: React.FC<SearchEngineRegistryCardProps> =
   initialSection,
   onSectionChange,
 }) => {
-  const resolveInitialSection = (): CrawlerSection => {
-    if (initialSection && ['custom', 'directory', 'tester'].includes(initialSection)) {
-      return initialSection;
-    }
-    try {
-      const sec = new URLSearchParams(window.location.search).get('section');
-      if (sec === 'directory' || sec === 'tester' || sec === 'custom') {
-        return sec;
-      }
-    } catch {}
-    return 'custom';
-  };
-
-  const [section, setSection] = useState<CrawlerSection>(resolveInitialSection);
+  const section = (useWebCareRoute().section || 'custom') as CrawlerSection;
   const [loading, setLoading] = useState<boolean>(true);
   const [customCrawlers, setCustomCrawlers] = useState<CustomCrawlerEntry[]>([]);
   const [builtInCrawlers, setBuiltInCrawlers] = useState<BuiltInCrawlerItem[]>([]);
@@ -127,16 +116,7 @@ export const SearchEngineRegistryCard: React.FC<SearchEngineRegistryCardProps> =
   const [testResult, setTestResult] = useState<any>(null);
 
   const switchSection = (next: CrawlerSection) => {
-    setSection(next);
-    if (onSectionChange) {
-      onSectionChange(next);
-    } else {
-      try {
-        const url = new URL(window.location.href);
-        url.searchParams.set('section', next);
-        window.history.pushState({ tab: 'crawlers', section: next }, '', url.toString());
-      } catch {}
-    }
+    navigateToRoute('webcare-pro-firewall', 'crawlers', next);
   };
 
   const fetchCrawlers = async () => {
@@ -165,7 +145,7 @@ export const SearchEngineRegistryCard: React.FC<SearchEngineRegistryCardProps> =
         sessionStorage.removeItem('webcare_custom_crawler_draft');
         const draft = JSON.parse(rawDraft);
         if (draft && typeof draft === 'object') {
-          setSection('custom');
+          switchSection('custom');
           setForm({
             ...EMPTY_FORM,
             name: String(draft.name || ''),
@@ -180,22 +160,6 @@ export const SearchEngineRegistryCard: React.FC<SearchEngineRegistryCardProps> =
     } catch {}
   }, []);
 
-  useEffect(() => {
-    const onPopOrRoute = () => {
-      try {
-        const sec = new URLSearchParams(window.location.search).get('section');
-        if (sec === 'directory' || sec === 'tester' || sec === 'custom') {
-          setSection(sec);
-        }
-      } catch {}
-    };
-    window.addEventListener('popstate', onPopOrRoute);
-    window.addEventListener('webcare:route-change', onPopOrRoute);
-    return () => {
-      window.removeEventListener('popstate', onPopOrRoute);
-      window.removeEventListener('webcare:route-change', onPopOrRoute);
-    };
-  }, []);
 
   const openCreateModal = () => {
     setForm(EMPTY_FORM);

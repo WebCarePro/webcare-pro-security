@@ -1,5 +1,4 @@
 import { createRoot, render } from '@wordpress/element';
-import '../utils/domPatch';
 import { CustomRulesStudio } from '../components/CustomRulesStudio';
 import { WebCareShell } from '../components/WebCareShell';
 

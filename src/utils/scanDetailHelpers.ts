@@ -10,6 +10,17 @@ export interface NormalizedScanDetail {
   summary: any;
   issues: any[];
   files_count: number;
+  issues_available: boolean;
+  total_issues: number | null;
+  matching_issues: number | null;
+  severity_counts: Record<string, number>;
+  status_counts: Record<string, number>;
+  truncated: boolean;
+  enrichment_truncated: boolean;
+  has_more: boolean;
+  offset: number;
+  next_offset: number | null;
+  snapshot: string;
   diagnostics: any;
   interruption: Record<string, any> | null;
   execution_trace: any[];
@@ -61,7 +72,10 @@ export function resolveScanExecutionTrace(detail: any): any[] {
 }
 
 export function normalizeScanLogDetail(res: any, prev?: any): NormalizedScanDetail {
-  const prevObj = isPlainRecord(prev) ? prev : null;
+  const sameRun = !res?.scan || (String(res.scan.id) === String(prev?.scan?.id)
+    && (!res.scan.run_id || res.scan.run_id === prev?.scan?.run_id));
+  const prevObj = sameRun && isPlainRecord(prev) ? prev : null;
+  const count = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : null;
   const scan = isPlainRecord(res?.scan)
     ? res.scan
     : (isPlainRecord(prevObj?.scan) ? prevObj.scan : null);
@@ -113,6 +127,17 @@ export function normalizeScanLogDetail(res: any, prev?: any): NormalizedScanDeta
       ? res.issues
       : (Array.isArray(prevObj?.issues) ? prevObj.issues : []),
     files_count: filesCount,
+    issues_available: Array.isArray(res?.issues),
+    total_issues: count(res?.total_issues),
+    matching_issues: count(res?.matching_issues) ?? count(res?.total_issues),
+    severity_counts: isPlainRecord(res?.severity_counts) ? res.severity_counts : {},
+    status_counts: isPlainRecord(res?.status_counts) ? res.status_counts : {},
+    truncated: res?.truncated === true,
+    enrichment_truncated: res?.enrichment_truncated === true,
+    has_more: res?.has_more === true,
+    offset: count(res?.offset) ?? 0,
+    next_offset: count(res?.next_offset),
+    snapshot: typeof res?.snapshot === 'string' ? res.snapshot : '',
     diagnostics: res?.diagnostics ?? scan?.diagnostics ?? prevObj?.diagnostics ?? null,
     interruption,
     execution_trace: executionTrace,

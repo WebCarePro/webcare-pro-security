@@ -7,6 +7,7 @@ import {
   buildAdminUrl,
   updateDocumentTitle,
   parseCurrentRoute,
+  navigateToRoute,
 } from '../utils/routeRegistry';
 
 export interface RouteBreadcrumb {
@@ -55,7 +56,7 @@ export function useWebCareRoute() {
 
     const breadcrumbs: RouteBreadcrumb[] = [
       {
-        label: 'Dashboard',
+        label: 'Overview',
         url: 'admin.php?page=webcare-pro-security',
         isCurrent: parsed.page === 'webcare-pro-security' && !parsed.tab,
       },
@@ -123,25 +124,7 @@ export function useWebCareRoute() {
       const targetTab = tab !== undefined ? tab : (targetPage === currentPage ? route.tab : '');
       const targetSection = section !== undefined ? section : '';
 
-      const targetUrl = buildAdminUrl(targetPage, targetTab, targetSection, extraArgs);
-
-      if (targetPage === currentPage) {
-        if (replace) {
-          window.history.replaceState({ page: targetPage, tab: targetTab, section: targetSection }, '', targetUrl);
-        } else {
-          window.history.pushState({ page: targetPage, tab: targetTab, section: targetSection }, '', targetUrl);
-        }
-        const next = computeRouteState();
-        setRoute(next);
-        updateDocumentTitle(next.page, next.tab, next.section);
-        try {
-          window.dispatchEvent(new CustomEvent('webcare:route-change', {
-            detail: { page: targetPage, tab: targetTab, section: targetSection },
-          }));
-        } catch (_) {}
-      } else {
-        window.location.href = targetUrl;
-      }
+      navigateToRoute(targetPage, targetTab, targetSection, extraArgs, { replace });
     },
     [route.page, route.tab]
   );

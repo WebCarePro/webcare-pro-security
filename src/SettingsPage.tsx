@@ -1,9 +1,16 @@
+import { __ } from '@wordpress/i18n';
+import { HardeningPreview } from './components/HardeningPreview';
 import CloudflareCapacity from './components/CloudflareCapacity';
 import CloudflareTokenGenerator, { CloudflareDetails } from './components/CloudflareTokenGenerator';
 import CloudflareOptionalFeatures from './components/CloudflareOptionalFeatures';
 import { useState, useEffect, useMemo, useId, useRef } from '@wordpress/element';
 import { copyToClipboard } from './utils/clipboard';
-import { resolveCanonicalTabId } from './utils/routeRegistry';
+import { navigateToRoute, resolveCanonicalTabId } from './utils/routeRegistry';
+import { acceptSettings, settingsPatch } from './utils/settingsDraft';
+import { guardDraft } from './utils/navigationGuard';
+import { SettingsIndex } from './components/SettingsIndex';
+import { routeLabel } from './utils/routeLabels';
+import { useWebCareRoute } from './hooks/useWebCareRoute';
 import {
   Settings,
   Calendar,
@@ -342,9 +349,13 @@ const ToggleSwitch = ({
   badge?: React.ReactNode;
   activeColor?: string;
 }) => {
+  const toggleId = useId();
   return (
     <div
-      onClick={() => !disabled && onChange(!checked)}
+      onClick={event => {
+        if (disabled || (event.target as HTMLElement).closest('button,a,input,label,select,textarea')) return;
+        onChange(!checked);
+      }}
       className={`webcare-settings-toggle-row ${checked ? 'is-checked' : 'is-unchecked'}`}
       style={{
         display: 'flex',
@@ -361,19 +372,21 @@ const ToggleSwitch = ({
     >
       <div style={{ flex: 1 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <span className="webcare-settings-toggle-label" style={{ fontSize: '14px', fontWeight: 600 }}>{label}</span>
+          <span id={toggleId} className="webcare-settings-toggle-label" style={{ fontSize: '14px', fontWeight: 600 }}>{label}</span>
           {badge && <span className="webcare-settings-toggle-badge-wrap">{badge}</span>}
         </div>
         {description && (
-          <div className="webcare-settings-toggle-desc" style={{ margin: '4px 0 0 0', fontSize: '13px', lineHeight: 1.5 }}>
+          <div id={toggleId+'-details'} className="webcare-settings-toggle-desc" style={{ margin: '4px 0 0 0', fontSize: '13px', lineHeight: 1.5 }}>
             {description}
           </div>
         )}
       </div>
-      <div
+      <button type="button" role="switch" aria-checked={checked} disabled={disabled}
+        aria-labelledby={toggleId} aria-describedby={description ? toggleId+'-details' : undefined}
+        onClick={() => onChange(!checked)}
         className={`webcare-settings-toggle-track ${checked ? 'is-on' : 'is-off'}`}
         style={{
-          width: '42px',
+          width: '42px', border: 0, padding: 0, cursor: disabled ? 'not-allowed' : 'pointer',
           height: '24px',
           borderRadius: '12px',
           background: checked ? (activeColor || '#10b981') : 'var(--webcare-toggle-off-bg, #cbd5e1)',
@@ -386,7 +399,7 @@ const ToggleSwitch = ({
             : 'inset 0 1px 2px rgba(0,0,0,0.1)',
         }}
       >
-        <div
+        <span
           className="webcare-settings-toggle-thumb"
           style={{
             width: '18px',
@@ -394,235 +407,18 @@ const ToggleSwitch = ({
             borderRadius: '50%',
             position: 'absolute',
             top: '3px',
-            left: checked ? '21px' : '3px',
-            transition: 'left 0.2s ease',
+            insetInlineStart: checked ? '21px' : '3px',
+            transition: 'inset-inline-start 0.2s ease',
             boxShadow: '0 1px 3px rgba(0,0,0,0.25)',
           }}
         />
-      </div>
+      </button>
     </div>
   );
 };
 
-interface SettingsTabMeta {
-  id: SettingsSubTab;
-  label: string;
-  shortDesc: string;
-  icon: any;
-  isNew?: boolean;
-  getBadge: (s: ScannerSettings | null, audit?: any, cfStatus?: any) => { text: string; bg: string; color: string } | null;
-}
-
-interface SettingsCategoryGroup {
-  id: string;
-  name: string;
-  tagline: string;
-  badge: string;
-  accent: string;
-  accentLight: string;
-  accentBorder: string;
-  tabs: SettingsTabMeta[];
-}
-
-const SETTINGS_CATEGORIES: SettingsCategoryGroup[] = [
-  {
-    id: 'health_rescue',
-    name: 'Health & Rescue',
-    tagline: 'Live runtime diagnostics, 15m Safe Mode & emergency containment',
-    badge: 'Rescue',
-    accent: '#dc2626',
-    accentLight: '#fef2f2',
-    accentBorder: '#fecaca',
-    tabs: [
-      {
-        id: 'troubleshooter',
-        label: 'Doctor & Rescue Center',
-        shortDesc: 'Live runtime diagnostics, 15m Safe Mode & telemetry export',
-        icon: Stethoscope,
-        isNew: true,
-        getBadge: () => ({ text: 'Doctor AI', bg: '#ecfdf5', color: '#047857' })
-      },
-      {
-        id: 'containment',
-        label: 'Emergency Containment',
-        shortDesc: 'Freeze blast radius, lock filesystem & terminate sessions',
-        icon: ShieldAlert,
-        getBadge: () => ({ text: 'Incident Shield', bg: '#fee2e2', color: '#991b1b' })
-      }
-    ]
-  },
-  {
-    id: 'alerts_schedules',
-    name: 'Alerts & Schedules',
-    tagline: 'Scan schedules, email delivery & DevSecOps webhooks',
-    badge: 'Pipelines',
-    accent: '#0284c7',
-    accentLight: '#f0f9ff',
-    accentBorder: '#bae6fd',
-    tabs: [
-      {
-        id: 'schedule',
-        label: 'Schedule Scans',
-        shortDesc: 'Automated background cron runs',
-        icon: Calendar,
-        getBadge: (s) => (s?.schedule_enabled ? { text: 'Active Cron', bg: '#ecfdf5', color: '#059669' } : { text: 'Manual Only', bg: '#f1f5f9', color: '#64748b' })
-      },
-      {
-        id: 'cron',
-        label: 'Scheduled Tasks (Cron)',
-        shortDesc: '15 Background WP-Cron tasks & logs',
-        icon: Clock,
-        getBadge: () => ({ text: '15 Tasks', bg: '#e0f2fe', color: '#0284c7' })
-      },
-      {
-        id: 'email',
-        label: 'Email Alerts',
-        shortDesc: 'Master switch & recipient inboxes',
-        icon: Mail,
-        getBadge: (s) => (s?.notification_master_enabled !== false ? { text: 'Alerts On', bg: '#ecfdf5', color: '#059669' } : { text: 'Paused', bg: '#f1f5f9', color: '#64748b' })
-      },
-      {
-        id: 'alerts',
-        label: 'Security Notifications',
-        shortDesc: '68 event notification matrix',
-        icon: ShieldAlert,
-        getBadge: () => ({ text: '68 Events', bg: '#fef3c7', color: '#b45309' })
-      },
-      {
-        id: 'webhooks',
-        label: 'DevSecOps Webhooks',
-        shortDesc: 'Slack, Discord, ClickUp & Asana',
-        icon: MessageSquare,
-        getBadge: (s) => {
-          const activeCount = [s?.slack_enabled, s?.discord_enabled, s?.clickup_enabled, s?.asana_enabled, s?.generic_webhook_enabled].filter(Boolean).length;
-          return activeCount > 0 ? { text: `${activeCount} Webhook(s)`, bg: '#dcfce7', color: '#15803d' } : { text: 'Slack/Discord', bg: '#f1f5f9', color: '#64748b' };
-        }
-      },
-      {
-        id: 'threat_intel',
-        label: 'Threat Intel & NIST Sync',
-        shortDesc: 'Public feeds & NIST NVD API key',
-        icon: Shield,
-        getBadge: () => ({ text: 'NIST / Feeds', bg: '#e0f2fe', color: '#0284c7' })
-      }
-    ]
-  },
-  {
-    id: 'hardening_ai',
-    name: 'Hardening & AI',
-    tagline: 'HTTP hardening, Cloudflare edge status & AI heuristics',
-    badge: 'Defense Core',
-    accent: '#7c3aed',
-    accentLight: '#f5f3ff',
-    accentBorder: '#ddd6fe',
-    tabs: [
-      {
-        id: 'headers',
-        label: 'Headers & Hardening',
-        shortDesc: '1-Click A+ HTTP security presets',
-        icon: ShieldCheck,
-        getBadge: (_s, audit) => (audit?.grade ? { text: `Grade ${audit.grade}`, bg: '#ecfdf5', color: '#047857' } : { text: 'A+ Preset', bg: '#ecfdf5', color: '#047857' })
-      },
-      {
-        id: 'cloudflare',
-        label: 'Cloudflare Edge Status',
-        shortDesc: 'Edge synchronization status & jump to WAF',
-        icon: Cloud,
-        getBadge: (_s, _audit, cfStatus) => {
-          if (!cfStatus) return { text: 'View status', bg: 'var(--webcare-bg-panel)', color: 'var(--webcare-text-secondary)' };
-          const isConnected = !!(cfStatus?.configured || (cfStatus?.zone_id && cfStatus?.zone_name));
-          return isConnected
-            ? { text: 'Token saved', bg: '#ecfdf5', color: '#047857' }
-            : { text: 'Edge Setup', bg: '#ffedd5', color: '#c2410c' };
-        }
-      },
-      {
-        id: 'ai',
-        label: 'AI Code Forensics',
-        shortDesc: 'ChatGPT, Gemini & Claude heuristics',
-        icon: Sparkles,
-        getBadge: (s) => (s?.ai_enabled ? { text: s.ai_provider === 'wp_ai_connect' ? 'Native AI Active' : `${(s.ai_provider || 'AI').toUpperCase()} Active`, bg: '#e0f2fe', color: '#0369a1' } : { text: 'Heuristics Off', bg: '#f1f5f9', color: '#64748b' })
-      },
-      {
-        id: 'mcp',
-        label: 'Model Context Protocol (MCP)',
-        shortDesc: 'Claude Desktop, Cursor & Agentic tools',
-        icon: Bot,
-        isNew: true,
-        getBadge: (s) => (s?.mcp_enabled ? { text: 'Agent Live', bg: '#cffafe', color: '#0891b2' } : { text: 'Agent Ready', bg: '#f0fdf4', color: '#16a34a' })
-      }
-    ]
-  },
-  {
-    id: 'logs_activity',
-    name: 'Logs & Activity',
-    tagline: 'Cryptographic audit ledger & forensic event trail',
-    badge: 'Forensics',
-    accent: '#0284c7',
-    accentLight: '#f0f9ff',
-    accentBorder: '#bae6fd',
-    tabs: [
-      {
-        id: 'activity_logs',
-        label: 'Plugin Activity & Audit Logs',
-        shortDesc: 'Cryptographic audit ledger & tamper defense',
-        icon: Activity,
-        isNew: true,
-        getBadge: () => ({ text: 'Forensic Ledger', bg: '#e0f2fe', color: '#0284c7' })
-      }
-    ]
-  },
-  {
-    id: 'system_updates',
-    name: 'System & Maintenance',
-    tagline: 'Resource limits, configuration backup, cleanup & direct support',
-    badge: 'System',
-    accent: '#0f766e',
-    accentLight: '#f0fdfa',
-    accentBorder: '#99f6e4',
-    tabs: [
-      {
-        id: 'privacy',
-        label: 'Privacy & Outbound Gate',
-        shortDesc: 'Strict Local Mode & zero-telemetry audit',
-        icon: Lock,
-        isNew: true,
-        getBadge: (s) => (s?.privacy_strict_local_mode !== false ? { text: '100% Local', bg: '#ecfdf5', color: '#047857' } : { text: 'Selective', bg: '#fffbeb', color: '#b45309' })
-      },
-      {
-        id: 'performance',
-        label: 'Engine & Performance',
-        shortDesc: 'Batch limits & memory overrides',
-        icon: Sliders,
-        getBadge: () => ({ text: 'Tuning', bg: '#f1f5f9', color: '#475569' })
-      },
-      {
-        id: 'import_export',
-        label: 'Import & Export',
-        shortDesc: 'Portable JSON config backup',
-        icon: Download,
-        getBadge: () => ({ text: 'Backup/Sync', bg: '#f1f5f9', color: '#475569' })
-      },
-      {
-        id: 'cleanup',
-        label: 'Data & Purge',
-        shortDesc: 'Database tables & uninstall behavior',
-        icon: Trash2,
-        getBadge: (s) => (s?.delete_data_on_uninstall ? { text: 'Auto-Purge', bg: '#fee2e2', color: '#991b1b' } : { text: 'Retain', bg: '#f1f5f9', color: '#64748b' })
-      },
-      {
-        id: 'support',
-        label: 'Support & Services',
-        shortDesc: 'Direct 1-on-1 engineer assistance',
-        icon: LifeBuoy,
-        getBadge: () => ({ text: '1-on-1 Direct', bg: '#dbeafe', color: '#1e40af' })
-      }
-    ]
-  }
-];
-
 export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNotifications, onNavigateToActivityLogs, onNavigateToCronManager, initialSubTab }: SettingsPageProps) => {
-  const { isSimpleMode, setMode } = useWorkspaceMode();
+  const { isSimpleMode } = useWorkspaceMode();
   const normalizeSubTab = (tab: string | null): SettingsSubTab | null => {
     if (!tab) return null;
     const tabMap: Record<string, SettingsSubTab> = {
@@ -649,24 +445,19 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
     return Object.prototype.hasOwnProperty.call(tabMap, canonical) ? tabMap[canonical] : null;
   };
 
-  const getStartingSubTab = (): SettingsSubTab => {
-    if (initialSubTab) {
-      const normalized = normalizeSubTab(initialSubTab);
-      if (normalized) return normalized;
-    }
-    try {
-      const urlParams = new URLSearchParams(window.location.search);
-      const sub = urlParams.get('tab') || urlParams.get('subtab');
-      const normalized = normalizeSubTab(sub);
-      if (normalized) return normalized;
-    } catch (e) {}
-    return 'schedule';
-  };
-
-  const [activeSubTab, setActiveSubTab] = useState<SettingsSubTab>(getStartingSubTab);
+  const route = useWebCareRoute();
+  const activeSubTab = normalizeSubTab(route.tab || initialSubTab || '') ?? 'troubleshooter';
   const [copiedQuery, setCopiedQuery] = useState<boolean>(false);
   const [settings, setSettings] = useState<ScannerSettings | null>(null);
-  const [initialSettingsSnapshot, setInitialSettingsSnapshot] = useState<string | null>(null);
+  const [committed, setCommitted] = useState<ScannerSettings | null>(null);
+  const [conflicts, setConflicts] = useState<string[]>([]);
+  const [reviewRequired, setReviewRequired] = useState(false);
+  const [pendingExit, setPendingExit] = useState<{ proceed: () => void } | null>(null);
+  const revision = useRef<number | null>(null);
+  const writing = useRef(false);
+  const lastRead = useRef<AbortController | null>(null);
+  const draft = useRef(settings);
+  draft.current = settings;
 
   // In-App Confirm Dialog State
   const [settingsConfirmDialog, setSettingsConfirmDialog] = useState<{
@@ -720,21 +511,57 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
     });
   };
 
-  const isDirty = useMemo(() => {
-    if (!settings || !initialSettingsSnapshot) return false;
-    try {
-      return JSON.stringify(settings) !== initialSettingsSnapshot;
-    } catch {
-      return false;
-    }
-  }, [settings, initialSettingsSnapshot]);
+  const edits = useMemo(() => settings && committed ? settingsPatch(committed, settings) : {}, [settings, committed]);
+  const isDirty = Object.keys(edits).length > 0;
 
   const handleDiscardChanges = () => {
-    if (!initialSettingsSnapshot) return;
+    if (!committed || writing.current) return;
+    setSettings(committed);
+    setConflicts([]);
+    setShowKey({});
+    toast.info('Draft discarded. Your saved settings are unchanged.');
+  };
+
+  useEffect(() => {
+    if (!isDirty) return;
+    return guardDraft(proceed => setPendingExit({ proceed }));
+  }, [isDirty]);
+
+  const commitChange = async (path: string, data: Record<string, unknown> = {}) => {
+    const sent = settings;
+    const expected = revision.current;
+    if (!sent || !committed || expected === null || writing.current || reviewRequired || conflicts.length) {
+      throw new Error('Review the saved settings and finish any pending change before saving.');
+    }
+    writing.current = true;
+    setSaveError(null);
+    setSaveSuccess(null);
+    lastRead.current?.abort();
     try {
-      setSettings(JSON.parse(initialSettingsSnapshot));
-      toast.info('Unsaved changes discarded.');
-    } catch {}
+      const res = await apiRequest({path, method:'POST', data:{ ...data, expected_revision: expected }});
+      if (res?.success !== true || !res.settings || res.revision !== expected + 1) {
+        throw new Error(res?.message || 'Save not confirmed. Check the saved settings before trying again.');
+      }
+      const keys = path === '/settings' ? Object.keys(data).filter(key => data[key] !== undefined)
+        : path === '/settings/reset' ? Object.keys(res.settings)
+        : path === '/settings/import' ? Object.keys(data.settings ?? {}).filter(key => key in res.settings)
+              : res.applied_keys ?? [];
+      const accepted = acceptSettings(committed, sent, draft.current ?? sent, {
+        ...res.settings, ai_connect_status: res.ai_connect_status ?? committed.ai_connect_status,
+      }, keys);
+      revision.current = res.revision;
+      setCommitted(accepted.committed);
+      draft.current = accepted.draft;
+      setSettings(accepted.draft);
+      setConflicts(accepted.conflicts);
+      return { ...res, draftClean: !Object.keys(settingsPatch(accepted.committed, accepted.draft)).length };
+    } catch (error: any) {
+      setReviewRequired(true);
+      setSaveError(error?.message || 'Save not confirmed. Your edits are still here.');
+      throw error;
+    } finally {
+      writing.current = false;
+    }
   };
 
   const toCanonicalTabSlug = (tab: SettingsSubTab): string => {
@@ -748,71 +575,13 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
     }
   };
 
-  const activateTab = (newTab: SettingsSubTab) => {
-    setActiveSubTab(newTab);
-    const url = new URL(window.location.href);
-    const canonical = toCanonicalTabSlug(newTab);
-    url.searchParams.set('tab', canonical);
-    url.searchParams.delete('subtab');
-    url.searchParams.delete('section');
-    if (url.href !== window.location.href) {
-      window.history.pushState({ tab: canonical }, '', url.href);
-      window.dispatchEvent(new Event('webcare:route-change'));
-    }
-  };
-
   const handleTabChange = (newTab: SettingsSubTab) => {
-    if (newTab === activeSubTab) return;
-    if (isDirty) {
-      requestSettingsConfirm({
-        title: 'Discard unsaved changes?',
-        message: 'You have unsaved configuration changes in this tab. If you switch tabs now, your edits will be discarded.',
-        confirmLabel: 'Discard & Switch',
-        variant: 'warning',
-        onConfirm: () => {
-          handleDiscardChanges();
-          activateTab(newTab);
-        },
-      });
-      return;
-    }
-
-    activateTab(newTab);
+    if (newTab !== activeSubTab) navigateToRoute('webcare-pro-settings', toCanonicalTabSlug(newTab));
   };
-
-  // Auto-switch to Developer Mode on explicit deep link to an engineer tab, or fallback to 'troubleshooter' if switched manually to Simple Mode
-  useEffect(() => {
-    const engineerTabs: SettingsSubTab[] = [
-      'containment',
-      'webhooks',
-      'threat_intel',
-      'headers',
-      'ai',
-      'mcp',
-      'performance',
-      'import_export',
-      'activity_logs',
-    ];
-    if (isSimpleMode && engineerTabs.includes(activeSubTab)) {
-      try {
-        const urlParams = new URLSearchParams(window.location.search);
-        const requestedTab = urlParams.get('tab') || urlParams.get('subtab');
-        const normalizedRequested = normalizeSubTab(requestedTab);
-        if (normalizedRequested && engineerTabs.includes(normalizedRequested)) {
-          setMode('developer');
-          toast.info(`Switched to Developer Mode for ${normalizedRequested.replace('_', ' ')}.`);
-          return;
-        }
-      } catch (e) {}
-      handleTabChange('troubleshooter');
-    }
-  }, [isSimpleMode, activeSubTab]);
 
   const handleCopyDirectLink = () => {
     try {
       const url = new URL(window.location.href);
-      url.searchParams.set('tab', toCanonicalTabSlug(activeSubTab));
-      url.searchParams.delete('subtab');
       void copyToClipboard(url.toString()).then((copied) => {
         if (copied) {
           setCopiedQuery(true);
@@ -822,31 +591,6 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
     } catch (e) {}
   };
 
-  useEffect(() => {
-    if (initialSubTab) {
-      const normalized = normalizeSubTab(initialSubTab);
-      if (normalized && normalized !== activeSubTab) {
-        setActiveSubTab(normalized);
-      }
-    }
-  }, [initialSubTab]);
-
-  useEffect(() => {
-    const handleSync = () => {
-      try {
-        const urlParams = new URLSearchParams(window.location.search);
-        const sub = urlParams.get('tab') || urlParams.get('subtab');
-        const normalized = normalizeSubTab(sub);
-        setActiveSubTab(normalized ?? 'troubleshooter');
-      } catch (e) {}
-    };
-    window.addEventListener('popstate', handleSync);
-    window.addEventListener('webcare:route-change', handleSync);
-    return () => {
-      window.removeEventListener('popstate', handleSync);
-      window.removeEventListener('webcare:route-change', handleSync);
-    };
-  }, []);
   const [loading, setLoading] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
@@ -867,7 +611,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
   // Hardening & Security Headers audit state
   const [hardeningAudit, setHardeningAudit] = useState<any>(null);
   const [loadingAudit, setLoadingAudit] = useState<boolean>(false);
-  const [applyingPreset, setApplyingPreset] = useState<boolean>(false);
+  const auditRequest = useRef<AbortController | null>(null);
 
   // AI Connection Test state
   const [testingAi, setTestingAi] = useState<boolean>(false);
@@ -961,22 +705,8 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
       const payload: any = {
         [fieldName]: urlValue,
       };
-      // Auto-enable if URL is provided
-      if (urlValue.trim() !== '') {
-        payload[enabledName] = true;
-      }
-
-      const res = await apiRequest({
-        path: '/settings',
-        method: 'POST',
-        data: payload,
-      });
-
-      if (res && res.success) {
-        setSettings((prev: any) => ({
-          ...prev,
-          ...res.settings,
-        }));
+      const res = await commitChange('/settings', payload);
+      if (res.success) {
         setShowKey((prev) => ({ ...prev, [platform]: false }));
         setWebhookSavedFeedback((prev) => ({ ...prev, [platform]: true }));
         setTimeout(() => {
@@ -1032,20 +762,8 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
             [enabledName]: false,
           };
 
-          const res = await apiRequest({
-            path: '/settings',
-            method: 'POST',
-            data: payload,
-          });
-
-          if (res && res.success) {
-            setSettings((prev: any) => ({
-              ...prev,
-              ...res.settings,
-              [fieldName]: '',
-              [`has_${platform}_webhook`]: false,
-              [enabledName]: false,
-            }));
+          const res = await commitChange('/settings', payload);
+          if (res.success) {
             setShowKey((prev) => ({ ...prev, [platform]: false }));
           }
         } catch (err: any) {
@@ -1141,11 +859,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
     setCfAutoSyncBans(val);
     if (cfStatus?.configured) {
       try {
-        await apiRequest({
-          path: '/settings',
-          method: 'POST',
-          data: { cloudflare_auto_sync_bans: val }
-        });
+        await commitChange('/settings', { cloudflare_auto_sync_bans: val });
         await loadCloudflareData();
       } catch (err: any) {
         setCfAutoSyncBans(previousVal);
@@ -1176,14 +890,10 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
         }
         const resolvedZoneId = (res.zone_id || cfZoneId).trim();
         try {
-          await apiRequest({
-            path: '/settings',
-            method: 'POST',
-            data: {
-              cloudflare_enabled: true,
-              cloudflare_api_token: cfToken.trim() || undefined,
-              cloudflare_zone_id: resolvedZoneId,
-            }
+          await commitChange('/settings', {
+            cloudflare_enabled: true,
+            cloudflare_api_token: cfToken.trim() || undefined,
+            cloudflare_zone_id: resolvedZoneId,
           });
           setCfToken('');
           setCfZoneId('');
@@ -1229,6 +939,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
             setCfVerifyResult(null);
             const status = await loadCloudflareData();
             if (status?.has_token === false && !status.configured) {
+              await loadSettings();
               toast.success('Cloudflare connection removed from this site.');
             } else {
               toast.error('Could not confirm removal. Reload Cloudflare settings to check the connection.');
@@ -1259,10 +970,18 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
 
   // Load current settings from backend
   const loadSettings = async () => {
+    if (writing.current) return;
+    lastRead.current?.abort();
+    const read = new AbortController();
+    lastRead.current = read;
     try {
-      setLoading(true);
-      const res = await apiRequest({ path: '/settings', method: 'GET' });
-      if (res && res.settings) {
+      if (!committed) setLoading(true);
+      const res = await apiRequest({ path: '/settings', method: 'GET', signal: read.signal });
+      if (read.signal.aborted) return;
+      if (!res?.settings || !Number.isSafeInteger(res.revision) || res.revision < 0 || res.success === false) {
+        throw new Error('Could not confirm the saved settings. Check again.');
+      }
+      if (res.settings) {
         if (typeof res.is_temporary_support === 'boolean') {
           setIsTemporarySupport(res.is_temporary_support);
         }
@@ -1270,8 +989,16 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
           ...res.settings,
           ai_connect_status: res.ai_connect_status,
         };
-        setSettings(loadedSettings);
-        setInitialSettingsSnapshot(JSON.stringify(loadedSettings));
+        const accepted = acceptSettings<ScannerSettings>(
+          committed ?? loadedSettings, committed ?? loadedSettings, draft.current ?? loadedSettings, loadedSettings
+        );
+        revision.current = res.revision;
+        setCommitted(accepted.committed);
+        setSettings(accepted.draft);
+        draft.current = accepted.draft;
+        setConflicts(accepted.conflicts);
+        setReviewRequired(false);
+        setSaveError(null);
         setNextScheduled(res.next_scheduled || null);
         if (res.schedule_time) {
           setScheduleTimeInfo(res.schedule_time);
@@ -1281,58 +1008,41 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
         }
       }
     } catch (err: any) {
-      console.error('Failed to load settings', err);
+      if (read.signal.aborted) return;
+      setReviewRequired(true);
       setSaveError(err?.message || 'Could not load settings from server.');
     } finally {
-      setLoading(false);
+      if (!read.signal.aborted) setLoading(false);
     }
   };
 
   // Load hardening and HTTP headers audit
   const loadHardeningAudit = async () => {
+    auditRequest.current?.abort();
+    const read = new AbortController();
+    auditRequest.current = read;
+    setLoadingAudit(true);
     try {
-      setLoadingAudit(true);
-      const res = await apiRequest({ path: '/hardening/audit', method: 'GET' });
-      if (res && res.audit) {
-        setHardeningAudit(res.audit);
-      }
-    } catch (err) {
-      console.warn('Failed to load hardening audit', err);
+      const res = await apiRequest({ path: '/hardening/audit', signal: read.signal });
+      if (!read.signal.aborted) setHardeningAudit(res?.success && res.audit ? res.audit : null);
+    } catch {
+      if (!read.signal.aborted) setHardeningAudit(null);
     } finally {
-      setLoadingAudit(false);
-    }
-  };
-
-  // Apply Recommended A+ Hardening Preset
-  const handleApplyHardeningPreset = async () => {
-    try {
-      setApplyingPreset(true);
-      const res = await apiRequest({ path: '/hardening/apply-preset', method: 'POST' });
-      if (res && res.success) {
-        if (res.settings) {
-          setSettings(res.settings);
-        }
-        if (res.audit) {
-          setHardeningAudit(res.audit);
-        }
-        setSaveSuccess('Recommended A+ Security Hardening & Headers preset applied successfully!');
-        toast.success('Recommended A+ Security Hardening & Headers preset applied successfully!');
-        setTimeout(() => setSaveSuccess(null), 4000);
-      }
-    } catch (err: any) {
-      toast.error('Failed to apply preset: ' + (err?.message || 'Unknown error'));
-    } finally {
-      setApplyingPreset(false);
+      if (!read.signal.aborted) setLoadingAudit(false);
     }
   };
 
   useEffect(() => {
-    loadSettings();
+    void loadSettings();
+    return () => lastRead.current?.abort();
   }, []);
 
   useEffect(() => {
     if (activeSubTab === 'ai' && !modelCatalog) void loadModelsCatalog();
-    if (activeSubTab === 'headers' && !hardeningAudit) void loadHardeningAudit();
+    if (activeSubTab === 'headers') {
+      void loadHardeningAudit();
+      return () => auditRequest.current?.abort();
+    }
     if (activeSubTab === 'cloudflare') {
       void loadCloudflareData();
       return () => { cfRequest.current?.abort(); cfRequest.current = null; };
@@ -1383,11 +1093,9 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
         if (res.catalog) {
           setModelCatalog(res.catalog);
         }
-        if (res.settings) {
-          setSettings(res.settings);
-        }
+        await loadSettings();
         const discoveredItems = res.discovered ? Object.entries(res.discovered).map(([k, v]) => `${k.toUpperCase()}: ${v}`).join(', ') : '';
-        const msg = discoveredItems 
+        const msg = discoveredItems
           ? `Discovered and updated to latest releases (${discoveredItems})!`
           : (res.message || 'AI agent catalog checked and synchronized with latest available releases.');
         setModelUpdateMsg({ success: true, text: msg });
@@ -1404,34 +1112,24 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
     }
   };
 
-  const handleSave = async (e?: React.FormEvent) => {
+  const handleSave = async (e?: React.FormEvent): Promise<boolean> => {
     if (e) e.preventDefault();
-    if (!settings) return;
-
+    if (!settings || !committed || writing.current || reviewRequired || conflicts.length) return false;
     if (isTemporarySupport) {
-      setSaveError('Access Restricted: Temporary Support technicians have read-only access to plugin settings under Zero-Trust policies.');
-      return;
+      setSaveError('This account has read-only access to settings.');
+      return false;
     }
+    if (!isDirty) return true;
 
     try {
       setSaving(true);
       setSaveSuccess(null);
       setSaveError(null);
 
-      const res = await apiRequest({
-        path: '/settings',
-        method: 'POST',
-        data: settings,
-      });
-
-      if (res && res.success) {
+      const res = await commitChange('/settings', edits);
+      if (res.success) {
         setShowKey({});
-        const savedSettings = {
-          ...res.settings,
-          ai_connect_status: res.ai_connect_status || settings.ai_connect_status,
-        };
-        setSettings(savedSettings);
-        setInitialSettingsSnapshot(JSON.stringify(savedSettings));
+        if (activeSubTab === 'headers') void loadHardeningAudit();
         setNextScheduled(res.next_scheduled || null);
         if (res.schedule_time) {
           setScheduleTimeInfo(res.schedule_time);
@@ -1441,10 +1139,12 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
         }
         setSaveSuccess(res.message || 'Settings saved successfully.');
         setTimeout(() => setSaveSuccess(null), 4000);
+        return res.draftClean;
       }
+      return false;
     } catch (err: any) {
-      console.error('Failed to save settings', err);
       setSaveError(err?.message || 'Failed to save settings.');
+      return false;
     } finally {
       setSaving(false);
     }
@@ -1536,14 +1236,9 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
       reader.onload = async (event) => {
         try {
           const json = JSON.parse(event.target?.result as string);
-          const res = await apiRequest({
-            path: '/settings/import',
-            method: 'POST',
-            data: json,
-          });
+          const res = await commitChange('/settings/import', json);
           if (res && res.success) {
             setShowKey({});
-            setSettings(res.settings);
             setImportStatus('Settings imported successfully!');
             toast.success('Settings imported successfully!');
             setTimeout(() => setImportStatus(null), 4000);
@@ -1581,10 +1276,9 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
 
     try {
       setResetting(true);
-      const res = await apiRequest({ path: '/settings/reset', method: 'POST' });
+      const res = await commitChange('/settings/reset');
       if (res && res.success) {
         setShowKey({});
-        setSettings(res.settings);
         setResetModalOpen(false);
         setResetConfirmText('');
         setSaveSuccess('All plugin settings have been successfully reset to factory defaults.');
@@ -1641,171 +1335,30 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
     );
   }
 
-  if (!settings) return null;
+  if (!settings) return <div role="alert" className="webcare-card">
+    <p>{saveError || 'Could not read the saved settings.'}</p>
+    <button className="webcare-btn" onClick={loadSettings}>Check again</button>
+  </div>;
 
   return (
     <div className="webcare-page-container webcare-settings-page" style={{ width: '100%', maxWidth: '100%', margin: '0' }}>
-      {/* Settings Top Header */}
-      <div className="webcare-page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px', marginBottom: '24px' }}>
-        <div>
-          {onNavigateToDashboard && (
-            <button
-              type="button"
-              className="webcare-btn"
-              style={{ background: 'var(--webcare-bg-surface, #f8fafc)', color: '#64748b', fontSize: '12px', padding: '4px 10px', border: '1px solid var(--webcare-border, #e2e8f0)', borderRadius: '6px', marginBottom: '8px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-              onClick={onNavigateToDashboard}
-            >
-              ← Back to Scanner Dashboard
-            </button>
-          )}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <div style={{ background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)', color: '#ffffff', padding: '10px', borderRadius: '12px', display: 'flex', boxShadow: '0 2px 6px rgba(2, 132, 199, 0.25)' }}>
-              <Settings size={24} />
-            </div>
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                <h1 className="webcare-settings-title" style={{ margin: 0, fontSize: '22px', fontWeight: 700 }}>Scanner Settings &amp; Automation</h1>
-                <span className={`webcare-settings-status-badge ${settings.schedule_enabled ? 'is-active' : 'is-inactive'}`} style={{
-                  fontSize: '11px',
-                  fontWeight: 600,
-                  padding: '3px 8px',
-                  borderRadius: '12px',
-                }}>
-                  {settings.schedule_enabled ? '● Automated Scans Active' : '○ Scans Manual'}
-                </span>
-                <span
-                  onClick={() => handleTabChange('cleanup')}
-                  className={`webcare-settings-status-badge ${settings.delete_data_on_uninstall ? 'is-warning' : 'is-inactive'}`}
-                  style={{
-                    fontSize: '11px',
-                    fontWeight: 600,
-                    padding: '3px 8px',
-                    borderRadius: '12px',
-                    cursor: 'pointer',
-                  }}
-                  title="Click to manage plugin uninstall data retention"
-                >
-                  <Trash2 size={11} style={{ display: 'inline', marginRight: '4px', verticalAlign: '-1px' }} />
-                  Uninstall: {settings.delete_data_on_uninstall ? 'Auto-Purge' : 'Retain Data'}
-                </span>
-              </div>
-              <p className="webcare-settings-subtitle" style={{ margin: '4px 0 0 0', fontSize: '13px' }}>
-                Configure automated background scans, email alert thresholds, DevSecOps webhooks, AI threat forensics, and developer options.
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            className="webcare-btn"
-            style={{
-              background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)',
-              color: '#ffffff',
-              fontSize: '13px',
-              padding: '8px 16px',
-              borderRadius: '8px',
-              border: 'none',
-              fontWeight: 600,
-              boxShadow: '0 2px 8px rgba(2, 132, 199, 0.35)',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              cursor: 'pointer'
-            }}
-            onClick={() => {
-              if (onNavigateToActivityLogs) {
-                onNavigateToActivityLogs();
-              } else {
-                window.location.href = 'admin.php?page=webcare-pro-logs&tab=activity';
-              }
-            }}
-            title="Open Cryptographic Activity & Audit Log Stream"
-          >
-            <Activity size={14} />
-            <span>Plugin Activity &amp; Audit Logs</span>
-            <span style={{ fontSize: '10px', padding: '1px 6px', borderRadius: '10px', background: 'rgba(255, 255, 255, 0.22)', fontWeight: 800 }}>
-              FORENSIC
-            </span>
-            <span style={{ fontSize: '12px' }}>→</span>
-          </button>
-          <button
-            type="button"
-            className="webcare-btn"
-            style={{
-              background: 'linear-gradient(135deg, #4f46e5 0%, #4338ca 100%)',
-              color: '#ffffff',
-              fontSize: '13px',
-              padding: '8px 16px',
-              borderRadius: '8px',
-              border: 'none',
-              fontWeight: 600,
-              boxShadow: '0 2px 8px rgba(79, 70, 229, 0.35)',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              cursor: 'pointer'
-            }}
-            onClick={() => {
-              if (onNavigateToNotifications) {
-                onNavigateToNotifications();
-              } else {
-                window.location.href = 'admin.php?page=webcare-pro-settings&tab=alerts';
-              }
-            }}
-            title="Open Dedicated 60+ Event Notification Center"
-          >
-            <MessageSquare size={14} />
-            <span>Notification Center</span>
-            <span style={{ fontSize: '10px', padding: '1px 6px', borderRadius: '10px', background: 'rgba(255, 255, 255, 0.22)', fontWeight: 800 }}>
-              60+ EVENTS
-            </span>
-            <span style={{ fontSize: '12px' }}>→</span>
-          </button>
-          {isTemporarySupport ? (
-            <button
-              type="button"
-              className="webcare-btn"
-              disabled
-              title="Temporary support accounts cannot reset plugin defaults."
-              style={{ fontSize: '13px', borderRadius: '8px', opacity: 0.6, cursor: 'not-allowed', display: 'flex', alignItems: 'center', gap: '6px' }}
-            >
-              <Lock size={14} /> Reset Defaults (Locked)
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="webcare-btn webcare-settings-reset-defaults-btn"
-              style={{ fontSize: '13px', borderRadius: '8px' }}
-              onClick={handleResetDefaults}
-            >
-              <RotateCcw size={14} /> Reset Defaults
-            </button>
-          )}
-          <button
-            type="button"
-            className="webcare-btn webcare-btn-primary"
-            style={{
-              background: isTemporarySupport ? '#64748b' : '#0284c7',
-              color: '#fff',
-              fontSize: '13px',
-              padding: '9px 22px',
-              borderRadius: '8px',
-              boxShadow: isTemporarySupport ? 'none' : '0 2px 4px rgba(2, 132, 199, 0.2)',
-              cursor: (saving || isTemporarySupport) ? 'not-allowed' : 'pointer',
-              opacity: isTemporarySupport ? 0.7 : 1
-            }}
-            onClick={() => handleSave()}
-            disabled={saving || isTemporarySupport}
-            title={isTemporarySupport ? 'Settings modification is locked for temporary support accounts.' : undefined}
-          >
-            {saving ? <Loader2 size={15} className="webcare-spin-icon" /> : isTemporarySupport ? <Lock size={15} /> : <Save size={15} />}
-            {saving ? 'Saving Changes...' : isTemporarySupport ? 'Settings Locked (Read Only)' : 'Save Settings'}
-          </button>
-        </div>
+      <div className="webcare-settings-tools">
+        <h1>Settings</h1>
+        <button type="button" className="webcare-btn webcare-btn-secondary" onClick={handleCopyDirectLink}>
+          <Copy size={14} aria-hidden="true" />{copiedQuery ? 'Link copied' : 'Copy direct link'}
+        </button>
       </div>
-
+      <SettingsIndex tab={route.tab} section={route.section} simple={isSimpleMode} />
+      <div className="webcare-settings-tools">
+        <h2>{routeLabel(route.activeSection?.label || route.activeTab?.label || 'Settings')}</h2>
+        {activeSubTab === 'cleanup' && !isTemporarySupport &&
+          <button type="button" className="webcare-btn webcare-btn-secondary" onClick={handleResetDefaults}>Review reset options</button>}
+      </div>
+      {isDirty && <details className="webcare-card webcare-settings-review">
+        <summary>Review {Object.keys(edits).length} unsaved changes</summary>
+        <ul>{Object.keys(edits).map(field => <li key={field}>{field.replace(/_/g, ' ')}</li>)}</ul>
+        <p>Discard draft restores the last saved settings. It will leave saved changes in place.</p>
+      </details>}
       {/* Zero-Trust Support Notice */}
       {isTemporarySupport && (
         <div style={{ padding: '14px 18px', background: 'rgba(2, 132, 199, 0.08)', color: '#0284c7', border: '1px solid rgba(2, 132, 199, 0.25)', borderRadius: '10px', marginBottom: '20px', display: 'flex', alignItems: 'center', gap: '12px' }}>
@@ -1819,395 +1372,29 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
 
       {/* Save Alerts */}
       {saveSuccess && (
-        <div style={{ padding: '12px 18px', background: '#ecfdf5', color: '#065f46', border: '1px solid #a7f3d0', borderRadius: '8px', marginBottom: '20px', display: 'flex', alignItems: 'center', gap: '10px' }}>
+        <div role="status" className="webcare-card">
           <CheckCircle2 size={18} color="#10b981" />
           <span style={{ fontSize: '14px', fontWeight: 500 }}>{saveSuccess}</span>
         </div>
       )}
 
       {saveError && (
-        <div style={{ padding: '12px 18px', background: '#fef2f2', color: '#991b1b', border: '1px solid #fecaca', borderRadius: '8px', marginBottom: '20px', display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <AlertTriangle size={18} color="#ef4444" />
-          <span style={{ fontSize: '14px', fontWeight: 500 }}>{saveError}</span>
+        <div role="alert" className="webcare-card" id="webcare-save-error" tabIndex={-1}>
+          <AlertTriangle size={18} aria-hidden="true" /> {saveError}
+          {reviewRequired && <button type="button" className="webcare-btn" onClick={loadSettings}>Review saved settings</button>}
         </div>
       )}
-
-      {/* =========================================================================
-          REBUILT MODERN CATEGORIZED SETTINGS NAVIGATION (3-PILLAR COMMAND HUB)
-          ========================================================================= */}
-      <div className="webcare-settings-hub-card">
-        {/* 3 Group Columns Grid */}
-        <div style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(310px, 1fr))',
-          gap: '16px',
-          marginBottom: '14px'
-        }}>
-          {(() => {
-            const ownerEssentialTabIds: SettingsSubTab[] = [
-              'troubleshooter',
-              'email',
-              'alerts',
-              'schedule',
-              'cron',
-              'cloudflare',
-              'privacy',
-              'cleanup',
-              'support',
-            ];
-
-            const categoriesToRender = SETTINGS_CATEGORIES.map(cat => {
-              if (!isSimpleMode) return cat;
-              return {
-                ...cat,
-                tabs: cat.tabs.filter(t => ownerEssentialTabIds.includes(t.id)),
-              };
-            }).filter(cat => cat.tabs.length > 0);
-
-            return categoriesToRender.map((cat) => {
-              const hasActive = cat.tabs.some((t) => t.id === activeSubTab);
-              return (
-              <div
-                key={cat.id}
-                className={`webcare-settings-cat-col ${hasActive ? 'active-col' : ''}`}
-              >
-                {/* Category Header */}
-                <div style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  paddingBottom: '8px',
-                  borderBottom: '1px solid var(--webcare-border)',
-                }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <div style={{
-                      width: '8px',
-                      height: '8px',
-                      borderRadius: '50%',
-                      background: hasActive ? cat.accent : '#94a3b8',
-                      boxShadow: hasActive ? `0 0 8px ${cat.accent}` : 'none',
-                    }} />
-                    <span
-                      className="webcare-settings-cat-title"
-                      style={{
-                        fontSize: '11px',
-                        fontWeight: 700,
-                        letterSpacing: '0.6px',
-                        textTransform: 'uppercase',
-                        color: hasActive ? cat.accent : 'inherit',
-                      }}
-                    >
-                      {cat.name}
-                    </span>
-                  </div>
-                  <span
-                    className="webcare-settings-cat-count"
-                    style={{
-                      fontSize: '10px',
-                      fontWeight: 600,
-                      padding: '2px 7px',
-                      borderRadius: '10px',
-                      background: 'var(--webcare-surface-elevated)',
-                      color: hasActive ? cat.accent : 'var(--webcare-text-muted)',
-                    }}
-                  >
-                    {cat.tabs.length} tabs
-                  </span>
-                </div>
-
-                {/* Tab Items in Category */}
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                  {cat.tabs.map((tab) => {
-                    const Icon = tab.icon;
-                    const isActive = activeSubTab === tab.id;
-                    const badge = tab.getBadge(settings, hardeningAudit, cfStatus);
-                    return (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        className={`webcare-settings-subtab-btn ${isActive ? 'active' : ''}`}
-                        onClick={() => handleTabChange(tab.id)}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0, flex: 1 }}>
-                          <div
-                            className={`webcare-settings-icon-wrap ${isActive ? 'active' : ''}`}
-                            style={{
-                              width: '28px',
-                              height: '28px',
-                              borderRadius: '6px',
-                              background: isActive ? cat.accent : (hasActive ? '#ffffff' : '#f1f5f9'),
-                              color: isActive ? '#ffffff' : (hasActive ? cat.accent : '#64748b'),
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              flexShrink: 0,
-                              transition: 'all 0.15s ease',
-                            }}
-                          >
-                            <Icon size={14} color={isActive ? '#ffffff' : (hasActive ? cat.accent : '#64748b')} />
-                          </div>
-                          <div style={{ minWidth: 0, flex: 1 }}>
-                            <div
-                              className={`webcare-settings-subtab-title ${isActive ? 'active' : ''}`}
-                              style={{
-                                fontSize: '13px',
-                                fontWeight: isActive ? 700 : 500,
-                                color: isActive ? 'var(--webcare-text-title, #0f172a)' : 'var(--webcare-text-secondary, #475569)',
-                                whiteSpace: 'nowrap',
-                                overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '6px'
-                              }}
-                            >
-                              <span>{tab.label}</span>
-                              {(tab as any).isNew && (
-                                <span style={{
-                                  fontSize: '9px',
-                                  fontWeight: 700,
-                                  padding: '1px 5px',
-                                  borderRadius: '4px',
-                                  background: 'linear-gradient(135deg, #06b6d4, #3b82f6)',
-                                  color: '#ffffff',
-                                  letterSpacing: '0.4px',
-                                  textTransform: 'uppercase'
-                                }}>
-                                  MCP
-                                </span>
-                              )}
-                            </div>
-                            <div
-                              className={`webcare-settings-subtab-desc ${isActive ? 'active' : ''}`}
-                              style={{
-                                fontSize: '11px',
-                                color: isActive ? '#64748b' : '#94a3b8',
-                                whiteSpace: 'nowrap',
-                                overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                                marginTop: '1px'
-                              }}
-                            >
-                              {tab.shortDesc}
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* Status Badge */}
-                        {badge && (
-                          <span
-                            className="webcare-settings-subtab-badge"
-                            style={{
-                              fontSize: '10px',
-                              fontWeight: 600,
-                              padding: '2px 7px',
-                              borderRadius: '6px',
-                              background: badge.bg,
-                              color: badge.color,
-                              flexShrink: 0,
-                              lineHeight: '14px',
-                              border: `1px solid ${badge.color}22`
-                            }}
-                          >
-                            {badge.text}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-            });
-          })()}
-        </div>
-
-        {/* Bottom Breadcrumb & Direct Query Toolbar */}
-        <div
-          className="webcare-card-elevated"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: '12px',
-            padding: '10px 14px',
-            fontSize: '12px',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <span style={{ fontWeight: 600 }}>Active Module:</span>
-            <span className="webcare-badge-neutral">
-              {SETTINGS_CATEGORIES.find(c => c.tabs.some(t => t.id === activeSubTab))?.name}
-            </span>
-            <span style={{ opacity: 0.5 }}>›</span>
-            <span style={{ fontWeight: 600 }}>
-              {SETTINGS_CATEGORIES.flatMap(c => c.tabs).find(t => t.id === activeSubTab)?.label}
-            </span>
-            <span style={{ opacity: 0.5 }}>&bull;</span>
-            <span style={{ opacity: 0.75 }}>
-              {SETTINGS_CATEGORIES.flatMap(c => c.tabs).find(t => t.id === activeSubTab)?.shortDesc}
-            </span>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            {isSimpleMode && (
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('developer');
-                  toast.info('Switched to Developer Mode.');
-                }}
-                className="webcare-btn-micro"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '5px',
-                  padding: '5px 12px',
-                  fontSize: '11.5px',
-                  background: 'var(--webcare-surface, #ffffff)',
-                  color: 'var(--webcare-primary, #6366f1)',
-                  border: '1px solid var(--webcare-primary, #6366f1)',
-                  borderRadius: '6px',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-              >
-                + Show 8 Pro Tabs
-              </button>
-            )}
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                padding: '4px 10px',
-                background: 'var(--webcare-surface)',
-                border: '1px solid var(--webcare-border)',
-                borderRadius: '6px',
-                fontFamily: 'monospace',
-                fontSize: '11px',
-              }}
-            >
-              <span style={{ opacity: 0.6 }}>Query:</span>
-              <span style={{ color: '#6366f1', fontWeight: 600 }}>?tab={activeSubTab}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                if (onNavigateToCronManager) {
-                  onNavigateToCronManager();
-                } else {
-                  window.location.href = 'admin.php?page=webcare-pro-settings&tab=cron';
-                }
-              }}
-              title="Open Centralized Cron & Scheduled Tasks Control Center"
-              className="webcare-btn"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '5px',
-                padding: '5px 12px',
-                fontSize: '11.5px',
-                background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                color: '#ffffff',
-                border: 'none',
-                borderRadius: '6px',
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              <Clock size={12} />
-              <span>Cron Manager</span>
-              <span style={{ fontSize: '9px', padding: '1px 5px', borderRadius: '4px', background: 'rgba(255, 255, 255, 0.25)', fontWeight: 800 }}>
-                15 TASKS
-              </span>
-              <span>→</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (onNavigateToActivityLogs) {
-                  onNavigateToActivityLogs();
-                } else {
-                  window.location.href = 'admin.php?page=webcare-pro-logs&tab=activity';
-                }
-              }}
-              title="Open Plugin Activity & Audit Logs"
-              className="webcare-btn"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '5px',
-                padding: '5px 12px',
-                fontSize: '11.5px',
-                background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)',
-                color: '#ffffff',
-                border: 'none',
-                borderRadius: '6px',
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              <Activity size={12} />
-              <span>Activity Logs</span>
-              <span style={{ fontSize: '9px', padding: '1px 5px', borderRadius: '4px', background: 'rgba(255, 255, 255, 0.25)', fontWeight: 800 }}>
-                FORENSIC
-              </span>
-              <span>→</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (onNavigateToNotifications) {
-                  onNavigateToNotifications();
-                } else {
-                  window.location.href = 'admin.php?page=webcare-pro-settings&tab=alerts';
-                }
-              }}
-              title="Open Dedicated 60+ Event Notification Center"
-              className="webcare-btn"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '5px',
-                padding: '5px 12px',
-                fontSize: '11.5px',
-                background: 'linear-gradient(135deg, #4f46e5 0%, #4338ca 100%)',
-                color: '#ffffff',
-                border: 'none',
-                borderRadius: '6px',
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              <MessageSquare size={12} />
-              <span>Notification Center</span>
-              <span style={{ fontSize: '9px', padding: '1px 5px', borderRadius: '4px', background: 'rgba(255, 255, 255, 0.25)', fontWeight: 800 }}>
-                60+ EVENTS
-              </span>
-              <span>→</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleCopyDirectLink}
-              title="Copy direct shareable URL with query parameter"
-              className={copiedQuery ? 'webcare-badge-clean' : 'webcare-btn-secondary'}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '5px',
-                padding: '5px 12px',
-                fontSize: '11.5px',
-                cursor: 'pointer',
-              }}
-            >
-              {copiedQuery ? <Check size={12} /> : <Copy size={12} />}
-              <span>{copiedQuery ? 'URL Copied!' : 'Copy Direct Link'}</span>
-            </button>
-          </div>
-        </div>
-      </div>
+      {conflicts.length > 0 && <div role="alert" id="webcare-save-conflicts" tabIndex={-1} className="webcare-card">
+        <p>These settings changed elsewhere while you were editing. Your draft is still here.</p>
+        <ul>{conflicts.map(key => <li key={key}>{key.replace(/_/g,' ')}</li>)}</ul>
+        <button className="webcare-btn" onClick={() => setConflicts([])}>Keep my edits for review</button>
+        <button className="webcare-btn" onClick={() => {
+          const resolved = { ...settings };
+          for (const key of conflicts) Reflect.set(resolved, key, Reflect.get(committed!, key));
+          setSettings(resolved);
+          setConflicts([]);
+        }}>Use saved values for these fields</button>
+      </div>}
 
       {SETTINGS_TAB_DOCS[activeSubTab] && (
         <TabDocsBanner
@@ -2226,8 +1413,20 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
           ========================================================================= */}
       {activeSubTab === 'troubleshooter' && (
         <>
-          <DoctorRescueCenter apiRequest={apiRequest} />
-          <PluginConflictCheckerCard apiRequest={apiRequest} />
+          <nav aria-label="Site Doctor" className="webcare-subtabs-nav">
+            {(['health', 'conflicts'] as const).map(section =>
+              <a key={section} className={`webcare-subtab-btn ${route.section === section ? 'is-active' : ''}`}
+                href={`admin.php?page=webcare-pro-settings&tab=doctor&subtab=${section}`}
+                aria-current={route.section === section ? 'page' : undefined}
+                onClick={event => {
+                  if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+                  event.preventDefault();
+                  navigateToRoute('webcare-pro-settings','doctor',section);
+                }}>{section === 'health' ? 'Site health' : 'Plugin Conflict Checker'}</a>)}
+          </nav>
+          {route.section === 'conflicts' ? <PluginConflictCheckerCard apiRequest={apiRequest}
+            commit={commitChange} revision={revision.current}
+            locked={isDirty || saving || isTemporarySupport || reviewRequired || conflicts.length > 0} /> : <DoctorRescueCenter apiRequest={apiRequest} />}
         </>
       )}
 
@@ -2241,11 +1440,11 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
       {activeSubTab === 'privacy' && settings && (
         <PrivacyControlCard
           apiRequest={apiRequest}
+          revision={revision.current}
           settings={settings as Record<string, any>}
           onUpdateSetting={(key, value) =>
             setSettings((prev) => (prev ? { ...prev, [key]: value } : prev))
           }
-          onSave={() => handleSave()}
           saving={saving}
         />
       )}
@@ -2254,7 +1453,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
           TAB 1: SCHEDULE SCAN OPTIONS
           ========================================================================= */}
       {activeSubTab === 'schedule' && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(420px, 1fr))', gap: '24px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 420px), 1fr))', gap: '24px' }}>
           <div className="webcare-card" style={{ background: 'var(--webcare-bg-card, #ffffff)', borderRadius: '14px', border: '1px solid var(--webcare-border, #e2e8f0)', padding: '24px', boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '20px' }}>
               <div style={{ background: '#eff6ff', color: '#2563eb', padding: '10px', borderRadius: '10px', display: 'flex' }}>
@@ -2570,9 +1769,9 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
           TAB 2: EMAIL NOTIFICATIONS
           ========================================================================= */}
       {activeSubTab === 'email' && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(420px, 1fr))', gap: '24px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 420px), 1fr))', gap: '24px' }}>
           <div className="webcare-card" style={{ background: 'var(--webcare-bg-card, #ffffff)', borderRadius: '14px', border: '1px solid var(--webcare-border, #e2e8f0)', padding: '24px', boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)' }}>
-            
+
             {/* Dedicated Notification Page Deep-Link Callout */}
             <div
               style={{
@@ -2778,7 +1977,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
           )}
 
           {/* Slack & Discord Side-by-Side Configuration Cards */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(420px, 1fr))', gap: '24px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 420px), 1fr))', gap: '24px' }}>
             {/* 1. Slack Integration Card */}
             <div className="webcare-card" style={{ background: 'var(--webcare-bg-card, #ffffff)', borderRadius: '14px', border: '1px solid var(--webcare-border, #e2e8f0)', padding: '24px', boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '20px' }}>
@@ -4235,124 +3434,17 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
       )}
 
       {/* =========================================================================
-          TAB 3.5: HTTP SECURITY HEADERS & 1-CLICK SITE HARDENING
+          HTTP response headers and site settings
           ========================================================================= */}
       {activeSubTab === 'headers' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
-          {/* Top Banner: Score Card & 1-Click A+ Preset Action */}
-          <div className="webcare-card" style={{
-            background: 'linear-gradient(135deg, #ffffff 0%, #f8fafc 100%)',
-            borderRadius: '16px',
-            border: '1px solid var(--webcare-border, #e2e8f0)',
-            padding: '28px',
-            color: 'var(--webcare-text-primary, #0f172a)',
-            display: 'flex',
-            flexWrap: 'wrap',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '20px',
-            boxShadow: '0 4px 16px rgba(15, 23, 42, 0.04)'
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '20px' }}>
-              <div style={{
-                width: '76px',
-                height: '76px',
-                borderRadius: '16px',
-                background: hardeningAudit?.grade === 'A+' || hardeningAudit?.grade === 'A'
-                  ? 'linear-gradient(135deg, #10b981 0%, #059669 100%)'
-                  : hardeningAudit?.grade === 'B'
-                  ? 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)'
-                  : 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: '#fff',
-                boxShadow: '0 4px 12px rgba(16, 185, 129, 0.25)',
-              }}>
-                <span style={{ fontSize: '28px', fontWeight: 800, lineHeight: 1 }}>
-                  {hardeningAudit?.grade || '—'}
-                </span>
-                <span style={{ fontSize: '10px', textTransform: 'uppercase', letterSpacing: '0.05em', opacity: 0.9, marginTop: '3px' }}>
-                  Rating
-                </span>
-              </div>
-
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
-                  <h3 style={{ margin: 0, fontSize: '20px', fontWeight: 700, color: 'var(--webcare-text-primary, #0f172a)', letterSpacing: '-0.02em' }}>
-                    HTTP Security Headers &amp; Site Hardening Engine
-                  </h3>
-                  <span style={{
-                    fontSize: '11px',
-                    fontWeight: 600,
-                    padding: '2px 8px',
-                    borderRadius: '12px',
-                    background: '#ecfdf5',
-                    color: '#059669',
-                    border: '1px solid #a7f3d0'
-                  }}>
-                    Defense-in-Depth
-                  </span>
-                </div>
-                <p style={{ margin: 0, fontSize: '13px', color: '#475569', maxWidth: '640px', lineHeight: 1.5 }}>
-                  Enforces modern browser defense standards including HSTS, Clickjacking shields, MIME sniffing guards, and administrator account enumeration protection to foil automated AI bot recon.
-                </p>
-                <div style={{ marginTop: '10px', display: 'flex', alignItems: 'center', gap: '16px', fontSize: '12px', color: '#64748b' }}>
-                  <span>Security Score: <strong style={{ color: '#0284c7' }}>{hardeningAudit?.score ?? 0} / {hardeningAudit?.max_score ?? 100} pts</strong></span>
-                  <span>•</span>
-                  <span>SSL State: <strong style={{ color: hardeningAudit?.is_ssl ? '#059669' : '#dc2626' }}>{hardeningAudit?.is_ssl ? 'HTTPS Enabled (Active)' : 'HTTP Insecure'}</strong></span>
-                </div>
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className="webcare-btn"
-                style={{
-                  background: 'rgba(255, 255, 255, 0.1)',
-                  color: '#fff',
-                  fontSize: '13px',
-                  border: '1px solid rgba(255, 255, 255, 0.2)',
-                  borderRadius: '10px',
-                  padding: '10px 16px'
-                }}
-                onClick={loadHardeningAudit}
-                disabled={loadingAudit}
-              >
-                {loadingAudit ? <Loader2 size={15} className="webcare-spin-icon" /> : <RefreshCw size={15} />}
-                {loadingAudit ? 'Auditing...' : 'Re-Audit Headers'}
-              </button>
-
-              <button
-                type="button"
-                className="webcare-btn"
-                style={{
-                  background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                  color: '#fff',
-                  fontSize: '13px',
-                  fontWeight: 600,
-                  borderRadius: '10px',
-                  padding: '10px 20px',
-                  boxShadow: '0 4px 12px rgba(16, 185, 129, 0.35)',
-                  border: 'none',
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '8px'
-                }}
-                onClick={handleApplyHardeningPreset}
-                disabled={applyingPreset}
-              >
-                {applyingPreset ? <Loader2 size={16} className="webcare-spin-icon" /> : <Zap size={16} />}
-                {applyingPreset ? 'Applying Hardening...' : '1-Click Apply A+ Hardening'}
-              </button>
-            </div>
-          </div>
+          <HardeningPreview draft={settings} https={hardeningAudit?.is_ssl} busy={loadingAudit}
+            locked={saving || isTemporarySupport || reviewRequired || conflicts.length > 0}
+            refresh={loadHardeningAudit}
+            add={values => setSettings(prev => prev ? { ...prev, ...values } : prev)} />
 
           {/* Grid of Two Columns: Security Headers vs Server Hardening */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(420px, 1fr))', gap: '24px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 420px), 1fr))', gap: '24px' }}>
             {/* Column 1: HTTP Security Headers */}
             <div className="webcare-card" style={{ background: 'var(--webcare-bg-card, #ffffff)', borderRadius: '12px', border: '1px solid var(--webcare-border, #e2e8f0)', padding: '24px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '18px' }}>
@@ -4881,7 +3973,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
                     checked={!!settings.delete_data_on_uninstall}
                     onChange={(val) => setSettings({ ...settings, delete_data_on_uninstall: val })}
                     label="Auto-Remove All Database Tables &amp; Data on Uninstall"
-                    description={<span>Completely drops all custom database tables, options, and backups upon plugin deletion. (Disabled by default to retain quarantine files and settings; configurable in <a href="#cleanup" onClick={(e) => { e.preventDefault(); setActiveSubTab('cleanup'); }} style={{ color: '#dc2626', fontWeight: 600, textDecoration: 'underline' }}>Data &amp; Cleanup</a>).</span>}
+                    description={<span>Choose what happens to saved data when you remove the plugin. <a href="admin.php?page=webcare-pro-settings&tab=data" onClick={(event) => { event.preventDefault(); handleTabChange('cleanup'); }}>Review uninstall options</a></span>}
                     activeColor="#e11d48"
                   />
                 </div>
@@ -5072,8 +4164,8 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
           TAB 6: DATA PRIVACY & CLEAN UNINSTALL
           ========================================================================= */}
       {(activeSubTab === 'cleanup' || activeSubTab === 'activity_logs') && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '24px' }}>
-          {/* Main Card: Uninstall & Data Purge */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 360px), 1fr))', gap: '24px' }}>
+          {activeSubTab === 'cleanup' && <>
           <div className="webcare-card" style={{ background: 'var(--webcare-bg-card, #ffffff)', borderRadius: '12px', border: '1px solid var(--webcare-border, #e2e8f0)', padding: '24px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '16px' }}>
               <div style={{ background: '#fef2f2', color: '#dc2626', padding: '10px', borderRadius: '8px' }}>
@@ -5287,23 +4379,13 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
                       <span className="webcare-badge-pill webcare-badge-warning" style={{ fontSize: '10px', padding: '1px 6px' }}>Quarantine Vault &amp; Backups</span>
                     </div>
                     <div style={{ fontSize: '12px', color: '#64748b', marginTop: '3px', lineHeight: 1.4 }}>
-                      Purges <code>uploads/webcare-pro-security/</code> containing daily JSON WAF logs, encrypted quarantine vaults, and rollback archives.
+                      {__('Includes plugin logs, quarantine files and rollback copies. Check that you have a separate backup before uninstalling.', 'webcare-pro-security')}
                     </div>
                   </div>
                 </label>
               </div>
             </div>
 
-            <button
-              type="button"
-              className="webcare-btn webcare-btn-primary"
-              style={{ background: '#0284c7', color: '#fff', fontSize: '13px', padding: '9px 20px', width: '100%', justifyContent: 'center' }}
-              onClick={() => handleSave()}
-              disabled={saving}
-            >
-              {saving ? <Loader2 size={15} className="webcare-spin-icon" /> : <Save size={15} />}
-              {saving ? 'Saving...' : 'Save Uninstall Preferences'}
-            </button>
           </div>
 
           {/* Secondary Card: WordPress Lifecycle Policy */}
@@ -5348,7 +4430,8 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
             </div>
           </div>
 
-          {/* Third Card: WAF Incident Log Retention on Filesystem */}
+          </>}
+          {activeSubTab === 'activity_logs' && <>
           <div className="webcare-card" style={{ background: 'var(--webcare-bg-card, #ffffff)', borderRadius: '12px', border: '1px solid var(--webcare-border, #e2e8f0)', padding: '24px', display: 'flex', flexDirection: 'column' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '16px' }}>
               <div style={{ background: '#eef2ff', color: '#4f46e5', padding: '10px', borderRadius: '8px' }}>
@@ -5412,23 +4495,13 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
             {/* Storage Directory Info Box */}
             <div className="webcare-settings-advisory-box" style={{ padding: '12px 14px', borderRadius: '8px', marginBottom: '20px', fontSize: '12px' }}>
               <strong className="webcare-settings-advisory-title" style={{ display: 'block', marginBottom: '4px' }}>
-                Hardened Storage Directory
+                  {__('Private storage', 'webcare-pro-security')}
               </strong>
               <span className="webcare-settings-advisory-desc" style={{ wordBreak: 'break-all' }}>
-                <code>uploads/webcare-pro-security/waf-logs/</code> protected by zero-execution <code>.htaccess</code> and index silencing.
+                  {__('Use Site Doctor to check storage access and availability on this host.', 'webcare-pro-security')}
               </span>
             </div>
 
-            <button
-              type="button"
-              className="webcare-btn webcare-btn-primary"
-              style={{ background: '#4f46e5', color: '#fff', fontSize: '13px', padding: '9px 20px', width: '100%', justifyContent: 'center' }}
-              onClick={() => handleSave()}
-              disabled={saving}
-            >
-              {saving ? <Loader2 size={15} className="webcare-spin-icon" /> : <Save size={15} />}
-              {saving ? 'Saving...' : 'Save Retention Policy'}
-            </button>
           </div>
 
           {/* Fourth Card: Plugin Activity & Forensic Audit Logs Engine */}
@@ -5515,16 +4588,6 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
             <div style={{ display: 'flex', gap: '10px' }}>
               <button
                 type="button"
-                className="webcare-btn webcare-btn-primary"
-                style={{ background: '#0284c7', color: '#fff', fontSize: '13px', padding: '9px 16px', flex: 1, justifyContent: 'center' }}
-                onClick={() => handleSave()}
-                disabled={saving}
-              >
-                {saving ? <Loader2 size={15} className="webcare-spin-icon" /> : <Save size={15} />}
-                {saving ? 'Saving...' : 'Save Audit Policy'}
-              </button>
-              <button
-                type="button"
                 className="webcare-btn"
                 style={{
                   background: 'var(--webcare-bg-surface-elevated, #f1f5f9)',
@@ -5554,6 +4617,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
               </button>
             </div>
           </div>
+          </>}
         </div>
       )}
 
@@ -6107,8 +5171,41 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
       <UnsavedChangesBar
         isDirty={isDirty}
         isSaving={saving}
-        onSave={() => handleSave()}
+        message={__('Unsaved settings', 'webcare-pro-security')}
+        saveLabel={reviewRequired || conflicts.length ? __('Review before saving', 'webcare-pro-security') : __('Save Changes', 'webcare-pro-security')}
+        onSave={async () => {
+          if (reviewRequired || conflicts.length) {
+            document.getElementById(reviewRequired ? 'webcare-save-error' : 'webcare-save-conflicts')?.focus();
+          } else await handleSave();
+        }}
+        discardLabel={__('Discard draft', 'webcare-pro-security')}
         onDiscard={handleDiscardChanges}
+      />
+      <ConfirmDialog
+        isOpen={!!pendingExit}
+        isLoading={saving}
+        title="Save your edits before leaving?"
+        message="Discarding removes only your unsaved edits. Changes already saved will stay in place."
+        variant="info"
+        cancelLabel="Stay"
+        confirmLabel={reviewRequired || conflicts.length ? __('Review before saving', 'webcare-pro-security') : __('Save and continue', 'webcare-pro-security')}
+        onClose={() => setPendingExit(null)}
+        alternative={{ label: 'Discard edits', action: () => {
+          if (writing.current) return;
+          handleDiscardChanges();
+          setPendingExit(null);
+          pendingExit?.proceed();
+        }}}
+        onConfirm={async () => {
+          if (reviewRequired || conflicts.length) {
+            setPendingExit(null);
+            requestAnimationFrame(() => document.getElementById(reviewRequired ? 'webcare-save-error' : 'webcare-save-conflicts')?.focus());
+            return;
+          }
+          const ok = await handleSave();
+          setPendingExit(null);
+          if (ok) pendingExit?.proceed();
+        }}
       />
 
       {/* Confirmation Modal */}

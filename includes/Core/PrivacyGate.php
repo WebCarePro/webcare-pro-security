@@ -47,7 +47,6 @@ final readonly class PrivacyGate {
      *     id: string,
      *     label: string,
      *     setting_key: string,
-     *     fallback_setting_keys: list<string>,
      *     hosts: list<string>,
      *     allow_custom_https_host: bool,
      *     disclosure: string,
@@ -60,16 +59,16 @@ final readonly class PrivacyGate {
                 'id' => self::CHANNEL_SITE_DIAGNOSTICS,
                 'label' => __('Site DNS and TLS Diagnostics', 'webcare-pro-security'),
                 'setting_key' => 'privacy_allow_site_diagnostics',
-                'fallback_setting_keys' => [], 'hosts' => ['System DNS resolver', 'Configured site'],
+                'hosts' => ['System DNS resolver', 'Configured site'],
                 'allow_custom_https_host' => false,
-                'disclosure' => __('Site diagnostics may send the site hostname or server IP to the system resolver and DNS reputation services. TLS checks connect to the configured site.', 'webcare-pro-security'),
+                'disclosure' => __('Your resolver, Spamhaus, SpamCop, Barracuda and SURBL may receive your site hostname or server address. Certificate checks connect to your site. Checks run on request or on an enabled schedule.', 'webcare-pro-security'),
                 'risk_level' => 'moderate',
             ],
             self::CHANNEL_VISITOR_DNS => [
                 'id' => self::CHANNEL_VISITOR_DNS,
                 'label' => __('Visitor DNS Verification', 'webcare-pro-security'),
                 'setting_key' => 'privacy_allow_visitor_dns',
-                'fallback_setting_keys' => [], 'hosts' => ['System DNS resolver', 'origin.asn.cymru.com'],
+                'hosts' => ['System DNS resolver', 'origin.asn.cymru.com'],
                 'allow_custom_https_host' => false,
                 'disclosure' => __('Crawler and allowlist verification may disclose visitor IP addresses and resolved hostnames to DNS resolvers and ASN lookup services.', 'webcare-pro-security'),
                 'risk_level' => 'elevated',
@@ -78,7 +77,7 @@ final readonly class PrivacyGate {
                 'id' => self::CHANNEL_EMAIL,
                 'label' => __('Plugin Email Delivery', 'webcare-pro-security'),
                 'setting_key' => 'privacy_allow_plugin_email',
-                'fallback_setting_keys' => [], 'hosts' => ['WordPress mail transport'],
+                'hosts' => ['WordPress mail transport'],
                 'allow_custom_https_host' => false,
                 'disclosure' => __('Sends selected alerts and administrator-initiated reset notices through the site mail service. The service receives the recipient and message contents.', 'webcare-pro-security'),
                 'risk_level' => 'elevated',
@@ -87,7 +86,6 @@ final readonly class PrivacyGate {
                 'id'                      => self::CHANNEL_WP_ORG_CHECKSUMS,
                 'label'                   => __('WordPress.org Checksums & Core/Plugin Verification', 'webcare-pro-security'),
                 'setting_key'             => 'privacy_allow_wp_org_checksums',
-                'fallback_setting_keys'   => [],
                 'hosts'                   => [
                     'api.wordpress.org',
                     'downloads.wordpress.org',
@@ -103,7 +101,6 @@ final readonly class PrivacyGate {
                 'id'                      => self::CHANNEL_SELECTIVE_INTEL,
                 'label'                   => __('Selective Intelligence Sync (GitHub Pages)', 'webcare-pro-security'),
                 'setting_key'             => 'privacy_allow_selective_intel',
-                'fallback_setting_keys'   => [],
                 'hosts'                   => [
                     // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Host allowlist for opt-in signed inventory-selected hash shards, not an offloaded asset.
                     'webcarepro.github.io',
@@ -118,7 +115,6 @@ final readonly class PrivacyGate {
                 'id'                      => self::CHANNEL_CVE_BULK_FEED,
                 'label'                   => __('Public Vulnerability Catalogs and Signed Advisory Downloads', 'webcare-pro-security'),
                 'setting_key'             => 'privacy_allow_cve_bulk_feed',
-                'fallback_setting_keys'   => [],
                 'hosts'                   => [
                     'services.nvd.nist.gov',
                     'www.cisa.gov',
@@ -138,7 +134,6 @@ final readonly class PrivacyGate {
                 'id'                      => self::CHANNEL_WPVULN_LOOKUP,
                 'label'                   => __('WPVulnerability Per-Component Lookup', 'webcare-pro-security'),
                 'setting_key'             => 'privacy_allow_wpvuln_lookup',
-                'fallback_setting_keys'   => [],
                 'hosts'                   => [
                     'www.wpvulnerability.net',
                     'wpvulnerability.net',
@@ -151,7 +146,6 @@ final readonly class PrivacyGate {
                 'id'                      => self::CHANNEL_THREAT_INTEL_IP,
                 'label'                   => __('Public Threat Intelligence IP Blocklists', 'webcare-pro-security'),
                 'setting_key'             => 'privacy_allow_threat_intel_ip',
-                'fallback_setting_keys'   => [],
                 'hosts'                   => [
                     // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Hostname allowlist entry for opt-in security feeds/API, not an offloaded frontend asset.
                     'raw.githubusercontent.com',
@@ -168,7 +162,6 @@ final readonly class PrivacyGate {
                 'id'                      => self::CHANNEL_CRAWLER_FEEDS,
                 'label'                   => __('Verified Search & AI Crawler IP Feeds', 'webcare-pro-security'),
                 'setting_key'             => 'privacy_allow_crawler_feeds',
-                'fallback_setting_keys'   => [],
                 'hosts'                   => [
                     'developers.google.com',
                     'www.bing.com',
@@ -186,7 +179,6 @@ final readonly class PrivacyGate {
                 'id'                      => self::CHANNEL_HIBP_RANGE,
                 'label'                   => __('Have I Been Pwned (k-Anonymity Password Check)', 'webcare-pro-security'),
                 'setting_key'             => 'privacy_allow_hibp_range',
-                'fallback_setting_keys'   => [],
                 'hosts'                   => [
                     'api.pwnedpasswords.com',
                 ],
@@ -198,7 +190,6 @@ final readonly class PrivacyGate {
                 'id'                      => self::CHANNEL_SELF_DEFENSE_MANIFEST,
                 'label'                   => __('Local Self-Defense Manifest Verification', 'webcare-pro-security'),
                 'setting_key'             => 'privacy_allow_self_defense_manifest',
-                'fallback_setting_keys'   => [],
                 'hosts'                   => [],
                 'allow_custom_https_host' => false,
                 'disclosure'              => __('Verifies plugin files offline against the bundled checksum manifest without making external network requests.', 'webcare-pro-security'),
@@ -208,7 +199,6 @@ final readonly class PrivacyGate {
                 'id'                      => self::CHANNEL_CLOUDFLARE_EDGE,
                 'label'                   => __('Cloudflare Edge API & Anycast IP Sync', 'webcare-pro-security'),
                 'setting_key'             => 'privacy_allow_cloudflare_edge',
-                'fallback_setting_keys'   => ['cloudflare_enabled'],
                 'hosts'                   => [
                     'api.cloudflare.com',
                     // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Hostname allowlist entry for opt-in security feeds/API, not an offloaded frontend asset.
@@ -217,14 +207,13 @@ final readonly class PrivacyGate {
                     'cloudflare.com',
                 ],
                 'allow_custom_https_host' => false,
-                'disclosure'              => __('Connects to Cloudflare API to sync WAF bans and official Anycast proxy IP ranges.', 'webcare-pro-security'),
+                'disclosure'              => __('Cloudflare receives the API credential, zone and request details. Rule writes and publication of individual addresses need separate authorization.', 'webcare-pro-security'),
                 'risk_level'              => 'moderate',
             ],
             self::CHANNEL_AI_BYOK => [
                 'id'                      => self::CHANNEL_AI_BYOK,
                 'label'                   => __('Bring-Your-Own-Key (BYOK) AI Security Assistant', 'webcare-pro-security'),
                 'setting_key'             => 'privacy_allow_ai_byok',
-                'fallback_setting_keys'   => ['ai_enabled'],
                 'hosts'                   => [
                     'generativelanguage.googleapis.com',
                     'api.openai.com',
@@ -240,16 +229,9 @@ final readonly class PrivacyGate {
                 'id'                      => self::CHANNEL_USER_WEBHOOKS,
                 'label'                   => __('Owner-Configured Alert Webhooks', 'webcare-pro-security'),
                 'setting_key'             => 'privacy_allow_user_webhooks',
-                'fallback_setting_keys'   => [
-                    'slack_enabled',
-                    'discord_enabled',
-                    'clickup_enabled',
-                    'asana_enabled',
-                    'generic_webhook_enabled',
-                ],
                 'hosts'                   => [],
                 'allow_custom_https_host' => true,
-                'disclosure'              => __('Sends security alert payloads over HTTPS to webhook endpoints you explicitly configure.', 'webcare-pro-security'),
+                'disclosure'              => __('Sends selected event details, severity and time by HTTPS to the alert destination you configure.', 'webcare-pro-security'),
                 'risk_level'              => 'moderate',
             ],
         ];
@@ -270,7 +252,7 @@ final readonly class PrivacyGate {
             return true;
         }
 
-        return !empty($resolved['privacy_strict_local_mode']);
+        return $resolved['privacy_strict_local_mode'] !== false;
     }
 
     public static function is_transport_allowed(string $channel, string $transport): bool {
@@ -293,22 +275,8 @@ final readonly class PrivacyGate {
             return false;
         }
 
-        if (self::is_strict_local_mode($resolved)) {
-            $allowed = false;
-        } else {
-            $meta        = $catalog[$channel];
-            $setting_key = $meta['setting_key'];
-            $allowed     = !empty($resolved[$setting_key]);
-
-            if (!$allowed && !array_key_exists($setting_key, $resolved) && !empty($meta['fallback_setting_keys'])) {
-                foreach ($meta['fallback_setting_keys'] as $fallback_key) {
-                    if (!empty($resolved[$fallback_key])) {
-                        $allowed = true;
-                        break;
-                    }
-                }
-            }
-        }
+        $key     = $catalog[$channel]['setting_key'];
+        $allowed = !self::is_strict_local_mode($resolved) && ($resolved[$key] ?? null) === true;
 
         if (function_exists('apply_filters')) {
             // Filters can narrow consent. Only the site owner can enable a channel.
@@ -516,6 +484,38 @@ final readonly class PrivacyGate {
         });
     }
 
+    /** Event and retention details are only built when an owner requests the privacy report. */
+    private static function timing(string $channel): string {
+        return match ($channel) {
+            self::CHANNEL_SITE_DIAGNOSTICS => __('On a site reputation or certificate check, including enabled scheduled checks.', 'webcare-pro-security'),
+            self::CHANNEL_VISITOR_DNS => __('During a request when a crawler, allowlist or network check needs an address lookup.', 'webcare-pro-security'),
+            self::CHANNEL_EMAIL => __('When an enabled alert, scheduled report or requested account email is sent.', 'webcare-pro-security'),
+            self::CHANNEL_WP_ORG_CHECKSUMS => __('When verification needs reference files, including during a scheduled scan or a requested repair.', 'webcare-pro-security'),
+            self::CHANNEL_SELECTIVE_INTEL => __('During a requested or scheduled intelligence refresh for your installed components.', 'webcare-pro-security'),
+            self::CHANNEL_CVE_BULK_FEED => __('When you request the signed snapshot or an enabled public catalog refresh runs.', 'webcare-pro-security'),
+            self::CHANNEL_WPVULN_LOOKUP => __('During an enabled scan or component lookup when local results need a refresh.', 'webcare-pro-security'),
+            self::CHANNEL_THREAT_INTEL_IP, self::CHANNEL_CRAWLER_FEEDS => __('During a manual or enabled scheduled refresh of address ranges.', 'webcare-pro-security'),
+            self::CHANNEL_HIBP_RANGE => __('When an enabled sign-in or password check runs.', 'webcare-pro-security'),
+            self::CHANNEL_CLOUDFLARE_EDGE => __('During connection checks, address range refreshes or authorized rule and ban synchronization.', 'webcare-pro-security'),
+            self::CHANNEL_AI_BYOK => __('When a configured assistant requests an analysis from the selected provider.', 'webcare-pro-security'),
+            self::CHANNEL_USER_WEBHOOKS => __('After a selected event, when a queued notification or retry is delivered.', 'webcare-pro-security'),
+            self::CHANNEL_SELF_DEFENSE_MANIFEST => __('During local plugin file checks.', 'webcare-pro-security'),
+            default => __('No approved trigger. This connection stays blocked.', 'webcare-pro-security'),
+        };
+    }
+
+    private static function retention(string $channel): string {
+        return match ($channel) {
+            self::CHANNEL_SELF_DEFENSE_MANIFEST => __('Files and verification results stay on this site.', 'webcare-pro-security'),
+            self::CHANNEL_EMAIL => __('Mail providers and recipients may keep message contents, addresses and delivery logs.', 'webcare-pro-security'),
+            self::CHANNEL_CLOUDFLARE_EDGE => __('Cloudflare may keep API logs, rules and published addresses. Review or remove active rules separately.', 'webcare-pro-security'),
+            self::CHANNEL_USER_WEBHOOKS => __('The receiving service may keep alerts and any messages or tasks created from them.', 'webcare-pro-security'),
+            self::CHANNEL_AI_BYOK => __('The selected provider may retain prompts, responses and usage records under your account settings.', 'webcare-pro-security'),
+            self::CHANNEL_SITE_DIAGNOSTICS, self::CHANNEL_VISITOR_DNS => __('The resolver or reputation service may log queries, addresses and timestamps.', 'webcare-pro-security'),
+            default => __('The recipient may log the requested path, server address and time under its retention policy.', 'webcare-pro-security'),
+        };
+    }
+
     /**
      * Build the full Privacy Audit report for the Admin UI, REST API, and WP-CLI.
      *
@@ -557,10 +557,12 @@ final readonly class PrivacyGate {
                 'label'                   => $meta['label'],
                 'setting_key'             => $meta['setting_key'],
                 'enabled'                 => self::is_channel_allowed($channel_id, $resolved),
-                'opt_in_saved'            => !empty($resolved[$meta['setting_key']]),
+                'opt_in_saved'            => ($resolved[$meta['setting_key']] ?? null) === true,
                 'hosts'                   => $meta['hosts'],
                 'allow_custom_https_host' => $meta['allow_custom_https_host'],
                 'disclosure'              => $meta['disclosure'],
+                'trigger'                 => self::timing($channel_id),
+                'retention'               => self::retention($channel_id),
                 'risk_level'              => $meta['risk_level'],
                 'last_contact_timestamp'  => $last_by_channel[$channel_id] ?? null,
             ];
@@ -575,7 +577,7 @@ final readonly class PrivacyGate {
                 'total_events'   => count($ledger),
                 'allowed_events' => $allowed_count,
                 'blocked_events' => $blocked_count,
-                'active_channels' => count(array_filter($channels, static fn(array $c): bool => (bool) $c['enabled'])),
+                'active_channels' => count(array_filter($channels, static fn(array $c): bool => $c['id'] !== self::CHANNEL_SELF_DEFENSE_MANIFEST && $c['enabled'])),
             ],
             'channels'          => $channels,
             'recent_events'     => array_reverse($ledger),
@@ -629,7 +631,7 @@ final readonly class PrivacyGate {
         }
 
         $upload_dir = function_exists('wp_upload_dir') ? wp_upload_dir(null, $create) : [];
-        if (is_array($upload_dir) && empty($upload_dir['error']) && !empty($upload_dir['basedir'])) {
+        if (empty($upload_dir['error']) && !empty($upload_dir['basedir'])) {
             $base = (string) $upload_dir['basedir'];
         } else {
             return '';
@@ -729,7 +731,7 @@ final readonly class PrivacyGate {
         // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace
         $trace = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 20);
         foreach ($trace as $frame) {
-            if (empty($frame['file']) || !is_string($frame['file'])) {
+            if (empty($frame['file'])) {
                 continue;
             }
             $file = str_replace('\\', '/', $frame['file']);
@@ -803,7 +805,7 @@ final readonly class PrivacyGate {
             return null;
         }
         $resolved = @gethostbyname($clean_host);
-        if (!is_string($resolved) || $resolved === '' || !filter_var($resolved, FILTER_VALIDATE_IP)) {
+        if ($resolved === '' || !filter_var($resolved, FILTER_VALIDATE_IP)) {
             return null;
         }
         return $resolved;
@@ -826,7 +828,7 @@ final readonly class PrivacyGate {
         }
         return array_values(array_filter(
             $resolved,
-            static fn(mixed $ip): bool => is_string($ip) && filter_var($ip, FILTER_VALIDATE_IP) !== false
+            static fn(string $ip): bool => filter_var($ip, FILTER_VALIDATE_IP) !== false
         ));
     }
 

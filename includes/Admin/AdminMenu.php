@@ -16,14 +16,12 @@ class AdminMenu {
         add_action('admin_enqueue_scripts', [__CLASS__, 'enqueue_brand_styles']);
         add_action('admin_notices', [__CLASS__, 'render_user_recovery_notice']);
         add_action('admin_notices', [__CLASS__, 'render_manifest_staleness_notice']);
-        add_action('admin_init', [__CLASS__, 'handle_user_recovery_action']);
         add_action('admin_post_webcareproscan_recompile_manifests', [__CLASS__, 'handle_recompile_manifests_action']);
         add_action('admin_init', [__CLASS__, 'handle_wizard_activation_redirect']);
         add_action('admin_init', [__CLASS__, 'ensure_admin_screen_title']);
         add_action('current_screen', [__CLASS__, 'ensure_admin_screen_title']);
         add_action('admin_footer', [__CLASS__, 'render_plugins_uninstall_modal']);
         add_action('wp_ajax_webcareproscan_set_uninstall_purge', [__CLASS__, 'ajax_set_uninstall_purge']);
-        add_action('wp_ajax_webcareproscan_dismiss_quarantined_notice', [__CLASS__, 'ajax_dismiss_quarantined_notice']);
         add_filter('script_loader_tag', [__CLASS__, 'add_charset_to_scripts'], 10, 2);
     }
 
@@ -226,13 +224,17 @@ class AdminMenu {
             $previous = 'wp-components';
             foreach ($styles as $name => $revision) {
                 // The dashboard and scanner share a workspace with in-page navigation.
+                // These entry points have dedicated screens. Cross-page links load their own bundle.
                 $needed = match ($name) {
-                    'dashboard' => in_array($bundle, ['index', 'scan'], true),
-                    'forensics' => in_array($bundle, ['index', 'scan', 'fim', 'vault', 'settings'], true),
-                    'setup' => in_array($bundle, ['index', 'scan', 'wizard', 'firewall', 'custom-rules'], true),
-                    'cron' => in_array($bundle, ['index', 'scan', 'settings', 'cron-manager'], true),
-                    'builder' => in_array($bundle, ['index', 'scan', 'firewall', 'custom-rules'], true),
-                    default => true,
+                    'dashboard' => in_array($bundle, ['index', 'wizard'], true),
+                    'forensics' => in_array($bundle, ['scan', 'fim', 'vault', 'settings'], true),
+                    'setup'     => in_array($bundle, ['wizard', 'firewall', 'custom-rules'], true),
+                    'cron'      => in_array($bundle, ['settings', 'cron-manager'], true),
+                    'builder'   => in_array($bundle, ['firewall', 'custom-rules'], true),
+                    'sessions'  => !in_array($bundle, ['index', 'scan', 'wizard'], true),
+                    'inspector' => !in_array($bundle, ['index', 'wizard'], true),
+                    'protection', 'activity' => $bundle !== 'wizard',
+                    default     => true,
                 };
                 if (!$needed) {
                     continue;
@@ -261,23 +263,6 @@ class AdminMenu {
             $wp_tz = function_exists('wp_timezone') ? wp_timezone() : new \DateTimeZone(get_option('timezone_string') ?: 'UTC');
             $wp_tz_offset = $wp_tz->getOffset(new \DateTime('now', new \DateTimeZone('UTC')));
 
-            // Fetch active administrators for reassignment selection
-            $admin_users_raw = get_users([
-                'role'    => 'administrator',
-                'orderby' => 'display_name',
-                'order'   => 'ASC',
-                'fields'  => ['ID', 'user_login', 'display_name', 'user_email'],
-            ]);
-            $admin_users_list = [];
-            foreach ($admin_users_raw as $admin_obj) {
-                $admin_users_list[] = [
-                    'id'           => (int) $admin_obj->ID,
-                    'user_login'   => $admin_obj->user_login,
-                    'display_name' => $admin_obj->display_name ?: $admin_obj->user_login,
-                    'user_email'   => $admin_obj->user_email,
-                ];
-            }
-
             wp_enqueue_script('webcare-pro-app', $js_url, $deps, $version, true);
             wp_localize_script('webcare-pro-app', 'webcareScannerSettings', [
                 'root'            => esc_url_raw(rest_url('webcare-pro-security/v1')),
@@ -288,7 +273,6 @@ class AdminMenu {
                 'initialTab'      => $active_tab,
                 'version'         => WEBCAREPROSCAN_VERSION,
                 'currentUserId'   => get_current_user_id(),
-                'adminUsers'      => $admin_users_list,
                 'serverInfo'      => $server_info,
                 'timezoneString'  => wp_timezone_string(),
                 'timezoneOffset'  => $wp_tz_offset, // in seconds from UTC
@@ -475,134 +459,23 @@ class AdminMenu {
         exit;
     }
 
-    /**
-     * Render an emergency 1-click restore notice across wp-admin (including users.php)
-     * if any backed-up administrator accounts are missing from the WordPress database.
-     */
-    public static function render_user_recovery_notice() {
-        if (!current_user_can('manage_options')) {
+    /** Only the Users screen needs this link. Never enumerate private copies on unrelated admin pages. */
+    public static function render_user_recovery_notice(): void {
+        if (($GLOBALS['pagenow'] ?? '') !== 'users.php' || !current_user_can('manage_options') || !current_user_can('list_users')) {
             return;
         }
-
-        // Show confirmation notice if redirected after restoration
-        // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-        if (!empty($_GET['webcareproscan_restored'])) {
-            // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-            $count = (int) sanitize_text_field(wp_unslash($_GET['webcareproscan_restored']));
-            echo '<div class="notice notice-success is-dismissible" style="padding: 12px 18px; border-left: 4px solid #16a34a; background: #f0fdf4;">';
-            echo '<p style="margin: 0; font-size: 13px; color: #14532d;">';
-            echo '<strong>' . esc_html__('WebCare Pro Security:', 'webcare-pro-security') . '</strong> ';
-            /* translators: %d: count of restored administrator accounts */
-            echo esc_html(sprintf(__('Successfully restored %d administrator account(s) to the WordPress database with full original capabilities and passwords.', 'webcare-pro-security'), $count));
-            echo '</p></div>';
-            return;
+        try {
+            $copies = (new \WebCareProScanner\WordPress\UserRemediationManager())->list_user_backups();
+            if (!$copies) {
+                return;
+            }
+            $message = __('WebCare Pro has saved account recovery copies. Check the account and roles before restoring.', 'webcare-pro-security');
+        } catch (\Throwable) {
+            $message = __('WebCare Pro could not verify all saved account copies. Check private storage.', 'webcare-pro-security');
         }
-
-        $mgr = new \WebCareProScanner\WordPress\UserRemediationManager();
-        $missing_users = $mgr->get_missing_user_backups();
-
-        if (empty($missing_users)) {
-            return;
-        }
-
-        $nonce = wp_create_nonce('webcareproscan_restore_users_action');
-        $restore_url = add_query_arg([
-            'webcareproscan_action' => 'restore_all_users',
-            '_wpnonce'       => $nonce,
-        ], admin_url('users.php'));
-
-        $dismiss_url = add_query_arg([
-            'webcareproscan_action' => 'dismiss_all_users',
-            '_wpnonce'       => $nonce,
-        ], admin_url('users.php'));
-
-        $names = array_map(fn($u) => '<code style="background: #e2e8f0; font-weight: 700;">' . esc_html($u['user_login']) . '</code>', $missing_users);
-        $names_str = implode(', ', $names);
-
-        $ajax_dismiss_nonce = wp_create_nonce('webcareproscan_dismiss_quarantined_notice_nonce');
-
-        echo '<div id="webcare-quarantined-users-notice" class="notice notice-warning is-dismissible" data-nonce="' . esc_attr($ajax_dismiss_nonce) . '" style="padding: 14px 18px; border-left: 4px solid #22c55e; background: #f0fdf4; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">';
-        echo '<div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">';
-        echo '<div style="font-size: 13px; color: #14532d;">';
-        echo '<strong>' . esc_html__('WebCare Pro Security:', 'webcare-pro-security') . '</strong> ';
-        echo wp_kses(
-            sprintf(
-                /* translators: %1$d: count, %2$s: usernames */
-                esc_html__('Found %1$d quarantined administrator account(s) (%2$s) available in safety backups.', 'webcare-pro-security'),
-                count($missing_users),
-                $names_str
-            ),
-            ['code' => ['style' => []]]
-        );
-        echo '</div>';
-        echo '<div style="display: flex; align-items: center; gap: 8px;">';
-        echo '<a href="' . esc_url($restore_url) . '" class="button button-primary" style="background: #16a34a; border-color: #15803d; font-weight: 700; padding: 2px 14px; box-shadow: 0 2px 4px rgba(22,163,74,0.2);">';
-        echo esc_html__('1-Click Restore All Admin Accounts', 'webcare-pro-security');
-        echo '</a>';
-        echo '<a href="' . esc_url($dismiss_url) . '" class="button" style="color: #475569; font-weight: 600; padding: 2px 12px;" title="' . esc_attr__('Acknowledge intentional removal and permanently silence this alert', 'webcare-pro-security') . '">';
-        echo esc_html__('Dismiss Notice', 'webcare-pro-security');
-        echo '</a>';
-        echo '</div>';
-        echo '</div>';
-        echo '</div>';
-
-        // AJAX script to permanently persist dismissal when clicking native WP notice "X" close button
-        $notice_dismiss_js = '
-        (function() {
-            var notice = document.getElementById("webcare-quarantined-users-notice");
-            if (!notice) return;
-            notice.addEventListener("click", function(e) {
-                var btn = e.target.closest(".notice-dismiss");
-                if (!btn) return;
-                var nonce = notice.getAttribute("data-nonce");
-                if (!nonce || typeof ajaxurl === "undefined") return;
-
-                var data = new URLSearchParams();
-                data.append("action", "webcareproscan_dismiss_quarantined_notice");
-                data.append("nonce", nonce);
-
-                fetch(ajaxurl, {
-                    method: "POST",
-                    body: data,
-                    headers: { "Content-Type": "application/x-www-form-urlencoded" }
-                }).catch(function() {});
-            });
-        })();
-        ';
-        wp_register_script('webcare-quarantined-notice-js', false, ['common'], defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '1.0.0', true);
-        wp_enqueue_script('webcare-quarantined-notice-js');
-        wp_add_inline_script('webcare-quarantined-notice-js', $notice_dismiss_js);
-    }
-
-    /**
-     * Process 1-click restore or dismiss request initiated from the WordPress admin notice.
-     */
-    public static function handle_user_recovery_action() {
-        if (!current_user_can('manage_options')) {
-            return;
-        }
-
-        if (isset($_GET['webcareproscan_action']) && $_GET['webcareproscan_action'] === 'restore_all_users') {
-            check_admin_referer('webcareproscan_restore_users_action');
-
-            $mgr = new \WebCareProScanner\WordPress\UserRemediationManager();
-            $res = $mgr->restore_all_user_backups();
-            $count = count($res['restored'] ?? []);
-
-            wp_safe_redirect(add_query_arg(['webcareproscan_restored' => $count], admin_url('users.php')));
-            exit;
-        }
-
-        if (isset($_GET['webcareproscan_action']) && $_GET['webcareproscan_action'] === 'dismiss_all_users') {
-            check_admin_referer('webcareproscan_restore_users_action');
-
-            $mgr = new \WebCareProScanner\WordPress\UserRemediationManager();
-            $mgr->dismiss_all_missing_backups();
-
-            $redirect_url = remove_query_arg(['webcareproscan_action', '_wpnonce']);
-            wp_safe_redirect($redirect_url);
-            exit;
-        }
+        $url = admin_url('admin.php?page=webcare-pro-backups&tab=rollback');
+        echo '<div class="notice notice-info is-dismissible"><p>' . esc_html($message) . ' <a href="' . esc_url($url) . '">'
+            . esc_html__('Review recovery copies', 'webcare-pro-security') . '</a></p></div>';
     }
 
     /**
@@ -635,21 +508,6 @@ class AdminMenu {
         }
     }
 
-    /**
-     * Handle AJAX persistent dismissal when clicking native notice close button.
-     */
-    public static function ajax_dismiss_quarantined_notice() {
-        check_ajax_referer('webcareproscan_dismiss_quarantined_notice_nonce', 'nonce');
-
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error(['message' => __('Unauthorized permission.', 'webcare-pro-security')], 403);
-        }
-
-        $mgr = new \WebCareProScanner\WordPress\UserRemediationManager();
-        $dismissed = $mgr->dismiss_all_missing_backups();
-
-        wp_send_json_success(['dismissed_count' => $dismissed]);
-    }
 
     /**
      * Handle AJAX update for uninstall purge preference when user confirms in modal.

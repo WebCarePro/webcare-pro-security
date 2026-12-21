@@ -1,376 +1,202 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Database;
+
+use WebCareProScanner\Core\MemoryGuard;
+use WebCareProScanner\Firewall\Core\WafVaultManager;
+use WebCareProScanner\Remediation\TransactionalRemediation;
+use WebCareProScanner\Security\EvidenceRedactor;
+use WebCareProScanner\Security\PrivateSnapshot;
+use WebCareProScanner\Security\SecretVault;
+use WebCareProScanner\Vault\SqliteVault;
 
 if (!defined('ABSPATH')) {
     exit;
 }
 
-class DatabaseRemediationManager {
-
-    private $backup_dir;
+/** A current finding identifies one editable core content field. The client never supplies a table or row. */
+final class DatabaseRemediationManager {
+    private const int MAX_FIELD = 524288;
+    private const int PREVIEW_BYTES = 8192;
+    private string $backup_dir;
 
     public function __construct() {
-        if (class_exists('\\WebCareProScanner\\Firewall\\Core\\WafVaultManager')) {
-            $resolved = \WebCareProScanner\Firewall\Core\WafVaultManager::resolve_isolated_subdir('remediation-backups');
-            $this->backup_dir = $resolved['dir'];
+        $this->backup_dir = WafVaultManager::require_private_subdir('remediation-backups') ?? '';
+    }
+
+    public static function primary_key(string $table, string $field): ?string {
+        global $wpdb;
+        return match (true) {
+            in_array($field, ['post_content', 'post_excerpt'], true) && $table === ($wpdb->posts ?? null) => 'ID',
+            $field === 'comment_content' && $table === ($wpdb->comments ?? null) => 'comment_ID',
+            default => null,
+        };
+    }
+
+    private static function allowed(string $table, string $field, int $id): bool {
+        if ($id < 1 || is_multisite() || get_current_user_id() < 1 || !current_user_can('manage_options')) {
+            return false;
+        }
+        return match (self::primary_key($table, $field)) {
+            'ID' => current_user_can('edit_post', $id),
+            'comment_ID' => current_user_can('moderate_comments') && current_user_can('edit_comment', $id),
+            default => false,
+        };
+    }
+
+    /** Read exactly the selected field and the stable core identity used to check for concurrent changes. */
+    private static function current(string $table, string $field, int $id): ?array {
+        global $wpdb;
+        if (MemoryGuard::get_remaining_budget_bytes(0.65) < 16 * 1048576 || !self::allowed($table, $field, $id)) {
+            return null;
+        }
+        if ($table === $wpdb->posts) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Verify one editable core field, excluding protected and plugin-defined content.
+            $row = $wpdb->get_row($wpdb->prepare(
+                "SELECT ID, post_type, post_author, post_modified_gmt, %i AS content FROM %i WHERE ID = %d AND post_type IN ('post','page') AND post_password = '' AND OCTET_LENGTH(%i) <= %d",
+                $field, $wpdb->posts, $id, $field, self::MAX_FIELD
+            ), ARRAY_A);
         } else {
-            $base = untrailingslashit(WP_CONTENT_DIR);
-            $this->backup_dir = wp_normalize_path($base . '/webcare-waf/remediation-backups');
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Exclude non-comment entities and never expose author contact details.
+            $row = $wpdb->get_row($wpdb->prepare(
+                "SELECT comment_ID, comment_post_ID, user_id, comment_date_gmt, comment_content AS content FROM %i WHERE comment_ID = %d AND comment_type IN ('','comment') AND OCTET_LENGTH(comment_content) <= %d",
+                $wpdb->comments, $id, self::MAX_FIELD
+            ), ARRAY_A);
         }
-        $this->ensure_backup_directory();
+        $key = self::primary_key($table, $field);
+        return is_array($row) && is_string($row['content'] ?? null) && (int) ($row[$key] ?? 0) === $id ? $row : null;
     }
 
-    /**
-     * Ensure backup directory exists and is heavily locked down.
-     */
-    private function ensure_backup_directory() {
-        if ($this->backup_dir === '') {
-            return;
-        }
-        if (class_exists('\\WebCareProScanner\\Firewall\\Core\\WafVaultManager')) {
-            \WebCareProScanner\Firewall\Core\WafVaultManager::ensure_subdir_secured($this->backup_dir);
-            return;
-        }
-
-        if (!is_dir($this->backup_dir)) {
-            wp_mkdir_p($this->backup_dir);
-        }
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-        @chmod($this->backup_dir, 0750);
-
-        $htaccess = $this->backup_dir . '/.htaccess';
-        if (!file_exists($htaccess)) {
-            $rules = "# Block all public access\nOptions -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n";
-            @file_put_contents($htaccess, $rules);
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-            @chmod($htaccess, 0600);
-        }
-
-        $index = $this->backup_dir . '/index.html';
-        if (!file_exists($index)) {
-            @file_put_contents($index, "<!-- Directory listing disabled. -->");
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-            @chmod($index, 0600);
-        }
-    }
-
-    /**
-     * Validate table and column names to prevent SQL injection.
-     */
-    private function validate_identifier($name) {
-        return (bool) preg_match('/^[a-zA-Z0-9_]+$/', $name);
-    }
-
-    /**
-     * Validate table belongs strictly to WordPress prefix to prevent cross-database tampering.
-     */
-    private function validate_table_name($table) {
-        global $wpdb;
-        $prefix = $wpdb->prefix ?? null;
-        return is_string($prefix) && $prefix !== '' && is_string($table)
-            && preg_match('/^[a-zA-Z0-9_]+$/D', $table) === 1 && str_starts_with($table, $prefix);
-    }
-
-    /**
-     * Retrieve primary key and column metadata for a database table.
-     */
-    public function get_primary_key($table) {
-        global $wpdb;
-        if (!$this->validate_table_name($table)) {
+    /** @phpstan-impure Finding status and database content can change between requests and during a backup. */
+    private static function target(int $issue_id): ?array {
+        $finding = $issue_id > 0 && current_user_can('manage_options') ? SqliteVault::getFinding($issue_id) : null;
+        if (!$finding || ($finding['engine'] ?? '') !== 'database-table' || ($finding['status'] ?? '') !== 'open'
+            || !preg_match('/^([A-Za-z0-9_]+)\.([A-Za-z0-9_]+) \[ID: ([1-9][0-9]{0,17})\]$/D', $finding['file_path'] ?? '', $match)) {
             return null;
         }
-
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        $cols = $wpdb->get_results("SHOW COLUMNS FROM `{$table}`");
-        if (empty($cols)) {
+        [, $table, $field, $row_id] = $match;
+        $row = self::current($table, $field, (int) $row_id);
+        if (!$row || $row['content'] === '') {
             return null;
         }
-
-        foreach ($cols as $col) {
-            if ($col->Key === 'PRI') {
-                return $col->Field;
-            }
-        }
-
-        // Fallback: check for standard id column names
-        foreach ($cols as $col) {
-            if (in_array(strtolower($col->Field), ['id', 'comment_id', 'post_id', 'user_id', 'option_id'], true)) {
-                return $col->Field;
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * Fetch a single database row by primary key or ID.
-     */
-    public function get_row($table, $row_id) {
-        global $wpdb;
-        if (!$this->validate_table_name($table)) {
-            return null;
-        }
-
-        $pk = $this->get_primary_key($table);
-        if (!$pk) {
-            return null;
-        }
-
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        return $wpdb->get_row($wpdb->prepare("SELECT * FROM `{$table}` WHERE `{$pk}` = %s", $row_id), ARRAY_A);
-    }
-
-    /**
-     * Create an auto-backup snapshot of a database row before remediation.
-     */
-    public function create_row_backup($table, $pk, $row_id, $column = '', $action = 'delete_row', $issue_id = null) {
-        if ($this->backup_dir === '') {
-            return false;
-        }
-        $row_data = $this->get_row($table, $row_id);
-        if (!$row_data) {
-            return false;
-        }
-
-        $rand = function_exists('wp_generate_password') ? wp_generate_password(6, false) : bin2hex(random_bytes(3));
-        $safe_table = preg_replace('/[^A-Za-z0-9_]/', '', (string) $table) ?: 'tbl';
-        $safe_row   = preg_replace('/[^A-Za-z0-9_-]/', '', (string) $row_id);
-        if ($safe_row === '' || $safe_row !== (string) $row_id) {
-            $safe_row = substr(hash('sha256', (string) $row_id), 0, 12);
-        }
-        $backup_id = 'db_' . $safe_table . '_' . $safe_row . '_' . gmdate('Ymd_His') . '_' . $rand;
-        $backup_file = $this->backup_dir . '/' . $backup_id . '.json';
-
-        $payload = [
-            'backup_id'    => $backup_id,
-            'type'         => 'database_row',
-            'action'       => $action,
-            'table'        => $table,
-            'primary_key'  => $pk,
-            'row_id'       => $row_id,
-            'column'       => $column,
-            'issue_id'     => $issue_id,
-            'created_at'   => function_exists('current_time') ? current_time('mysql') : gmdate('Y-m-d H:i:s'),
-            'user_id'      => function_exists('get_current_user_id') ? get_current_user_id() : 0,
-            'data'         => $row_data,
-        ];
-
-        $encoded = function_exists('wp_json_encode') ? wp_json_encode($payload, JSON_PRETTY_PRINT) : json_encode($payload, JSON_PRETTY_PRINT);
-        if (!is_string($encoded)) {
-            return false;
-        }
-        if (class_exists(\WebCareProScanner\Security\SecretVault::class)) {
-            try {
-                $encoded = \WebCareProScanner\Security\SecretVault::encrypt($encoded);
-            } catch (\Throwable) {
-                return false;
-            }
-        }
-        $tmp_file = $backup_file . '.tmp.' . bin2hex(random_bytes(4));
-        $written = @file_put_contents($tmp_file, $encoded, LOCK_EX);
-        if ($written === false) {
-            return false;
-        }
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-        @chmod($tmp_file, 0600);
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
-        if (!@rename($tmp_file, $backup_file)) {
-            wp_delete_file($tmp_file);
-            return false;
-        }
-
         return [
-            'backup_id'   => $backup_id,
-            'backup_file' => $backup_file,
-            'data'        => $row_data,
+            'issue_id' => $issue_id, 'table' => $table, 'column' => $field, 'row_id' => (int) $row_id,
+            'primary_key' => self::primary_key($table, $field), 'data' => $row,
         ];
     }
 
-    /**
-     * Safely delete a database row with pre-action auto-backup.
-     */
-    public function delete_row_with_backup($table, $row_id, $column = '', $issue_id = null) {
-        global $wpdb;
+    private static function revision(array $target): string {
+        $key = hash_hkdf('sha256', SecretVault::get_key(), 32, 'webcare-pro-security:content-review');
+        return hash_hmac('sha256', get_current_user_id() . '/' . json_encode($target, JSON_THROW_ON_ERROR), $key);
+    }
 
-        if (!$this->validate_table_name($table)) {
-            return ['success' => false, 'message' => 'Invalid table identifier or table does not belong to WordPress database prefix.'];
+    public function review(int $issue_id): array {
+        $target = self::target($issue_id);
+        if (!$target) {
+            return self::unavailable();
         }
-
-        // Safety Shield: Prohibit deleting primary administrator or current active user from users/usermeta
-        $current_user_id = function_exists('get_current_user_id') ? (int) get_current_user_id() : 0;
-        if ($table === $wpdb->users) {
-            if ((int) $row_id === 1 || ($current_user_id > 0 && (int) $row_id === $current_user_id)) {
-                return ['success' => false, 'message' => 'Safety Violation: Deleting the primary administrator account is strictly prohibited.'];
-            }
-        } elseif ($table === $wpdb->usermeta) {
-            $row_data = $this->get_row($table, $row_id);
-            $target_uid = isset($row_data['user_id']) ? (int) $row_data['user_id'] : 0;
-            if ($target_uid === 1 || ($current_user_id > 0 && $target_uid === $current_user_id)) {
-                return ['success' => false, 'message' => 'Safety Violation: Deleting user metadata for an active administrator is strictly prohibited.'];
-            }
+        $text = $target['data']['content'];
+        $size = strlen($text);
+        // Mask with a little context past the cutoff. Replacement labels may be longer than the input.
+        $preview = wp_check_invalid_utf8(substr($text, 0, self::PREVIEW_BYTES + 4096), true);
+        $masked = EvidenceRedactor::text($preview);
+        $excerpt = substr($masked, 0, self::PREVIEW_BYTES);
+        for ($i = 0; $i < 3 && !preg_match('//u', $excerpt); ++$i) {
+            $excerpt = substr($excerpt, 0, -1);
         }
-
-        $pk = $this->get_primary_key($table);
-        if (!$pk) {
-            return ['success' => false, 'message' => "Cannot determine primary key for table '{$table}'."];
-        }
-
-        // 1. Create instant snapshot auto-backup
-        $backup = $this->create_row_backup($table, $pk, $row_id, $column, 'delete_row', $issue_id);
-        if (!$backup) {
-            return ['success' => false, 'message' => 'Failed to create pre-deletion auto-backup snapshot. Deletion aborted for safety.'];
-        }
-
-        // 2. Perform deletion
-        // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        $deleted = $wpdb->delete($table, [$pk => $row_id]);
-        if ($deleted === false) {
-            return ['success' => false, 'message' => "Database query failed: {$wpdb->last_error}"];
-        }
-
-        // 3. Mark scan issue as repaired if provided
-        if ($issue_id) {
-            \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $issue_id, ['status' => 'repaired']);
-        }
-
-        // Also resolve any open finding matching this exact table + row boundary (never match ID 1 against 10/21).
-        \WebCareProScanner\Vault\SqliteVault::updateFindingsWhere([
-            'status'     => 'open',
-            'path_likes' => ["{$table}.%[ID: {$row_id}]%"],
-        ], ['status' => 'repaired']);
-
         return [
-            'success'     => true,
-            'message'     => "Row #{$row_id} deleted successfully from '{$table}'. An auto-backup snapshot was saved to the Quarantine Vault.",
-            'backup_id'   => $backup['backup_id'],
-            'backup_file' => $backup['backup_file'],
-            'table'       => $table,
-            'row_id'      => $row_id,
+            'success' => true, 'issue_id' => $issue_id, 'column' => $target['column'],
+            'row_id' => $target['row_id'], 'revision' => self::revision($target),
+            'bytes' => $size, 'sample' => $excerpt, 'truncated' => $size > self::PREVIEW_BYTES || strlen($excerpt) < strlen($masked),
+            'storage' => $this->backup_dir !== '' && WafVaultManager::is_path_outside_docroot($this->backup_dir),
         ];
     }
 
-    /**
-     * Safely cleanse / sanitize an infected column in a row with pre-action auto-backup.
-     */
-    public function cleanse_field_with_backup($table, $column, $row_id, $issue_id = null) {
-        global $wpdb;
-
-        if (!$this->validate_table_name($table) || !$this->validate_identifier($column)) {
-            return ['success' => false, 'message' => 'Invalid table or column identifier.'];
+    public function clear_field(int $issue_id, string $revision): array {
+        if ($this->backup_dir === '' || !WafVaultManager::is_path_outside_docroot($this->backup_dir)) {
+            return self::unavailable();
         }
-
-        // Safety Shield: Prohibit modifying primary administrator or current active user from users/usermeta
-        $current_user_id = function_exists('get_current_user_id') ? (int) get_current_user_id() : 0;
-        if ($table === $wpdb->users) {
-            if ((int) $row_id === 1 || ($current_user_id > 0 && (int) $row_id === $current_user_id)) {
-                return ['success' => false, 'message' => 'Safety Violation: Modifying the primary administrator account is strictly prohibited.'];
-            }
-        } elseif ($table === $wpdb->usermeta) {
-            $row_data = $this->get_row($table, $row_id);
-            $target_uid = isset($row_data['user_id']) ? (int) $row_data['user_id'] : 0;
-            if ($target_uid === 1 || ($current_user_id > 0 && $target_uid === $current_user_id)) {
-                return ['success' => false, 'message' => 'Safety Violation: Modifying user metadata for an active administrator is strictly prohibited.'];
-            }
+        $target = self::target($issue_id);
+        if (!$target || !hash_equals(self::revision($target), $revision)) {
+            return self::unavailable();
         }
-
-        $pk = $this->get_primary_key($table);
-        if (!$pk) {
-            return ['success' => false, 'message' => "Cannot determine primary key for table '{$table}'."];
+        $id = 'db_' . bin2hex(random_bytes(16));
+        $snapshot = $target + ['type' => 'database_row', 'action' => 'cleanse_field', 'backup_id' => $id];
+        $file = $this->backup_dir . '/' . $id . '.json';
+        $space = @disk_free_space($this->backup_dir);
+        if (!$space || $space < 8 * 1048576 || !PrivateSnapshot::write($file, $snapshot)) {
+            return self::unavailable();
         }
-
-        // 1. Create instant snapshot auto-backup
-        $backup = $this->create_row_backup($table, $pk, $row_id, $column, 'cleanse_field', $issue_id);
-        if (!$backup) {
-            return ['success' => false, 'message' => 'Failed to create pre-cleanse auto-backup snapshot. Operation aborted for safety.'];
+        $tx = TransactionalRemediation::start_transaction(__('Clear a reviewed content field', 'webcare-pro-security'));
+        $ready = TransactionalRemediation::record_db_snapshot($tx, $id) && self::target($issue_id) === $target
+            && PrivateSnapshot::read($file) === $snapshot;
+        $changed = $ready ? self::replace($target, $target['data']['content'], '') : false;
+        if ($changed === false && TransactionalRemediation::cancel_pending($tx)) {
+            return self::unavailable();
         }
-
-        // 2. Set field to empty string / safe default
-        // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        $updated = $wpdb->update($table, [$column => ''], [$pk => $row_id]);
-        if ($updated === false) {
-            return ['success' => false, 'message' => "Database update failed: {$wpdb->last_error}"];
+        if ($changed !== true) {
+            return ['success' => false, 'message' => __('Could not verify the change. Check the saved copy under Recovery before retrying.', 'webcare-pro-security')];
         }
-
-        // 3. Mark scan issue as repaired
-        if ($issue_id) {
-            \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $issue_id, ['status' => 'repaired']);
+        $result = TransactionalRemediation::commit_transaction($tx);
+        if (empty($result['success'])) {
+            return ['success' => false, 'message' => $result['message'] ?? __('Review the saved content copy in Recovery.', 'webcare-pro-security')];
         }
-
         return [
-            'success'     => true,
-            'message'     => "Column '{$column}' in row #{$row_id} has been sanitized. An auto-backup snapshot was saved to the Quarantine Vault.",
-            'backup_id'   => $backup['backup_id'],
-            'backup_file' => $backup['backup_file'],
-            'table'       => $table,
-            'column'      => $column,
-            'row_id'      => $row_id,
+            'success' => true, 'tx_id' => $tx, 'verification' => 'verified',
+            'message' => __('Field cleared and checked. Review the page, then scan again. To undo, open Recovery → Undo & Rollback.', 'webcare-pro-security'),
         ];
     }
 
-    /**
-     * Restore a deleted database row or cleansed field from an auto-backup snapshot.
-     */
-    public function restore_backup($backup_id) {
-        if ($this->backup_dir === '') {
-            return ['success' => false, 'message' => __('Private backup storage is unavailable.', 'webcare-pro-security')];
-        }
+    /** A null result means the database outcome is uncertain. Keep the recovery record available. */
+    private static function replace(array $target, string $before, string $after): ?bool {
         global $wpdb;
-
-        $safe_id = function_exists('sanitize_file_name') ? sanitize_file_name($backup_id) : preg_replace('/[^a-zA-Z0-9_\-]/', '', $backup_id);
-        $file = $this->backup_dir . '/' . $safe_id . '.json';
-        if (!file_exists($file)) {
-            return ['success' => false, 'message' => 'Backup snapshot file not found in Quarantine Vault.'];
+        $table = $target['table'];
+        $field = $target['column'];
+        $id = $target['row_id'];
+        $row = $target['data'];
+        if (!self::allowed($table, $field, $id)) {
+            return false;
         }
-
-        $raw = @file_get_contents($file);
-        $data = json_decode($raw, true);
-        if (empty($data) || empty($data['table']) || empty($data['data'])) {
-            return ['success' => false, 'message' => 'Invalid or corrupt backup snapshot payload.'];
-        }
-
-        $table = $data['table'];
-        $pk = $data['primary_key'] ?? $this->get_primary_key($table);
-        $row_id = $data['row_id'];
-        $row_data = $data['data'];
-
-        if (!$this->validate_identifier($table)) {
-            return ['success' => false, 'message' => 'Invalid table identifier in backup.'];
-        }
-
-        // Check if row already exists
-        $existing = $this->get_row($table, $row_id);
-        if ($existing) {
-            // Update existing row
-            // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $res = $wpdb->update($table, $row_data, [$pk => $row_id]);
+        if ($table === $wpdb->posts) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Conditional content-only update prevents overwriting a newer edit.
+            $written = $wpdb->query($wpdb->prepare(
+                "UPDATE %i SET %i = %s WHERE ID = %d AND post_type = %s AND post_password = '' AND post_author = %d AND post_modified_gmt = %s AND BINARY %i = BINARY %s",
+                $wpdb->posts, $field, $after, $id, $row['post_type'], $row['post_author'], $row['post_modified_gmt'], $field, $before
+            ));
+            clean_post_cache($id);
         } else {
-            // Re-insert row
-            // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $res = $wpdb->insert($table, $row_data);
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Restore only a matching core comment on the same post.
+            $written = $wpdb->query($wpdb->prepare(
+                "UPDATE %i SET comment_content = %s WHERE comment_ID = %d AND comment_type IN ('','comment') AND comment_post_ID = %d AND user_id = %d AND comment_date_gmt = %s AND BINARY comment_content = BINARY %s",
+                $wpdb->comments, $after, $id, $row['comment_post_ID'], $row['user_id'], $row['comment_date_gmt'], $before
+            ));
+            clean_comment_cache($id);
         }
-
-        if ($res === false) {
-            return ['success' => false, 'message' => "Failed to restore database row: {$wpdb->last_error}"];
+        if ($written === 0) {
+            return false;
         }
+        return $written === 1 && self::current($table, $field, $id) === array_replace($row, ['content' => $after]) ? true : null;
+    }
 
-        if (class_exists('\\WebCareProScanner\\Notifications\\NotificationDispatcher')) {
-            \WebCareProScanner\Notifications\NotificationDispatcher::trigger('backup_db_restored', [
-                'severity' => 'critical',
-                /* translators: 1: row ID, 2: table name */
-                'message'  => sprintf(__('Database snapshot restored: Row #%1$d in table "%2$s" restored to pre-remediation state.', 'webcare-pro-security'), $row_id, $table),
-                'details'  => [
-                    'Table Name' => $table,
-                    'Row ID'     => $row_id,
-                    'Backup ID'  => $safe_id,
-                ],
-            ]);
+    public function restore_backup(string $id): array {
+        if ($this->backup_dir === '' || !preg_match('/^db_[a-f0-9]{32}$/D', $id)) {
+            return self::unavailable();
         }
+        $saved = PrivateSnapshot::read($this->backup_dir . '/' . $id . '.json');
+        if (!$saved || !is_string($saved['table'] ?? null) || !is_string($saved['column'] ?? null)
+            || !is_int($saved['row_id'] ?? null) || !is_string($saved['data']['content'] ?? null)) {
+            return self::unavailable();
+        }
+        $current = self::current($saved['table'], $saved['column'], $saved['row_id']);
+        if ($current !== $saved['data'] && ($current !== array_replace($saved['data'], ['content' => ''])
+            || !self::replace($saved, '', $saved['data']['content']))) {
+            return self::unavailable();
+        }
+        return ['success' => true, 'message' => __('Saved content verified.', 'webcare-pro-security')];
+    }
 
-        return [
-            'success' => true,
-            'message' => "Successfully restored row #{$row_id} in table '{$table}' from auto-backup snapshot.",
-            'table'   => $table,
-            'row_id'  => $row_id,
-        ];
+    private static function unavailable(): array {
+        return ['success' => false, 'message' => __('This finding is unavailable or has changed. Use the owning editor for protected content, accounts, settings and third-party data.', 'webcare-pro-security')];
     }
 }

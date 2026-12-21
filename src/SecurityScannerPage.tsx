@@ -1,3 +1,13 @@
+import { AccountFindingActions } from './components/AccountFindingActions';
+import { ReportPager } from './components/ReportPager';
+import { useWebCareRoute } from './hooks/useWebCareRoute';
+import { buildAdminUrl, navigateToRoute } from './utils/routeRegistry';
+import { __ } from '@wordpress/i18n';
+import { reportLink, scanScope } from './utils/scanScope';
+import { routeLabel } from './utils/routeLabels';
+import { ScanFilePreview } from './components/ScanFilePreview';
+import { RunStatus } from './components/RunStatus';
+import type { useScannerReport } from './hooks/useScannerReport';
 import { isCoverageNotice, isReviewOnly, canSurgicalClean } from './utils/scanRisk';
 import React, { useState, useEffect, useMemo, Fragment } from 'react';
 import {
@@ -65,8 +75,9 @@ import { WhitelistManagerTab } from './components/WhitelistManagerTab';
 import { BehavioralBaselineCard } from './components/BehavioralBaselineCard';
 import { RemediationTransactionsCard } from './components/RemediationTransactionsCard';
 import { FindingForensicsDrawer } from './components/FindingForensicsDrawer';
-import { ScanOptionsModal } from './components/ScanOptionsModal';
-import ExportResultsDropdown from './ExportResultsDropdown';
+const QuarantinePage = lazyPanel(async () => (await import('./QuarantinePage')).QuarantinePage);
+const ScanOptionsModal = lazyPanel(async () => (await import('./components/ScanOptionsModal')).ScanOptionsModal);
+import { FindingsExport } from './components/ScanReportExports';
 import { TabDocsBanner } from './components/ui/TabDocsBanner';
 import { SafeErrorBoundary } from './App';
 import {
@@ -75,20 +86,17 @@ import {
   formatTelemetryTime,
   formatTelemetryDateFull
 } from './timeUtils';
-import type { IssueData, ScanTargetInfo, NavTab, UserRemediation, RowRemediation, CommentAction } from './App';
+import type { IssueData, ScanTargetInfo, NavTab, UserRemediation, CommentAction } from './App';
 import { getScanTargetInfo, getFindingDisplayTitle, canDeleteIssueFile, isUnconfirmedExtraExtensionFile, isDiffRestrictedSensitiveFile } from './App';
 import { copyToClipboard } from './utils/clipboard';
 import { lazyPanel } from './components/ui/lazyPanel';
 
-const ScanLogsPage = lazyPanel(async () => (await import('./ScanLogsPage')).ScanLogsPage);
+import { scanOutcome } from './scanProgress';
 
 export interface SecurityScannerPageProps {
-  apiRequest: (options: { path: string; method?: string; data?: any }) => Promise<any>;
-  currentScan: any;
+  apiRequest: import('./hooks/useScanRecords').ReportRequest;
+  report: ReturnType<typeof useScannerReport>;
   scanStartError: string;
-  availableScans: any[];
-  selectedDashboardScanId: number | null;
-  setSelectedDashboardScanId: (id: number) => void;
   scanning: boolean;
   progress: number;
   scanStage: string;
@@ -111,21 +119,11 @@ export interface SecurityScannerPageProps {
   onOpenCustomScanModal: () => void;
   onStartScan: (target?: 'plugins_themes' | 'full' | 'custom', options?: Record<string, boolean>) => Promise<void>;
   onAbortScan: () => void;
-  onReloadLatestScan: (scanId?: number) => Promise<void>;
   onNavigateTab: (tab: NavTab, subTab?: string) => void;
-  quarantinedFiles: any[];
-  scannedFiles: any[];
-  issues: IssueData[];
-  setIssues: React.Dispatch<React.SetStateAction<IssueData[]>>;
-  summary: any;
-  loading: boolean;
   requestConfirmation: (config: any) => void;
   showGlobalToast: (type: 'success' | 'error' | 'info', message: string) => void;
   handleQuarantine: (issue: IssueData) => Promise<void>;
-  handleRestoreQuarantine: (id: number) => Promise<void>;
-  handleDeleteQuarantine: (record: any) => Promise<void>;
-  handleRemediateUser: (issue: IssueData, action: UserRemediation, role?: string, targetAdminId?: number) => Promise<void>;
-  handleRemediateDbRow: (issue: IssueData, action: RowRemediation) => Promise<void>;
+  handleRemediateUser: (issue: IssueData, action: UserRemediation, targetAdminId?: number) => void;
   handleDeleteCronHook: (issue: IssueData) => Promise<void>;
   handleModerateComment: (issue: IssueData, action: CommentAction) => Promise<void>;
   handleFixPermissions: (issue: IssueData, targetPerm?: string) => Promise<void>;
@@ -136,15 +134,12 @@ export interface SecurityScannerPageProps {
   handleDeleteRogueFile: (issue: IssueData) => Promise<void>;
   canQuarantineIssue?: (issue: IssueData | null | undefined) => boolean;
   handleDisableWpDebug: (issue: IssueData) => Promise<void>;
-  handleUpdateIssue: (id: number | string, status: string) => Promise<void>;
   onOpenVisualDiff: (filePath: string, issueId?: number) => void;
   onOpenFileViewer: (issue?: IssueData, filePath?: string) => void;
   onOpenChangelog?: (issue: IssueData) => void;
   onOpenWhitelistModal: (issue: IssueData) => void;
   onOpenCveModal: (issue: IssueData) => void;
-  dbRowCache: Record<number, { loading: boolean; row: Record<string, any> | null; error: string | null }>;
-  loadDbRow: (issue: IssueData) => Promise<void>;
-  onOpenDbInspector?: (issue: IssueData) => Promise<void> | void;
+  onOpenDbInspector: (issue: IssueData) => void;
 }
 
 export const formatElapsedTimer = (seconds: number): string => {
@@ -183,27 +178,10 @@ export const isUserIssue = (item: any): boolean => {
   );
 };
 
-export const isCveOrWarningIssue = (item: IssueData) =>
-  Boolean(
-    !isUserIssue(item) &&
-    !item.is_comment &&
-    !item.is_post &&
-    ((item.cves && item.cves.length > 0) ||
-      item.is_software_update ||
-      item.engine === 'wordpress-updates' ||
-      ((item.severity === 'medium' || item.severity === 'low' || item.type?.includes('warning')) &&
-        !item.type?.includes('modified') &&
-        !item.type?.includes('integrity') &&
-        !item.engine?.includes('fim')))
-  );
-
 export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
   apiRequest,
-  currentScan,
+  report,
   scanStartError,
-  availableScans,
-  selectedDashboardScanId,
-  setSelectedDashboardScanId,
   scanning,
   progress,
   scanStage,
@@ -220,21 +198,11 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
   onOpenCustomScanModal,
   onStartScan,
   onAbortScan,
-  onReloadLatestScan,
   onNavigateTab,
-  quarantinedFiles,
-  scannedFiles,
-  issues,
-  setIssues,
-  summary,
-  loading,
   requestConfirmation,
   showGlobalToast,
   handleQuarantine,
-  handleRestoreQuarantine,
-  handleDeleteQuarantine,
   handleRemediateUser,
-  handleRemediateDbRow,
   handleDeleteCronHook,
   handleModerateComment,
   handleFixPermissions,
@@ -245,78 +213,28 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
   handleDeleteRogueFile,
   canQuarantineIssue,
   handleDisableWpDebug,
-  handleUpdateIssue,
   onOpenVisualDiff,
   onOpenFileViewer,
   onOpenChangelog,
   onOpenWhitelistModal,
   onOpenCveModal,
-  dbRowCache,
-  loadDbRow,
   onOpenDbInspector,
 }) => {
-  const handleDeleteUser = async (issueId: number | string, userId: number, userLogin?: string | null) => {
-    const label = userLogin ? `${userLogin} (ID: ${userId})` : `User #${userId}`;
-    if (!window.confirm(`Permanently delete WordPress user ${label}? Their posts will be reassigned to your account.`)) {
-      return;
-    }
-    try {
-      const restBase = (window as any).webcareScannerSettings?.root || '/wp-json/webcare-pro-security/v1';
-      const nonce = (window as any).webcareScannerSettings?.nonce || '';
-      const res = await fetch(`${restBase.replace(/\/$/, '')}/scanner/delete-user`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-WP-Nonce': nonce,
-        },
-        body: JSON.stringify({ issue_id: issueId, user_id: userId }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data?.success) {
-        window.alert(data?.message || 'Failed to delete user.');
-        return;
-      }
-      window.location.reload();
-    } catch {
-      window.alert('Network error while deleting user.');
-    }
-  };
   // Navigation & Subtab State (URL-synced via &subtab= per Section 14)
-  type DashboardSubTab = 'issues' | 'attack_chain' | 'persistence' | 'baseline' | 'transactions' | 'whitelist' | 'quarantine' | 'files' | 'logs';
-  const VALID_SUBTABS: DashboardSubTab[] = ['issues', 'attack_chain', 'persistence', 'baseline', 'transactions', 'whitelist', 'quarantine', 'files', 'logs'];
-  const [dashboardSubTab, setDashboardSubTab] = useState<DashboardSubTab>(() => {
-    try {
-      const sub = new URLSearchParams(window.location.search).get('subtab') as DashboardSubTab | null;
-      if (sub && VALID_SUBTABS.includes(sub)) {
-        return sub;
-      }
-    } catch {}
-    return 'issues';
-  });
-
-  const selectDashboardSubTab = (nextTab: DashboardSubTab) => {
-    setDashboardSubTab(nextTab);
-    try {
-      const url = new URL(window.location.href);
-      url.searchParams.set('subtab', nextTab);
-      window.history.pushState({ subtab: nextTab }, '', url.toString());
-    } catch {}
-  };
-
-  useEffect(() => {
-    const onPopState = () => {
-      try {
-        const sub = new URLSearchParams(window.location.search).get('subtab') as DashboardSubTab | null;
-        if (sub && VALID_SUBTABS.includes(sub)) {
-          setDashboardSubTab(sub);
-        } else {
-          setDashboardSubTab('issues');
-        }
-      } catch {}
-    };
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  type DashboardSubTab = 'issues' | 'attack_chain' | 'persistence' | 'baseline' | 'transactions' | 'whitelist' | 'quarantine' | 'files';
+  const route = useWebCareRoute();
+  const dashboardSubTab = (route.tab === 'malware' ? route.section || 'issues' : 'issues') as DashboardSubTab;
+  const {detail, query, loading, issues, available: availableScans, reload: onReloadLatestScan} = report;
+  const currentScan = detail?.scan;
+  const selectedDashboardScanId = currentScan?.id;
+  const ready = detail && !loading && !report.error;
+  const selected: Record<string, number> = query.id ? {scan_id: query.id} : {};
+  const hub = React.useRef<HTMLDivElement>(null);
+  const focusPage = React.useRef(false);
+  function goToPage(page: number) {
+    focusPage.current = true;
+    void report.setPage(page);
+  }
   const [isScanOptionsModalOpen, setIsScanOptionsModalOpen] = useState<boolean>(false);
   const [surgicalModal, setSurgicalModal] = useState<{
     isOpen: boolean;
@@ -462,18 +380,18 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
 
   // Findings View Mode: Technical Table (Default) vs Simple Cards
   const [findingsViewMode, setFindingsViewMode] = useState<'simple' | 'technical'>(() => {
-    return (localStorage.getItem('webcare_findings_view_mode') as 'simple' | 'technical') || 'technical';
+    try {
+      return localStorage.getItem('webcare_findings_view_mode') === 'technical' ? 'technical' : 'simple';
+    } catch { return 'simple'; }
   });
 
   // Telemetry HUD expansion toggle (collapsed by default for clean non-technical experience)
   const [showTechnicalHud, setShowTechnicalHud] = useState<boolean>(false);
 
   // Filters
-  const [issueStatusFilter, setIssueStatusFilter] = useState<'open' | 'ignored' | 'all'>('open');
-  const [severityFilter, setSeverityFilter] = useState<string>('all');
-  const [categoryFilter, setCategoryFilter] = useState<string>('all');
-  const [issueSearch, setIssueSearch] = useState<string>('');
-  const [fileFilter, setFileFilter] = useState<string>('');
+  const {status: issueStatusFilter, severity: severityFilter, category: categoryFilter, search: issueSearch, limit: findingsPageSize} = query.filters;
+  const findingsPage = query.page;
+  const setIssueSearch = (search: string) => report.changeFilters({search});
   const [expandedIssue, setExpandedIssue] = useState<number | null>(null);
   const [copiedIssuePath, setCopiedIssuePath] = useState<string | null>(null);
 
@@ -490,85 +408,23 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [expandedIssue]);
 
-  // Pagination
-  const [findingsPage, setFindingsPage] = useState<number>(1);
-  const [findingsPageSize, setFindingsPageSize] = useState<number>(100);
-
-  // Bulk Permissions State
-  const [isFixingAllPerms, setIsFixingAllPerms] = useState<boolean>(false);
-
   // User Capabilities Search filter (for user accounts drawer)
   const [filterCapabilities, setFilterCapabilities] = useState<Record<number, string>>({});
 
-  // Reset page when filters change
   useEffect(() => {
-    setFindingsPage(1);
-  }, [issueStatusFilter, severityFilter, categoryFilter, issueSearch, findingsPageSize]);
+    if (loading || scanning) setExpandedIssue(null);
+    if (!loading && focusPage.current) {
+      focusPage.current = false;
+      hub.current?.focus({preventScroll: true});
+      hub.current?.scrollIntoView({block: 'start'});
+    }
+  }, [loading, scanning]);
 
-  // Unique issues deduplicated
-  const uniqueIssues = useMemo(() => {
-    const seen = new Set<string>();
-    return issues.filter((item) => {
-      const key = `${item.engine || ''}|${item.type || ''}|${item.file_path || ''}|${item.line_number || ''}|${item.description || ''}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-  }, [issues]);
+  useEffect(() => {
+    setExpandedIssue(null);
+  }, [selectedDashboardScanId]);
 
-  const openIssuesCount = useMemo(
-    () => uniqueIssues.filter((i) => i.status !== 'ignored' && !i.is_whitelisted && i.status !== 'repaired' && i.status !== 'quarantined').length,
-    [uniqueIssues]
-  );
-
-  const ignoredIssuesCount = useMemo(
-    () => uniqueIssues.filter((i) => i.status === 'ignored' || Boolean(i.is_whitelisted)).length,
-    [uniqueIssues]
-  );
-
-  // Filtered issues based on status, severity, category, and search text
-  const filteredIssues = useMemo(() => {
-    return uniqueIssues.filter((item) => {
-      const isIgnored = item.status === 'ignored' || Boolean(item.is_whitelisted);
-      const matchesStatus =
-        issueStatusFilter === 'all' ||
-        (issueStatusFilter === 'open' && !isIgnored && item.status !== 'repaired' && item.status !== 'quarantined') ||
-        (issueStatusFilter === 'ignored' && isIgnored);
-
-      if (!matchesStatus) return false;
-
-      if (severityFilter !== 'all' && item.severity !== severityFilter) {
-        return false;
-      }
-
-      if (categoryFilter === 'critical') {
-        if (item.severity !== 'critical' && item.severity !== 'high') return false;
-      } else if (categoryFilter === 'fim') {
-        const isFim = item.type.includes('modified') || item.type.includes('integrity') || isCoverageNotice(item) || item.engine?.includes('fim');
-        if (!isFim) return false;
-      } else if (categoryFilter === 'cve') {
-        if (!isCveOrWarningIssue(item)) return false;
-      } else if (categoryFilter === 'spam') {
-        const isSpam = item.is_comment || item.is_post || item.engine?.includes('comment') || item.engine === 'database-scanner' || item.engine?.includes('spam') || item.type.includes('spam') || (item.file_path && item.file_path.startsWith('comment:'));
-        if (!isSpam) return false;
-      } else if (categoryFilter === 'users') {
-        if (!isUserIssue(item)) return false;
-      }
-
-      if (issueSearch.trim()) {
-        const q = issueSearch.toLowerCase().trim();
-        const pathMatch = item.file_path?.toLowerCase().includes(q);
-        const descMatch = item.description?.toLowerCase().includes(q);
-        const typeMatch = item.type?.toLowerCase().includes(q);
-        const engineMatch = item.engine?.toLowerCase().includes(q);
-        const authorMatch = (item.author_name || item.author_email || item.user_login || item.user_email)?.toLowerCase().includes(q);
-        if (!pathMatch && !descMatch && !typeMatch && !engineMatch && !authorMatch) return false;
-      }
-
-      return true;
-    });
-  }, [uniqueIssues, issueStatusFilter, severityFilter, categoryFilter, issueSearch]);
-
+  const filteredIssues = issues;
   // Keep coverage in the filtered export, but avoid one heavy findings row per unverified package.
   const { coverage, findings } = useMemo(() => {
     const coverage: IssueData[] = [];
@@ -578,51 +434,11 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
     }
     return { coverage, findings };
   }, [filteredIssues]);
-  const totalFindingsCount = findings.length;
+  const totalFindingsCount = detail?.matching_issues ?? 0;
   const totalFindingsPages = Math.max(1, Math.ceil(totalFindingsCount / findingsPageSize));
-  const paginatedIssues = useMemo(() => {
-    const start = (findingsPage - 1) * findingsPageSize;
-    return findings.slice(start, start + findingsPageSize);
-  }, [findings, findingsPage, findingsPageSize]);
-
-  // Scanned files filter
-  const filteredFiles = useMemo(() => {
-    if (!fileFilter.trim()) return scannedFiles;
-    const q = fileFilter.toLowerCase().trim();
-    return scannedFiles.filter((item) => item.file_path.toLowerCase().includes(q));
-  }, [scannedFiles, fileFilter]);
-
-  // Bulk harden permissions handler
-  const handleFixAllDetectedPermissions = async () => {
-    const permIssues = uniqueIssues.filter(i => i.type === 'unsafe_permissions' && i.status === 'open');
-    if (permIssues.length === 0) return;
-
-    requestConfirmation({
-      title: 'Bulk Harden All Permissions',
-      message: `Are you sure you want to 1-Click Fix all ${permIssues.length} file and folder permissions across your WordPress installation? This will enforce standard 0755 for directories and 0644 for files, securing world-writable items immediately.`,
-      confirmLabel: 'Harden All Permissions',
-      variant: 'warning',
-      onConfirm: async () => {
-        setIsFixingAllPerms(true);
-        try {
-          const res: any = await apiRequest({
-            path: '/webcare-pro-security/v1/permissions/fix-all',
-            method: 'POST',
-          });
-          if (res?.success) {
-            showGlobalToast('success', res.message || 'Permissions successfully hardened!');
-            onReloadLatestScan();
-          } else {
-            showGlobalToast('error', res?.message || 'Failed to harden permissions.');
-          }
-        } catch (err: any) {
-          showGlobalToast('error', err?.message || 'Network error fixing permissions.');
-        } finally {
-          setIsFixingAllPerms(false);
-        }
-      }
-    });
-  };
+  const paginatedIssues = findings;
+  const rowNumbers = useMemo(() => new Map(issues.map((issue, index) =>
+    [issue.id, (detail?.offset ?? 0) + index + 1])), [issues, detail?.offset]);
 
   const handleCopyPath = (path: string) => {
     void copyToClipboard(path).then((copied) => {
@@ -666,7 +482,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
       return 'Review the core file differences and use WordPress Updates to reinstall the current version if needed.';
     }
     if (issue.type?.includes('unknown') || issue.type?.includes('webshell') || issue.type?.includes('backdoor') || issue.type?.includes('malware') || issue.file_path?.endsWith('webcare-test-runner.php')) {
-      return 'Unrecognized or standalone script in WordPress root directory. These scripts can be executed directly without authentication. Move to Safe Quarantine to encrypt and isolate.';
+      return 'Unrecognized or standalone script in WordPress root directory. These scripts can be executed directly without authentication. Review quarantine to encrypt and isolate.';
     }
     if (issue.type?.includes('dropin') || issue.file_path?.includes('object-cache.php')) {
       return 'Custom drop-in script detected. If you do not have an active persistent object cache service, deactivate or mark as trusted.';
@@ -677,107 +493,42 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
     if (issue.is_comment || issue.is_post || issue.type?.includes('spam')) {
       return 'Unsolicited spam link or unauthorized content injection detected in comments/posts. Click Moderate or Delete to sanitize your database.';
     }
-    return 'Review this security finding. If verified as benign or intentional, mark as Trusted Whitelist; otherwise, isolate with Safe Quarantine.';
+    return __('Review the evidence. If this change was intentional, review an exception. You can also keep the file in quarantine while you investigate.', 'webcare-pro-security');
   };
 
-  const totalThreats = Math.max(Number(currentScan?.issues_found) || 0, openIssuesCount || 0);
-  const finished = currentScan?.status === 'completed' && Boolean(currentScan.completed_at);
-  const complete = finished && currentScan.diagnostics?.is_complete === true
-    && currentScan.diagnostics?.engine_status === 'complete'
-    && Number(currentScan.scanned_files) === Number(currentScan.total_files)
-    && currentScan.coverage?.complete_files === Number(currentScan.total_files)
-    && currentScan.coverage?.incomplete_engines === 0;
-  const running = scanning || currentScan?.status === 'running';
-  const auditStatus = running ? 'Scan in progress'
-    : !currentScan ? 'No scan results'
-    : !finished ? 'Scan incomplete'
-    : !complete ? 'Coverage incomplete'
-    : totalThreats ? 'Review findings' : 'Scan completed';
-
+  const outcome = scanOutcome(currentScan, detail);
+  const timestamp = currentScan?.completed_at || currentScan?.started_at || currentScan?.created_at;
   return (
     <Fragment>
-      <TabDocsBanner
-        slug="memory-safe-malware-scanner-and-auto-cure"
-        title="Using the Memory-Safe Malware Scanner & Recovery Guidance"
-        description="Runs progressive file, database, and heuristic threat audits within safe memory ceilings—always preview code diffs or create a backup snapshot before quarantining unfamiliar files."
-      />
-      {/* =========================================================
-          HERO STATUS CARD & LATEST AUDIT GAUGE
-          ========================================================= */}
-      <div className="webcare-hero-status-card" style={{ marginBottom: '20px' }}>
-        <div className="webcare-hero-status-left">
-          <div
-            className="webcare-hero-badge"
-            style={{
-              background: 'rgba(6, 182, 212, 0.08)',
-              border: '1px solid rgba(6, 182, 212, 0.3)',
-              color: '#0284c7'
-            }}
-          >
-            <Radar size={13} color="#0284c7" />
-            <span>FULL-STACK SECURITY AUDIT &amp; MALWARE DETECTION</span>
+      <section className="webcare-reports webcare-scanner-result" aria-label={__('Scan result', 'webcare-pro-security')}>
+        <div className="webcare-report-card">
+          <div className="webcare-report-bar">
+            <h2>{currentScan ? <>#{currentScan.id} · {scanScope(currentScan)}</> : __('Security scan', 'webcare-pro-security')}</h2>
+            <a href={reportLink()}><History size={15} /> {__('Scan history', 'webcare-pro-security')}</a>
           </div>
-
-          <h2 className="webcare-hero-title">
-            Deep WordPress Security Scanner
-          </h2>
-
-          <p className="webcare-hero-desc">
-            Audit all WordPress core files, installed plugins, themes, database tables, and user comments for webshells, obfuscated malware, backdoors, and known CVE vulnerabilities.
-          </p>
-
-          <div className="webcare-hero-highlights">
-            <span className="webcare-hero-highlight-pill">
-              <ShieldCheck size={13} color="#10b981" />
-              <span>Configurable security checks</span>
-            </span>
-            <span className="webcare-hero-highlight-pill">
-              <Sparkles size={13} color="#0284c7" />
-              <span>Real-Time Telemetry &amp; Resource HUD</span>
-            </span>
-            <span className="webcare-hero-highlight-pill">
-              <Lock size={13} color="#8b5cf6" />
-              <span>Safe 1-Click Vault Quarantine</span>
-            </span>
-          </div>
-        </div>
-
-        <div className="webcare-hero-gauge-box">
-          <span className="webcare-gauge-label" style={{ fontSize: '10.5px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '8px' }}>
-            LATEST AUDIT STATUS
-          </span>
-          <div
-            className="webcare-gauge-status"
-            style={{
-              fontSize: '22px',
-              fontWeight: 900,
-              lineHeight: 1.2,
-              marginBottom: '4px',
-              color: running || !currentScan ? 'var(--webcare-text-primary)' : !complete || totalThreats ? 'var(--webcare-warning)' : 'var(--webcare-success)'
-            }}
-          >
-            {auditStatus}
-          </div>
-          {!running && currentScan && (
-            <div className="webcare-gauge-sub">
-              {totalThreats > 0 ? `${totalThreats.toLocaleString()} to review` : complete ? 'No open findings' : 'Review scan details'}
-              {currentScan.scanned_files > 0 && ` / ${currentScan.scanned_files.toLocaleString()} files processed`}
+          {!detail && !loading && !report.error && <p>{__('Choose a scope below to run your first scan. You can review the results before making changes.', 'webcare-pro-security')}</p>}
+          {detail && <>
+            {timestamp && <p>{formatTelemetryDateFull(timestamp)}</p>}
+            <RunStatus scan={currentScan} detail={detail}/>
+            <p>{__('Fully checked', 'webcare-pro-security')} {currentScan.coverage?.complete_files ?? '—'} · {__('Checks completed', 'webcare-pro-security')} {detail.diagnostics?.engines_completed ?? '—'} · {__('Open findings', 'webcare-pro-security')} {detail.status_counts.open ?? '—'}</p>
+            {!outcome.complete && outcome.state !== 'running' && <p className="webcare-report-notice">
+              {__('Some checks could not be confirmed. Open the report to see what needs another scan.', 'webcare-pro-security')}
+            </p>}
+            <div className="webcare-report-actions">
+              <a className="webcare-btn webcare-btn-secondary" href={reportLink(currentScan.id)}>{__('Open full report', 'webcare-pro-security')}</a>
+              {availableScans.length > 1 && <label>{__('Saved scan', 'webcare-pro-security')}{' '}
+                <select className="webcare-input" value={currentScan.id}
+                  onChange={event => report.select(Number(event.target.value))}>
+                  {availableScans.map(scan => <option key={scan.id} value={scan.id}>#{scan.id} · {scanScope(scan)} · {scan.created_at}</option>)}
+                </select>
+              </label>}
+              <button type="button" className="webcare-btn webcare-btn-secondary" disabled={loading}
+                onClick={() => void report.reload()}><RefreshCw size={14}/> {__('Refresh', 'webcare-pro-security')}</button>
             </div>
-          )}
-          {!running && finished && !complete && (
-            <div className="webcare-gauge-sub" role="status">
-              {!currentScan.coverage ? 'File coverage could not be verified. Review the scan report.'
-                : <>Fully inspected files: {currentScan.coverage.complete_files} of {currentScan.total_files}.
-                  {currentScan.coverage.token_size_files > 0 && <> Large files checked in sections: {currentScan.coverage.token_size_files}. Full PHP analysis was unavailable.</>}
-                  {' '}Review incomplete checks in the report.</>}
-            </div>
-          )}
-          {!running && finished && (
-            <div className="webcare-gauge-time">Completed {formatTelemetryTime(currentScan.completed_at)}</div>
-          )}
+          </>}
+          {report.checked && <p>{__('Last confirmed', 'webcare-pro-security')} {report.checked.toLocaleString()}</p>}
         </div>
-      </div>
-
+      </section>
       {/* =========================================================
           RUN A SECURITY SCAN LAUNCHER CARD
           ========================================================= */}
@@ -788,252 +539,45 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
             <p style={{ marginBottom: 0 }}>{scanStartError}</p>
           </div>
         )}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '14px', marginBottom: '6px' }}>
-          <div>
-            <h3 style={{ margin: '0 0 4px 0', fontSize: '18px', fontWeight: 800 }}>
-              Run a Security Scan
-            </h3>
-            <p style={{ margin: 0, fontSize: '13px' }}>
-              Choose a scan mode below to verify your website for hidden viruses, hacked files, and security risks.
-            </p>
+        <h2>{__('Run a security scan', 'webcare-pro-security')}</h2>
+        <p>{__('Review unexpected changes and back up your files before repairing them.', 'webcare-pro-security')}</p>
+        <fieldset className="webcare-scopes" disabled={scanning}>
+          <legend>{__('Choose what to check', 'webcare-pro-security')}</legend>
+          <div className="webcare-scope-grid">
+            {([
+              ['plugins_themes', __('Plugins and themes', 'webcare-pro-security'), __('Check installed extensions for suspicious files.', 'webcare-pro-security')],
+              ['full', __('Full site', 'webcare-pro-security'), __('Include WordPress core, uploads and database checks. Larger sites may take longer.', 'webcare-pro-security')],
+              ['custom', __('Custom scan', 'webcare-pro-security'), __('Pick individual checks in Configure Engines.', 'webcare-pro-security')],
+            ] as const).map(([target, title, help]) =>
+              <label className={`webcare-firewall-rule-card ${target === scanTarget ? 'is-selected' : ''}`} key={target}>
+                <input type="radio" name="webcare-scope" checked={scanTarget === target}
+                  onChange={() => setScanTarget(target)} value={target}/>
+                <span><strong>{title}</strong><span>{help}</span></span>
+              </label>)}
           </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="webcare-btn"
-              onClick={() => setIsScanOptionsModalOpen(true)}
-              style={{
-                background: 'var(--webcare-bg-surface, #f8fafc)',
-                border: '1px solid var(--webcare-border, #cbd5e1)',
-                borderRadius: '8px',
-                padding: '8px 14px',
-                fontSize: '12.5px',
-                fontWeight: 600,
-                color: 'var(--webcare-text-primary, #334155)',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                cursor: 'pointer'
-              }}
-              title="Configure Scan Options & Memory Governor Settings"
-            >
-              <SlidersHorizontal size={14} color="#0284c7" />
-              <span>Scan Options</span>
+        </fieldset>
+        <div className="webcare-report-actions">
+          {scanning ? <>
+            <span role="status"><RotateCw size={15} className="webcare-spin-icon" /> {activeScanTrigger === 'scheduled'
+              ? __('Scheduled scan running…', 'webcare-pro-security') : __('Scanning…', 'webcare-pro-security')}</span>
+            <button type="button" className="webcare-btn webcare-btn-secondary" onClick={onAbortScan}>
+              <XCircle size={15}/> {__('Stop Scan', 'webcare-pro-security')}
             </button>
-
-            <button
-              type="button"
-              className="webcare-btn"
-              onClick={onOpenCustomScanModal}
-              style={{
-                background: 'var(--webcare-bg-surface, #f8fafc)',
-                border: '1px solid var(--webcare-border, #cbd5e1)',
-                borderRadius: '8px',
-                padding: '8px 14px',
-                fontSize: '12.5px',
-                fontWeight: 600,
-                color: 'var(--webcare-text-primary, #334155)',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                cursor: 'pointer'
-              }}
-              title="Configure Detection Engines"
-            >
-              <Sliders size={14} color="#7e22ce" />
-              <span>Configure Engines</span>
+          </> : (
+            <button type="button" className="webcare-btn webcare-btn-primary" onClick={() => onStartScan()}>
+              <Play size={15}/> {scanTarget === 'custom'
+                ? __('Start Custom Scan', 'webcare-pro-security')
+                : scanTarget === 'full' ? __('Start Full Site Scan', 'webcare-pro-security')
+                : __('Scan Plugins and Themes', 'webcare-pro-security')}
             </button>
-
-            {scanning ? (
-              <>
-                <button
-                  type="button"
-                  disabled
-                  style={{
-                    background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                    color: '#ffffff',
-                    border: 'none',
-                    borderRadius: '8px',
-                    padding: '9px 18px',
-                    fontSize: '13px',
-                    fontWeight: 700,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '8px',
-                    cursor: 'default',
-                    boxShadow: '0 4px 14px rgba(16, 185, 129, 0.35)'
-                  }}
-                >
-                  <RotateCw size={15} className="webcare-spin-icon" />
-                  <span>{activeScanTrigger === 'scheduled' ? 'Scheduled Scan Running...' : 'Scanning Website...'}</span>
-                </button>
-
-                <button
-                  key="btn-abort-active-scan"
-                  type="button"
-                  onClick={onAbortScan}
-                  style={{
-                    background: '#fef2f2',
-                    color: '#dc2626',
-                    border: '1px solid #fecaca',
-                    borderRadius: '8px',
-                    padding: '9px 16px',
-                    fontSize: '13px',
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    boxShadow: '0 1px 3px rgba(220, 38, 38, 0.08)'
-                  }}
-                  title="Abort active security scan"
-                >
-                  <XCircle size={15} />
-                  <span>Stop Scan</span>
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                onClick={() => onStartScan()}
-                style={{
-                  background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                  color: '#ffffff',
-                  border: 'none',
-                  borderRadius: '8px',
-                  padding: '9px 18px',
-                  fontSize: '13px',
-                  fontWeight: 700,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  cursor: 'pointer',
-                  boxShadow: '0 4px 14px rgba(16, 185, 129, 0.3)',
-                  transition: 'all 0.15s ease'
-                }}
-              >
-                <Play size={15} fill="#ffffff" />
-                <span>
-                  {scanTarget === 'custom'
-                    ? `Start Custom Scan (${Object.values(customScanOptions).filter(Boolean).length} Engines)`
-                    : scanTarget === 'full'
-                      ? 'Start Complete Website Scan'
-                      : 'Start Quick Scan'}
-                </span>
-              </button>
-            )}
-          </div>
+          )}
+          <button type="button" disabled={scanning} className="webcare-btn webcare-btn-secondary" onClick={onOpenCustomScanModal}>
+            <Sliders size={14}/> {__('Configure Engines', 'webcare-pro-security')}
+          </button>
+          <button type="button" className="webcare-btn webcare-btn-secondary" onClick={() => setIsScanOptionsModalOpen(true)}>
+            <SlidersHorizontal size={14}/> {__('Scan Options', 'webcare-pro-security')}
+          </button>
         </div>
-
-        {/* 3 Profile Option Cards */}
-        <div className="webcare-scan-options-grid">
-          {/* Option 1: Quick Scan */}
-          <div
-            className={`webcare-scan-option-pill ${scanTarget === 'plugins_themes' ? 'is-selected' : ''}`}
-            onClick={() => !scanning && setScanTarget('plugins_themes')}
-          >
-            <div>
-              <div
-                className={`webcare-scan-option-badge ${scanTarget === 'plugins_themes' ? 'badge-selected' : 'badge-unselected'}`}
-              >
-                RECOMMENDED DAILY <span className="webcare-dot-bullet" /> FAST (~10S)
-              </div>
-              <div className="webcare-scan-option-title">
-                <input
-                  type="radio"
-                  name="scan_target_profile"
-                  checked={scanTarget === 'plugins_themes'}
-                  onChange={() => setScanTarget('plugins_themes')}
-                  disabled={scanning}
-                  style={{ accentColor: '#0284c7', margin: 0 }}
-                />
-                <span>Quick Scan (Plugins &amp; Themes)</span>
-              </div>
-              <div className="webcare-scan-option-desc">
-                Checks installed plugins and themes for suspicious files.
-              </div>
-            </div>
-          </div>
-
-          {/* Option 2: Complete Scan */}
-          <div
-            className={`webcare-scan-option-pill ${scanTarget === 'full' ? 'is-selected' : ''}`}
-            onClick={() => !scanning && setScanTarget('full')}
-          >
-            <div>
-              <div
-                className={`webcare-scan-option-badge ${scanTarget === 'full' ? 'badge-selected' : 'badge-unselected'}`}
-              >
-                DEEPEST AUDIT <span className="webcare-dot-bullet" /> FULL PROTECTION
-              </div>
-              <div className="webcare-scan-option-title">
-                <input
-                  type="radio"
-                  name="scan_target_profile"
-                  checked={scanTarget === 'full'}
-                  onChange={() => setScanTarget('full')}
-                  disabled={scanning}
-                  style={{ accentColor: '#0284c7', margin: 0 }}
-                />
-                <span>Complete Website Scan</span>
-              </div>
-              <div className="webcare-scan-option-desc">
-                Comprehensive audit across all WordPress core files, media uploads, database options, and user comments.
-              </div>
-            </div>
-          </div>
-
-          {/* Option 3: Custom Scan */}
-          <div
-            className={`webcare-scan-option-pill ${scanTarget === 'custom' ? 'is-selected' : ''}`}
-            onClick={() => !scanning && setScanTarget('custom')}
-          >
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-                <span
-                  className={`webcare-scan-option-badge ${scanTarget === 'custom' ? 'badge-custom-selected' : 'badge-unselected'}`}
-                  style={{ margin: 0 }}
-                >
-                  {Object.values(customScanOptions).filter(Boolean).length} ENGINES SELECTED
-                </span>
-                <span
-                  style={{
-                    fontSize: '11px',
-                    color: '#0284c7',
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '4px'
-                  }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onOpenCustomScanModal();
-                  }}
-                >
-                  <span>Configure</span>
-                  <ArrowRight size={12} />
-                </span>
-              </div>
-              <div className="webcare-scan-option-title">
-                <input
-                  type="radio"
-                  name="scan_target_profile"
-                  checked={scanTarget === 'custom'}
-                  onChange={() => setScanTarget('custom')}
-                  disabled={scanning}
-                  style={{ accentColor: '#7e22ce', margin: 0 }}
-                />
-                <span>Custom Security Engines</span>
-              </div>
-              <div className="webcare-scan-option-desc">
-                Pick exact engines: backdoor heuristics, trojans, SQL injections, CVEs, or suspicious admin users.
-              </div>
-            </div>
-          </div>
-        </div>
-
         {/* If scanning: show live progress area */}
         {scanning && (
           <div
@@ -1440,316 +984,9 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
       </div>
 
       {/* =========================================================
-          HISTORICAL TELEMETRY RIBBON (2-ROW SYSTEM HUD)
-          ========================================================= */}
-      {currentScan && (
-        <div className="webcare-telemetry-ribbon" style={{
-          borderRadius: '14px',
-          padding: '14px 20px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '12px',
-          fontSize: '12px',
-          marginTop: '16px',
-          background: 'var(--webcare-bg-surface, #f8fafc)',
-          border: '1px solid var(--webcare-border, #e2e8f0)'
-        }}>
-          {/* ROW 1: Run Select, Profile, Timestamps & RAM */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '14px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '16px', flexWrap: 'wrap' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }} title="Switch Scan Run Audit ID">
-                <ShieldCheck size={14} color="#0284c7" />
-                <span style={{ fontWeight: 600 }}>Scan Run:</span>
-                <select
-                  className="webcare-ribbon-select"
-                  value={selectedDashboardScanId || currentScan?.id || ''}
-                  onChange={(e) => {
-                    const sid = parseInt(e.target.value, 10);
-                    if (sid) {
-                      setSelectedDashboardScanId(sid);
-                      onReloadLatestScan(sid);
-                    }
-                  }}
-                  disabled={loading || scanning}
-                  title="Select Scan Run ID to switch audit view"
-                >
-                  {availableScans && availableScans.length > 0 ? (
-                    availableScans.map((s) => {
-                      const tInfo = getScanTargetInfo(s.scan_target);
-                      return (
-                        <option key={s.id} value={s.id}>
-                          #{s.id} ({tInfo.shortName} - {s.issues_found || 0} issues)
-                        </option>
-                      );
-                    })
-                  ) : (
-                    <option value={currentScan?.id || ''}>#{currentScan?.id || 'Latest'}</option>
-                  )}
-                </select>
-              </div>
-
-              {currentScan.scan_target && (() => {
-                const currTargetInfo = getScanTargetInfo(currentScan.scan_target);
-                return (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }} title={`Scan Profile: ${currTargetInfo.name}`}>
-                    {currTargetInfo.category === 'custom' ? (
-                      <Sliders size={14} color="#7e22ce" />
-                    ) : currTargetInfo.category === 'targeted' ? (
-                      <Target size={14} color="#0891b2" />
-                    ) : (
-                      <Layers size={14} color="#0284c7" />
-                    )}
-                    <span style={{ fontWeight: 600 }}>Profile:</span>
-                    <strong className="webcare-ribbon-profile-badge" style={{
-                      color: currTargetInfo.badgeColor,
-                      background: currTargetInfo.badgeBg,
-                      border: `1px solid ${currTargetInfo.badgeBorder}`,
-                      padding: '2px 9px',
-                      borderRadius: '6px',
-                      fontSize: '11px',
-                      letterSpacing: '0.02em',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '4px'
-                    }}>
-                      {currTargetInfo.name}
-                    </strong>
-                  </div>
-                );
-              })()}
-
-              {currentScan.started_at && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }} title={`Scan Started: ${formatTelemetryDateFull(currentScan.started_at)}`}>
-                  <Play size={13} color="#10b981" />
-                  <span style={{ fontWeight: 600 }}>Started:</span>
-                  <strong className="webcare-ribbon-val" style={{ fontFamily: 'monospace' }}>
-                    {formatTelemetryTime(currentScan.started_at)}
-                  </strong>
-                </div>
-              )}
-
-              {currentScan.completed_at && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }} title={`Scan Finished: ${formatTelemetryDateFull(currentScan.completed_at)}`}>
-                  <Clock size={13} color="#0284c7" />
-                  <span style={{ fontWeight: 600 }}>Ended:</span>
-                  <strong className="webcare-ribbon-val" style={{ fontFamily: 'monospace' }}>
-                    {formatTelemetryTime(currentScan.completed_at)}
-                  </strong>
-                </div>
-              )}
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }} title="Total duration of audit execution">
-                <Clock size={14} color="#0284c7" />
-                <span style={{ fontWeight: 600 }}>Duration:</span>
-                <strong className="webcare-ribbon-val">
-                  {currentScan.diagnostics?.duration_formatted || (currentScan.duration_formatted ? currentScan.duration_formatted : (currentScan.duration ? `${currentScan.duration}s` : 'N/A'))}
-                </strong>
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }} title="PHP Peak RAM consumed during audit execution">
-                <Zap size={14} color="#8b5cf6" />
-                <span style={{ fontWeight: 600 }}>Peak RAM:</span>
-                <strong className="webcare-ribbon-val">
-                  {currentScan.diagnostics?.peak_memory_fmt || 'N/A'}
-                </strong>
-                {currentScan.diagnostics?.memory_limit_raw && (
-                  <span className="webcare-ribbon-sub" style={{ fontSize: '11px', color: '#64748b' }}>
-                    / {currentScan.diagnostics.memory_limit_raw} ({currentScan.diagnostics.memory_percent}%)
-                  </span>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* ROW 2: Throughput, CPU Load, Files, Threats, System Pills, Reload */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '14px', paddingTop: '8px', borderTop: '1px solid var(--webcare-border, #e2e8f0)' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '16px', flexWrap: 'wrap' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }} title="Audit throughput processing speed">
-                <Activity size={14} color="#10b981" />
-                <span style={{ fontWeight: 600 }}>Throughput:</span>
-                <strong className="webcare-ribbon-val">
-                  {currentScan.diagnostics?.files_per_second != null ? `${currentScan.diagnostics.files_per_second} files/sec` : 'Unavailable'}
-                </strong>
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }} title="Server CPU Load Average">
-                <Cpu size={14} color="#f59e0b" />
-                <span style={{ fontWeight: 600 }}>CPU Load:</span>
-                <strong className="webcare-ribbon-val" style={{ fontFamily: 'monospace' }}>
-                  {(() => {
-                    const load = currentScan.diagnostics?.cpu_load;
-                    if (!load) return '0.1';
-                    if (typeof load === 'object') {
-                      return load['1m'] ?? (Array.isArray(load) ? load[0] : '0.1');
-                    }
-                    return String(load);
-                  })()}
-                </strong>
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }} title="Total files audited in this scan">
-                <FileText size={13} color="#0284c7" />
-                <span style={{ fontWeight: 600 }}>Files:</span>
-                <strong className="webcare-ribbon-val" style={{ fontFamily: 'monospace' }}>
-                  {currentScan.scanned_files?.toLocaleString() || 0}
-                </strong>
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }} title="Threats and security issues detected in this scan">
-                <ShieldAlert size={13} color={(currentScan.issues_found || 0) > 0 ? '#ef4444' : '#10b981'} />
-                <span style={{ fontWeight: 600 }}>Threats:</span>
-                <strong
-                  className={`webcare-ribbon-threat-badge ${(currentScan.issues_found || 0) > 0 ? 'is-danger' : 'is-clean'}`}
-                  style={{
-                    padding: '1px 8px',
-                    borderRadius: '6px',
-                    fontSize: '11px',
-                    fontWeight: 800,
-                    background: (currentScan.issues_found || 0) > 0 ? '#fee2e2' : '#ecfdf5',
-                    color: (currentScan.issues_found || 0) > 0 ? '#dc2626' : '#059669',
-                    border: `1px solid ${(currentScan.issues_found || 0) > 0 ? '#fca5a5' : '#a7f3d0'}`
-                  }}
-                >
-                  {currentScan.issues_found || 0}
-                </strong>
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '11px' }}>
-              <span className="webcare-ribbon-php-pill" style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '5px',
-                padding: '3px 10px',
-                borderRadius: '6px',
-                background: 'rgba(2, 132, 199, 0.08)',
-                color: '#0284c7',
-                border: '1px solid rgba(2, 132, 199, 0.2)',
-                fontWeight: 600
-              }}>
-                <Server size={11} />
-                PHP {currentScan.diagnostics?.php_version || '8.3.36'} ({currentScan.diagnostics?.php_sapi || 'fpm-fcgi'})
-              </span>
-
-              {currentScan.diagnostics?.engine_status === 'degraded' && Array.isArray(currentScan.diagnostics?.degraded_engines) && currentScan.diagnostics.degraded_engines.length > 0 ? (
-                <span
-                  className="webcare-badge-pill webcare-badge-warn"
-                  title={currentScan.diagnostics.degraded_engines.map((d: any) => `${d.label || d.engine}: ${d.reason || d.status}`).join(' | ')}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '5px',
-                    padding: '3px 10px',
-                    borderRadius: '6px',
-                    fontWeight: 700
-                  }}
-                >
-                  <AlertTriangle size={11} />
-                  {currentScan.diagnostics.degraded_engines.length} checks skipped or incomplete
-                </span>
-              ) : (
-                <span className="webcare-ribbon-engines-pill" style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '5px',
-                  padding: '3px 10px',
-                  borderRadius: '6px',
-                  background: 'var(--webcare-bg-panel)',
-                  color: 'var(--webcare-text-secondary)',
-                  border: '1px solid var(--webcare-border)',
-                  fontWeight: 600
-                }}>
-                  {currentScan.diagnostics?.engines_active ? `${currentScan.diagnostics.engines_active} checks completed` : 'No engine counts reported'}
-                </span>
-              )}
-
-              <button
-                type="button"
-                className="webcare-ribbon-reload-btn"
-                onClick={() => onReloadLatestScan()}
-                disabled={loading || scanning}
-                title="Reload Most Recent Audit"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '5px',
-                  padding: '4px 10px',
-                  borderRadius: '6px',
-                  background: 'var(--webcare-bg-surface, #ffffff)',
-                  border: '1px solid var(--webcare-border, #cbd5e1)',
-                  color: 'var(--webcare-text-primary, #334155)',
-                  fontSize: '11px',
-                  fontWeight: 600,
-                  cursor: 'pointer'
-                }}
-              >
-                <RefreshCw size={11} className={loading ? 'webcare-spin-icon' : ''} color="#0284c7" />
-                <span>Latest</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* =========================================================
-          SOLO SPECIALIST EXPERT ASSISTANCE BANNER (MIR ALAMIN)
-          ========================================================= */}
-      <div style={{
-        marginTop: '16px',
-        padding: '14px 20px',
-        borderRadius: '12px',
-        background: 'linear-gradient(135deg, #090d16 0%, #1e293b 100%)',
-        border: '1px solid #334155',
-        borderLeft: '4px solid #0284c7',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        flexWrap: 'wrap',
-        gap: '14px',
-        boxShadow: '0 4px 12px rgba(15, 23, 42, 0.15)'
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <div style={{ width: '38px', height: '38px', borderRadius: '8px', background: 'rgba(2, 132, 199, 0.15)', color: '#38bdf8', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-            <LifeBuoy size={20} />
-          </div>
-          <div>
-            <div style={{ fontSize: '14px', fontWeight: 700, color: '#f8fafc' }}>
-              Need 1-on-1 Help Remediating These Findings?
-            </div>
-            <div style={{ fontSize: '12px', color: '#94a3b8' }}>
-              Get direct, personal assistance from Mir Alamin (WebCare Pro) to safely eradicate webshells, restore tampered code, and harden your server.
-            </div>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          className="webcare-btn"
-          style={{
-            background: 'linear-gradient(135deg, #0284c7 0%, #2563eb 100%)',
-            color: '#ffffff',
-            border: 'none',
-            fontSize: '12px',
-            fontWeight: 700,
-            padding: '8px 16px',
-            borderRadius: '8px',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '6px',
-            cursor: 'pointer',
-            boxShadow: '0 4px 12px rgba(37, 99, 235, 0.3)'
-          }}
-          onClick={() => onNavigateTab('settings', 'support')}
-        >
-          <span>Connect With Mir Alamin Directly</span>
-          <ArrowUpRight size={13} />
-        </button>
-      </div>
-
-      {/* =========================================================
           FINDINGS, QUARANTINE VAULT & AUDITED FILES HUB
           ========================================================= */}
-      <div id="webcare-findings-hub-card" className="webcare-findings-hub-card" style={{
+      <div id="webcare-findings-hub-card" ref={hub} tabIndex={-1} className="webcare-findings-hub-card" style={{
         marginTop: '20px',
         borderRadius: '16px',
         boxShadow: '0 1px 3px rgba(0, 0, 0, 0.03)',
@@ -1765,325 +1002,107 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
           flexWrap: 'wrap',
           gap: '12px'
         }}>
-          {/* Main Subtabs */}
-          <div className="webcare-findings-subtabs" style={{ display: 'flex', padding: '3px', borderRadius: '10px', gap: '4px' }}>
-            <button
-              type="button"
-              className={`webcare-findings-subtab-btn ${dashboardSubTab === 'issues' ? 'is-active' : ''}`}
-              onClick={() => selectDashboardSubTab('issues')}
-            >
-              <AlertTriangle size={14} color={dashboardSubTab === 'issues' ? '#ef4444' : '#64748b'} />
-              <span>Security Findings ({uniqueIssues.length})</span>
-            </button>
-
-            <button
-              type="button"
-              className={`webcare-findings-subtab-btn ${dashboardSubTab === 'quarantine' ? 'is-active' : ''}`}
-              onClick={() => selectDashboardSubTab('quarantine')}
-            >
-              <Archive size={14} color={dashboardSubTab === 'quarantine' ? '#3b82f6' : '#64748b'} />
-              <span>Safe Quarantine ({quarantinedFiles.filter(q => q.status === 'quarantined').length})</span>
-            </button>
-
-            <button
-              type="button"
-              className={`webcare-findings-subtab-btn ${dashboardSubTab === 'files' ? 'is-active' : ''}`}
-              onClick={() => selectDashboardSubTab('files')}
-            >
-              <FileText size={14} color={dashboardSubTab === 'files' ? '#0284c7' : '#64748b'} />
-              <span>Scanned Files ({scannedFiles.length})</span>
-            </button>
-
-            <button
-              type="button"
-              className={`webcare-findings-subtab-btn ${dashboardSubTab === 'whitelist' ? 'is-active' : ''}`}
-              onClick={() => selectDashboardSubTab('whitelist')}
-            >
-              <ShieldCheck size={14} color={dashboardSubTab === 'whitelist' ? '#10b981' : '#64748b'} />
-              <span>Whitelist</span>
-            </button>
-
-            <button
-              type="button"
-              className={`webcare-findings-subtab-btn ${dashboardSubTab === 'baseline' ? 'is-active' : ''}`}
-              onClick={() => selectDashboardSubTab('baseline')}
-            >
-              <Activity size={14} color={dashboardSubTab === 'baseline' ? '#8b5cf6' : '#64748b'} />
-              <span>Baselines</span>
-            </button>
-
-            <button
-              type="button"
-              className={`webcare-findings-subtab-btn ${dashboardSubTab === 'transactions' ? 'is-active' : ''}`}
-              onClick={() => selectDashboardSubTab('transactions')}
-            >
-              <Clock size={14} color={dashboardSubTab === 'transactions' ? '#f59e0b' : '#64748b'} />
-              <span>Audit History</span>
-            </button>
-
-            <button
-              type="button"
-              className={`webcare-findings-subtab-btn ${dashboardSubTab === 'logs' ? 'is-active' : ''}`}
-              onClick={() => selectDashboardSubTab('logs')}
-            >
-              <History size={14} color={dashboardSubTab === 'logs' ? '#4f46e5' : '#64748b'} />
-              <span>Scan Logs & History</span>
-            </button>
-
-            {/* Direct Gateway to Dedicated System Forensics Page */}
-            <button
-              type="button"
-              className="webcare-forensics-gateway-btn"
-              onClick={() => onNavigateTab('forensics', 'persistence')}
-              title="Open dedicated System Forensics & Deep Diagnostics page"
-            >
-              <Sparkles size={14} color="#2563eb" />
-              <span>System Forensics Hub</span>
-              <ExternalLink size={13} style={{ marginLeft: '2px', opacity: 0.85 }} />
-            </button>
-          </div>
+          <nav className="webcare-findings-subtabs" aria-label={__('Scan tools', 'webcare-pro-security')}>
+            {route.activeTab?.sections?.map(section => (
+              <a key={section.id} className={`webcare-findings-subtab-btn ${dashboardSubTab === section.id ? 'is-active' : ''}`}
+                aria-current={dashboardSubTab === section.id ? 'page' : undefined}
+                href={buildAdminUrl('webcare-pro-scanner', 'malware', section.id, selected)}
+                onClick={event => {
+                  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return;
+                  event.preventDefault();
+                  navigateToRoute('webcare-pro-scanner', 'malware', section.id, selected);
+                }}>
+                {routeLabel(section.label)}{section.id === 'issues' && detail && <> ({detail.total_issues})</>}
+              </a>
+            ))}
+          </nav>
 
           {/* Right Search, Scope & View Mode Toolbar */}
-          {dashboardSubTab === 'issues' && (
-            <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
-              {/* Status Scope Selector */}
-              <div className="webcare-status-filter-group" style={{ display: 'inline-flex', padding: '3px', borderRadius: '8px' }}>
-                <button
-                  type="button"
-                  className={`webcare-status-filter-btn ${issueStatusFilter === 'open' ? 'is-active is-open' : ''}`}
-                  onClick={() => setIssueStatusFilter('open')}
-                  title="Show active, open threats requiring remediation"
-                >
-                  <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#dc2626' }} />
-                  <span>Active ({openIssuesCount})</span>
-                </button>
-                <button
-                  type="button"
-                  className={`webcare-status-filter-btn ${issueStatusFilter === 'ignored' ? 'is-active is-ignored' : ''}`}
-                  onClick={() => setIssueStatusFilter('ignored')}
-                  title="Show suppressed and whitelisted findings"
-                >
-                  <ShieldCheck size={12} color="#059669" />
-                  <span>Ignored ({ignoredIssuesCount})</span>
-                </button>
-                <button
-                  type="button"
-                  className={`webcare-status-filter-btn ${issueStatusFilter === 'all' ? 'is-active' : ''}`}
-                  onClick={() => setIssueStatusFilter('all')}
-                  title="Show all findings"
-                >
-                  <span>All ({uniqueIssues.length})</span>
-                </button>
+          {dashboardSubTab === 'issues' && detail && (
+            <div className="webcare-scan-controls">
+              <div className="webcare-status-filter-group" role="group" aria-label={__('Finding status', 'webcare-pro-security')}>
+                {[
+                  ['open', __('Open', 'webcare-pro-security')],
+                  ['ignored', __('Ignored', 'webcare-pro-security')],
+                  ['all', __('All', 'webcare-pro-security')],
+                ].map(([status, label]) =>
+                  <button key={status} type="button"
+                    className={`webcare-status-filter-btn ${issueStatusFilter === status ? 'is-active' : ''}`}
+                    aria-pressed={issueStatusFilter === status} onClick={() => report.changeFilters({status})}>
+                    {label} ({status === 'all' ? detail.total_issues : detail.status_counts[status] ?? '—'})
+                  </button>)}
               </div>
-
-              {/* Table View vs Smart Cards View Mode Switcher */}
-              <div className="webcare-status-filter-group webcare-findings-view-mode-toggle" style={{ display: 'inline-flex', padding: '3px', borderRadius: '8px' }}>
-                <button
-                  type="button"
-                  className={`webcare-status-filter-btn ${findingsViewMode === 'technical' ? 'is-active' : ''}`}
-                  onClick={() => {
-                    setFindingsViewMode('technical');
-                    localStorage.setItem('webcare_findings_view_mode', 'technical');
-                  }}
-                  title="Interactive security table with instant 1-click mitigations and expandable forensic drawers"
-                >
-                  📊 Table View
-                </button>
-                <button
-                  type="button"
-                  className={`webcare-status-filter-btn ${findingsViewMode === 'simple' ? 'is-active' : ''}`}
-                  onClick={() => {
-                    setFindingsViewMode('simple');
-                    localStorage.setItem('webcare_findings_view_mode', 'simple');
-                  }}
-                  title="Concept D Smart Impact Cards with tailored plain-English recommendations"
-                >
-                  🗂️ Cards View
-                </button>
+              <div className="webcare-status-filter-group" role="group" aria-label={__('Display', 'webcare-pro-security')}>
+                {(['simple','technical'] as const).map(mode =>
+                  <button type="button" key={mode} aria-pressed={mode === findingsViewMode}
+                    className={`webcare-status-filter-btn ${findingsViewMode === mode ? 'is-active' : ''}`}
+                    onClick={() => {
+                      setFindingsViewMode(mode);
+                      try { localStorage.setItem('webcare_findings_view_mode', mode); } catch { /* Optional. */ }
+                    }}>
+                    {mode === 'simple' ? __('Cards', 'webcare-pro-security') : __('Table', 'webcare-pro-security')}
+                  </button>)}
               </div>
-
-              {/* Severity Filter */}
-              <select
-                className="webcare-filter-select"
-                value={severityFilter}
-                onChange={(e) => setSeverityFilter(e.target.value)}
-              >
-                <option value="all">All Severities</option>
-                <option value="critical">Critical</option>
-                <option value="high">High</option>
-                <option value="medium">Medium</option>
-                <option value="low">Low</option>
+              <select className="webcare-input" aria-label={__('Severity', 'webcare-pro-security')}
+                value={severityFilter} onChange={e => report.changeFilters({severity: e.target.value})}>
+                <option value="all">{__('All severities', 'webcare-pro-security')}</option>
+                <option value="critical">{__('Critical', 'webcare-pro-security')}</option>
+                <option value="high">{__('High', 'webcare-pro-security')}</option>
+                <option value="medium">{__('Medium', 'webcare-pro-security')}</option>
+                <option value="low">{__('Low', 'webcare-pro-security')}</option>
+                <option value="info">{__('Information', 'webcare-pro-security')}</option>
               </select>
-
-              {/* Search Bar */}
-              <div style={{ position: 'relative' }}>
-                <Search size={14} color="#94a3b8" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }} />
-                <input
-                  type="text"
-                  className="webcare-filter-search-input"
-                  placeholder="Search paths or vectors..."
-                  value={issueSearch}
-                  onChange={(e) => setIssueSearch(e.target.value)}
-                  style={{ paddingLeft: '32px' }}
-                />
-                {issueSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setIssueSearch('')}
-                    style={{ position: 'absolute', right: '8px', top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', cursor: 'pointer', color: '#94a3b8' }}
-                  >
-                    <X size={12} />
-                  </button>
-                )}
-              </div>
-
-              {/* Page Size */}
-              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                <span style={{ fontSize: '11px', color: '#64748b', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.4px' }}>Per Page:</span>
-                <select
-                  className="webcare-filter-select"
-                  value={findingsPageSize}
-                  onChange={(e) => setFindingsPageSize(Number(e.target.value))}
-                  style={{ padding: '6px 10px', fontSize: '12px', minWidth: '95px' }}
-                >
-                  <option value={100}>100 / page</option>
-                  <option value={200}>200 / page</option>
-                  <option value={500}>500 / page</option>
-                </select>
-              </div>
-
-              {/* Export Results */}
-              <ExportResultsDropdown
-                issues={filteredIssues}
-                allIssues={uniqueIssues}
-                scan={currentScan}
-                summary={summary}
-                diagnostics={currentScan?.diagnostics}
-              />
+              <input type="search" className="webcare-input" value={issueSearch} autoComplete="off"
+                aria-label={__('Search findings', 'webcare-pro-security')} maxLength={64}
+                placeholder={__('Search or enter #finding ID', 'webcare-pro-security')}
+                onChange={event => setIssueSearch(event.target.value)}/>
+              <select className="webcare-input" aria-label={__('Findings per page', 'webcare-pro-security')}
+                value={findingsPageSize} onChange={e => report.changeFilters({limit: Number(e.target.value)})}>
+                {[25, 50, 100, 200].map(size => <option key={size} value={size}>{size} {__('per page', 'webcare-pro-security')}</option>)}
+              </select>
+              <FindingsExport request={apiRequest} detail={detail} filters={query.filters} disabled={!ready}/>
             </div>
           )}
         </div>
 
-        {/* Smart Category Filter Pills (When viewing Findings) */}
-        {dashboardSubTab === 'issues' && (
-          <div className="webcare-category-filter-bar" style={{
-            padding: '10px 22px',
-            display: 'flex',
-            gap: '8px',
-            alignItems: 'center',
-            flexWrap: 'wrap'
-          }}>
-            <span className="webcare-category-label" style={{ fontSize: '11px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.5px', marginRight: '4px' }}>
-              Category:
-            </span>
-
-            <button
-              type="button"
-              className={`webcare-category-pill ${categoryFilter === 'all' ? 'is-active' : ''}`}
-              onClick={() => setCategoryFilter('all')}
-            >
-              All ({uniqueIssues.length})
-            </button>
-
-            <button
-              type="button"
-              className={`webcare-category-pill ${categoryFilter === 'critical' ? 'is-active' : ''}`}
-              onClick={() => setCategoryFilter('critical')}
-            >
-              <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#ef4444' }} />
-              Critical &amp; High ({uniqueIssues.filter(i => i.severity === 'critical' || i.severity === 'high').length})
-            </button>
-
-            <button
-              type="button"
-              className={`webcare-category-pill ${categoryFilter === 'fim' ? 'is-active' : ''}`}
-              onClick={() => setCategoryFilter('fim')}
-            >
-              <FileCode size={12} color="#0284c7" />
-              Integrity &amp; FIM ({uniqueIssues.filter(i => i.type.includes('modified') || i.type.includes('integrity') || isCoverageNotice(i) || i.engine?.includes('fim')).length})
-            </button>
-
-            <button
-              type="button"
-              className={`webcare-category-pill ${categoryFilter === 'cve' ? 'is-active' : ''}`}
-              onClick={() => setCategoryFilter('cve')}
-            >
-              <ShieldAlert size={12} color="#f59e0b" />
-              CVEs &amp; Warnings ({uniqueIssues.filter(isCveOrWarningIssue).length})
-            </button>
-
-            <button
-              type="button"
-              className={`webcare-category-pill ${categoryFilter === 'spam' ? 'is-active' : ''}`}
-              onClick={() => setCategoryFilter('spam')}
-            >
-              <MessageSquare size={12} color="#8b5cf6" />
-              Comments &amp; Spam ({uniqueIssues.filter(i => i.is_comment || i.is_post || i.engine?.includes('comment') || i.engine === 'database-scanner' || i.engine?.includes('spam') || i.type.includes('spam') || (i.file_path && i.file_path.startsWith('comment:'))).length})
-            </button>
-
-            <button
-              type="button"
-              className={`webcare-category-pill ${categoryFilter === 'users' ? 'is-active' : ''}`}
-              onClick={() => setCategoryFilter('users')}
-            >
-              <UserCheck size={12} color="#ea580c" />
-              User Accounts ({uniqueIssues.filter(isUserIssue).length})
-            </button>
+        {(dashboardSubTab === 'issues' || dashboardSubTab === 'files') && <>
+          {loading && <p className="webcare-report-message" role="status">{__('Loading report…', 'webcare-pro-security')}</p>}
+          {report.error && <div className="webcare-report-message" role="alert">
+            <p>{report.error}</p>
+            <button className="webcare-btn webcare-btn-secondary" type="button" onClick={() => void report.retry()}>
+              {__('Retry from page one', 'webcare-pro-security')}
+            </button>{' '}
+            <a href={reportLink()}>{__('Open Scan History', 'webcare-pro-security')}</a>
+          </div>}
+          {!loading && !detail && !report.error && <p className="webcare-report-message">{__('No saved scan yet.', 'webcare-pro-security')}</p>}
+        </>}
+        {dashboardSubTab === 'issues' && detail && (
+          <div className="webcare-category-filter-bar" role="group" aria-label={__('Categories across this scan', 'webcare-pro-security')}>
+            <span>{__('Whole scan', 'webcare-pro-security')}</span>
+            {[
+              ['all', __('All categories', 'webcare-pro-security')],
+              ['critical', __('Critical and high', 'webcare-pro-security')],
+              ['fim', __('File integrity', 'webcare-pro-security')],
+              ['cve', __('Advisories and warnings', 'webcare-pro-security')],
+              ['spam', __('Content and spam', 'webcare-pro-security')],
+              ['users', __('Accounts', 'webcare-pro-security')],
+            ].map(([category, label]) =>
+              <button type="button" key={category} aria-pressed={categoryFilter === category}
+                className={`webcare-category-pill ${categoryFilter === category ? 'is-active' : ''}`}
+                onClick={() => report.changeFilters({category})}>
+                {label} ({detail.category_counts[category] ?? '—'})
+              </button>)}
           </div>
         )}
 
-        {/* Unsafe Permissions Bulk Remediation Strip */}
-        {dashboardSubTab === 'issues' && uniqueIssues.filter(i => i.type === 'unsafe_permissions' && i.status === 'open').length > 0 && (
-          <div style={{
-            margin: '14px 22px 0 22px',
-            padding: '12px 18px',
-            background: '#fff1f2',
-            border: '1px solid #fecdd3',
-            borderRadius: '8px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: '12px'
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <ShieldAlert size={18} color="#e11d48" />
-              <div>
-                <strong style={{ fontSize: '13px', color: '#9f1239' }}>
-                  {uniqueIssues.filter(i => i.type === 'unsafe_permissions' && i.status === 'open').length} Unsafe File/Folder Permissions Detected
-                </strong>
-                <span style={{ fontSize: '12px', color: '#be123c', marginLeft: '8px' }}>
-                  Insecure world-writable (0777/0666) permissions violate WordPress security benchmarks.
-                </span>
-              </div>
-            </div>
-            <button
-              type="button"
-              className="webcare-btn"
-              disabled={isFixingAllPerms}
-              onClick={handleFixAllDetectedPermissions}
-              style={{
-                background: '#e11d48',
-                color: '#ffffff',
-                border: 'none',
-                fontSize: '12px',
-                padding: '6px 14px',
-                borderRadius: '6px',
-                fontWeight: 700,
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                cursor: isFixingAllPerms ? 'wait' : 'pointer'
-              }}
-            >
-              <Wand2 size={13} />
-              {isFixingAllPerms ? 'Hardening Permissions...' : `1-Click Fix All Permissions (${uniqueIssues.filter(i => i.type === 'unsafe_permissions' && i.status === 'open').length})`}
-            </button>
-          </div>
+        {ready && dashboardSubTab === 'issues' && issues.some(i => i.type === 'unsafe_permissions' && i.status === 'open') && (
+          <p className="webcare-report-message">
+            {__('Review the affected paths before changing file permissions.', 'webcare-pro-security')}{' '}
+            <a href={buildAdminUrl('webcare-pro-scanner', 'file-changes', 'permissions')}>{__('Review file permissions', 'webcare-pro-security')}</a>
+          </p>
         )}
-
         {/* Degraded / Incomplete Engine Diagnostic Banner */}
-        {currentScan?.diagnostics?.engine_status === 'degraded' && Array.isArray(currentScan?.diagnostics?.degraded_engines) && currentScan.diagnostics.degraded_engines.length > 0 && (
+        {ready && dashboardSubTab === 'issues' && currentScan?.diagnostics?.engine_status === 'degraded' && Array.isArray(currentScan?.diagnostics?.degraded_engines) && currentScan.diagnostics.degraded_engines.length > 0 && (
           <div
             className="webcare-badge-warn"
             style={{
@@ -2113,14 +1132,15 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
         {/* =========================================================
             SUBTAB 1: FINDINGS HUB (SIMPLE VIEW VS TECHNICAL VIEW)
             ========================================================= */}
-        {dashboardSubTab === 'issues' && (
+        {dashboardSubTab === 'issues' && ready && detail && (
           <div>
+            {totalFindingsCount > 0 && <ReportPager detail={detail} page={findingsPage} limit={findingsPageSize} onPage={goToPage}/>}
             {coverage.length > 0 && (
               <details className="webcare-firewall-section-group" style={{ padding: '14px 18px', margin: '12px 18px' }}>
                 <summary style={{ cursor: 'pointer', fontWeight: 700 }}>
-                  Integrity checks unavailable ({coverage.length})
+                  {__('Integrity checks unavailable on this page', 'webcare-pro-security')} ({coverage.length})
                 </summary>
-                <p>Reference checksums were unavailable for these versions. Their integrity remains unverified. These notices do not reduce the health score.</p>
+                <p>{__('Reference checksums were unavailable for these versions. Their integrity remains unverified.', 'webcare-pro-security')}</p>
                 <ul style={{ maxHeight: '16rem', overflowY: 'auto', overflowWrap: 'anywhere' }}>
                   {coverage.map(item => (
                     <li key={item.id}>
@@ -2132,46 +1152,18 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
               </details>
             )}
             {filteredIssues.length === 0 ? (
-              <div className="webcare-empty-state-clean">
-                <div className="webcare-empty-state-icon-wrap">
-                  {!complete ? (
-                    <AlertTriangle size={36} color="#d97706" />
-                  ) : (
-                    <ShieldCheck size={36} color="#10b981" />
-                  )}
-                </div>
-                <h4 className="webcare-empty-state-title">
-                  {uniqueIssues.length === 0
-                    ? (currentScan?.diagnostics?.engine_status === 'degraded'
-                        ? 'Scan Incomplete · Review Degraded Engine Diagnostics'
-                        : (currentScan?.completed_at && !scanning
-                            ? (complete ? 'No findings in the completed checks' : 'Coverage incomplete. Review scan details.')
-                            : 'No Findings Recorded'))
-                    : 'No Findings Match Active Filters'}
-                </h4>
-                <p className="webcare-empty-state-desc">
-                  {uniqueIssues.length === 0
-                    ? (currentScan?.diagnostics?.engine_status === 'degraded'
-                        ? 'At least one audit engine encountered a database or runtime error and could not complete inspection. Check the diagnostic banner above and re-run the scan.'
-                        : (currentScan?.completed_at && !scanning
-                            ? 'Review scan coverage and any excluded files before making changes.'
-                            : 'Run a security check to inspect your core files, themes, and plugins for potential vulnerabilities.'))
-                    : 'Try resetting your search query or category filters to inspect all security records.'}
-                </p>
-                {uniqueIssues.length > 0 && (
-                  <button
-                    type="button"
-                    className="webcare-btn webcare-btn-primary"
-                    style={{ marginTop: '16px', fontSize: '12px', padding: '6px 14px' }}
-                    onClick={() => {
-                      setSeverityFilter('all');
-                      setCategoryFilter('all');
-                      setIssueSearch('');
-                    }}
-                  >
-                    Reset All Filters
+              <div className="webcare-report-message">
+                {!detail.total_issues ? (
+                  <p>{outcome.state === 'clear'
+                    ? __('No findings were recorded in this scope.', 'webcare-pro-security')
+                    : __('No findings were recorded. Some checks remain unconfirmed.', 'webcare-pro-security')}</p>
+                ) : <>
+                  <p>{__('No records match these filters.', 'webcare-pro-security')}</p>
+                  <button type="button" className="webcare-btn webcare-btn-secondary"
+                    onClick={() => report.changeFilters({status: 'all', severity: 'all', category: 'all', search: ''})}>
+                    {__('Show all findings', 'webcare-pro-security')}
                   </button>
-                )}
+                </>}
               </div>
             ) : (
               <div>
@@ -2205,9 +1197,9 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                  ======================================================= */
               <div style={{ padding: '20px 22px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
                 {paginatedIssues.map((issue, index) => {
-                  const absoluteIndex = (findingsPage - 1) * findingsPageSize + index + 1;
+                  const absoluteIndex = rowNumbers.get(issue.id);
                   const displayTitle = getFindingDisplayTitle(issue);
-                  const isIgnored = issue.status === 'ignored' || Boolean(issue.is_whitelisted);
+                  const isIgnored = issue.status === 'ignored';
                   const isQuarantined = issue.status === 'quarantined';
                   const isRepaired = issue.status === 'repaired';
                   const isExpanded = expandedIssue === issue.id;
@@ -2236,7 +1228,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                   const isCronHook = issue.engine === 'wordpress-cron' || issue.file_path?.startsWith('cron:') || issue.type?.includes('cron_hook');
                   const isDbOption = issue.engine === 'database-options' || issue.file_path?.startsWith('wp_options:') || issue.file_path?.startsWith('wp_options.') || issue.type?.includes('option');
                   const isHook = issue.engine === 'lotl-hook-sentinel' || issue.engine === 'hook-sentinel' || issue.file_path?.startsWith('hook:') || isCronHook;
-                  const isDbTable = !isUser && (issue.is_db_table || issue.engine === 'database-table' || Boolean(issue.file_path && !issue.file_path.includes('/') && !issue.file_path.includes('\\') && (issue.file_path.includes('.') || issue.file_path.includes(' [ID:'))));
+                  const isDbTable = !isUser && (issue.is_db_table || issue.engine === 'database-table');
                   const isDbRecord = !isUser && (isDbOption || isDbTable || issue.engine === 'database-scanner' || issue.engine === 'database-micro-anomaly' || issue.file_path?.startsWith('db:') || issue.file_path?.startsWith('table:'));
 
                   const isUpdate = Boolean(
@@ -2418,7 +1410,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
 
                           {isIgnored && (
                             <span style={{ fontSize: '11px', fontWeight: 700, padding: '2px 8px', borderRadius: '4px', background: '#ecfdf5', color: '#059669', border: '1px solid #a7f3d0' }}>
-                              ✓ Whitelisted / Ignored
+                              {__('Ignored for this scan', 'webcare-pro-security')}
                             </span>
                           )}
                           {isQuarantined && (
@@ -2595,26 +1587,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                             </a>
                           )}
 
-                          {!isOrphanedAuthor && isUser && issue.status === 'open' && userId !== null && Number(userId) !== Number((window as any).webcareScannerSettings?.currentUserId || 0) && ['rogue_admin', 'hidden_admin', 'unauthorized_admin', 'suspicious_user', 'backdoor_user'].includes(String(issue.type || '')) && (
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteUser(issue.id, userId, issue.user_login)}
-                              className="webcare-btn"
-                              style={{
-                                background: '#fef2f2',
-                                color: '#dc2626',
-                                border: '1px solid #fecaca',
-                                padding: '6px 12px',
-                                borderRadius: '7px',
-                                fontSize: '12px',
-                                fontWeight: 700,
-                                cursor: 'pointer',
-                              }}
-                              title="Permanently delete this WordPress user account"
-                            >
-                              Delete User
-                            </button>
-                          )}
+                          <AccountFindingActions issue={issue} choose={handleRemediateUser} />
 
                           {/* 1c. Post / Page Action in Cards View */}
                           {isPost && issue.status === 'open' && (
@@ -2673,54 +1646,10 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                           )}
 
                           {/* 1e. Database Record Actions in Cards View */}
-                          {(isDbTable || isDbRecord) && issue.status === 'open' && (
-                            <>
-                              <button
-                                type="button"
-                                className="webcare-btn"
-                                style={{
-                                  background: '#6d28d9',
-                                  color: '#ffffff',
-                                  border: 'none',
-                                  padding: '6px 14px',
-                                  borderRadius: '7px',
-                                  fontSize: '12px',
-                                  fontWeight: 700,
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: '6px',
-                                  cursor: 'pointer',
-                                  boxShadow: '0 2px 6px rgba(109, 40, 217, 0.25)'
-                                }}
-                                onClick={() => (onOpenDbInspector || loadDbRow)(issue)}
-                                title="Inspect complete database row data and columns"
-                              >
-                                <FileText size={13} />
-                                <span>Inspect Database Row</span>
-                              </button>
-                              <button
-                                type="button"
-                                className="webcare-btn"
-                                style={{
-                                  background: '#fee2e2',
-                                  color: '#dc2626',
-                                  border: '1px solid #fecaca',
-                                  padding: '6px 14px',
-                                  borderRadius: '7px',
-                                  fontSize: '12px',
-                                  fontWeight: 700,
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: '6px',
-                                  cursor: 'pointer'
-                                }}
-                                onClick={() => handleRemediateDbRow(issue, 'delete_row')}
-                                title="Safely backup to Quarantine Vault and delete or cleanse this row"
-                              >
-                                <Trash2 size={13} />
-                                <span>Delete Row</span>
-                              </button>
-                            </>
+                          {(isDbTable || isDbRecord) && issue.db_primary_key && issue.status === 'open' && (
+                            <button type="button" className="webcare-btn webcare-btn-secondary" onClick={() => onOpenDbInspector(issue)}>
+                              {__('Review content field', 'webcare-pro-security')}
+                            </button>
                           )}
 
                           {/* 1f. Cron Hook Action in Cards View */}
@@ -2826,12 +1755,12 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                               onClick={() => handleQuarantine(issue)}
                               title={
                                 isUnconfirmedExtraExtensionFile(issue)
-                                  ? 'Reversibly isolate in Safe Quarantine (caution: if this belongs to a premium add-on, custom feature, or built script, disabling it may affect features; 1-click Restore is available)'
+                                  ? 'Review the file before moving it to private quarantine. Removing a file may affect the site.'
                                   : 'Safely isolate this file into the encrypted quarantine vault'
                               }
                             >
                               <Archive size={13} />
-                              <span>{isUnconfirmedExtraExtensionFile(issue) ? 'Quarantine (Reversible)' : 'Move to Safe Quarantine'}</span>
+                              <span>{isUnconfirmedExtraExtensionFile(issue) ? 'Quarantine (Reversible)' : 'Review quarantine'}</span>
                             </button>
                           )}
 
@@ -2977,54 +1906,11 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                             </button>
                           )}
 
-                          {/* 6. Whitelist / Mark Safe */}
-                          {issue.status === 'open' && (
-                            <button
-                              type="button"
-                              className="webcare-btn"
-                              style={{
-                                background: 'var(--webcare-bg-surface, #f8fafc)',
-                                color: 'var(--webcare-text-secondary, #475569)',
-                                border: '1px solid var(--webcare-border, #cbd5e1)',
-                                padding: '6px 12px',
-                                borderRadius: '7px',
-                                fontSize: '12px',
-                                fontWeight: 600,
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '5px',
-                                cursor: 'pointer'
-                              }}
-                              onClick={() => onOpenWhitelistModal(issue)}
-                              title="Mark this finding as safe and suppress future warnings"
-                            >
-                              <ShieldCheck size={13} color="#059669" />
-                              <span>Mark as Trusted (Whitelist)</span>
-                            </button>
-                          )}
-
-                          {/* 7. Re-Open Finding */}
-                          {isIgnored && (
-                            <button
-                              type="button"
-                              className="webcare-btn"
-                              style={{
-                                background: 'var(--webcare-bg-surface, #f8fafc)',
-                                color: 'var(--webcare-text-secondary, #475569)',
-                                border: '1px solid var(--webcare-border, #cbd5e1)',
-                                padding: '6px 12px',
-                                borderRadius: '7px',
-                                fontSize: '12px',
-                                fontWeight: 600,
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '5px',
-                                cursor: 'pointer'
-                              }}
-                              onClick={() => handleUpdateIssue(issue.id, 'open')}
-                            >
-                              <RotateCcw size={12} />
-                              <span>Re-Open Finding</span>
+                          {(issue.status === 'open' || issue.status === 'ignored') && (
+                            <button type="button" className="webcare-btn webcare-btn-secondary"
+                              onClick={() => onOpenWhitelistModal(issue)}>
+                              {issue.status === 'ignored' ? <RotateCcw size={13} aria-hidden="true" /> : <ShieldCheck size={13} aria-hidden="true" />}
+                              <span>{issue.status === 'ignored' ? __('Reopen finding', 'webcare-pro-security') : __('Review exception', 'webcare-pro-security')}</span>
                             </button>
                           )}
                         </div>
@@ -3090,8 +1976,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                             issue={issue}
                             onOpenFileViewer={onOpenFileViewer}
                             onOpenChangelog={onOpenChangelog}
-                            onOpenDbInspector={onOpenDbInspector || loadDbRow}
-                            onRemediateDbRow={handleRemediateDbRow}
+                            onOpenDbInspector={onOpenDbInspector}
                             onDeleteCronHook={handleDeleteCronHook}
                             onRemediateUser={handleRemediateUser}
                             onDisableWpDebug={handleDisableWpDebug}
@@ -3122,9 +2007,8 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                   </thead>
                   <tbody>
                     {paginatedIssues.map((issue, index) => {
-                      const absoluteIndex = (findingsPage - 1) * findingsPageSize + index + 1;
+                      const absoluteIndex = rowNumbers.get(issue.id);
                       const isExpanded = expandedIssue === issue.id;
-                      const isIgnored = issue.status === 'ignored' || Boolean(issue.is_whitelisted);
                       const isComment = issue.is_comment || issue.engine === 'content-comments' || Boolean(issue.file_path && issue.file_path.startsWith('comment:'));
                       const commentId = issue.comment_id || (issue.file_path && issue.file_path.match(/comment:\s*(\d+)/i)?.[1]) || '';
                       const editCommentUrl = commentId ? `comment.php?action=editcomment&c=${commentId}` : 'edit-comments.php';
@@ -3148,7 +2032,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                       const rawUserId = (issue.file_path && issue.file_path.match(/user(?:_id)?[:_]\s*(\d+)/i)?.[1]) || issue.user_id || '';
                       const parsedUserId = Number(rawUserId);
                       const userId = Number.isInteger(parsedUserId) && parsedUserId > 0 ? parsedUserId : null;
-                      const isDbTable = !isUser && (issue.is_db_table || issue.engine === 'database-table' || Boolean(issue.file_path && !issue.file_path.includes('/') && !issue.file_path.includes('\\') && (issue.file_path.includes('.') || issue.file_path.includes(' [ID:'))));
+                      const isDbTable = !isUser && (issue.is_db_table || issue.engine === 'database-table');
                       const isDbRecord = !isUser && (isDbOption || isDbTable || issue.engine === 'database-scanner' || issue.engine === 'database-micro-anomaly' || issue.file_path?.startsWith('db:') || issue.file_path?.startsWith('table:'));
                       const isUpdate = Boolean(
                         issue.engine === 'wordpress-updates' ||
@@ -3284,9 +2168,6 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                                 onClick={() => {
                                   const nextExpanded = isExpanded ? null : issue.id;
                                   setExpandedIssue(nextExpanded);
-                                  if (nextExpanded && isDbTable && !issue.db_row && !dbRowCache[issue.id]) {
-                                    loadDbRow(issue);
-                                  }
                                 }}
                                 title={isExpanded ? 'Collapse details' : 'Expand details'}
                               >
@@ -3462,26 +2343,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                                   </a>
                                 )}
 
-                                {!isOrphanedAuthor && isUser && issue.status === 'open' && userId !== null && Number(userId) !== Number((window as any).webcareScannerSettings?.currentUserId || 0) && ['rogue_admin', 'hidden_admin', 'unauthorized_admin', 'suspicious_user', 'backdoor_user'].includes(String(issue.type || '')) && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteUser(issue.id, userId, issue.user_login)}
-                                    className="webcare-btn"
-                                    style={{
-                                      background: '#fef2f2',
-                                      color: '#dc2626',
-                                      border: '1px solid #fecaca',
-                                      fontSize: '12px',
-                                      padding: '4px 10px',
-                                      borderRadius: '6px',
-                                      fontWeight: 700,
-                                      cursor: 'pointer',
-                                    }}
-                                    title="Permanently delete this WordPress user account"
-                                  >
-                                    Delete User
-                                  </button>
-                                )}
+                                <AccountFindingActions issue={issue} choose={handleRemediateUser} />
 
                                 {/* 1c. Post / Page Action */}
                                 {isPost && issue.status === 'open' && (
@@ -3538,53 +2400,10 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                                 )}
 
                                 {/* 1e. Database Record Actions */}
-                                {(isDbTable || isDbRecord) && issue.status === 'open' && (
-                                  <Fragment>
-                                    <button
-                                      type="button"
-                                      className="webcare-btn"
-                                      style={{
-                                        background: '#f5f3ff',
-                                        color: '#6d28d9',
-                                        border: '1px solid #ddd6fe',
-                                        fontSize: '12px',
-                                        padding: '4px 10px',
-                                        borderRadius: '6px',
-                                        fontWeight: 600,
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        gap: '4px',
-                                        cursor: 'pointer'
-                                      }}
-                                      onClick={() => (onOpenDbInspector || loadDbRow)(issue)}
-                                      title="Inspect complete database row data and columns"
-                                    >
-                                      <FileText size={12} />
-                                      <span>Inspect Row</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="webcare-btn"
-                                      style={{
-                                        background: '#fee2e2',
-                                        color: '#dc2626',
-                                        border: '1px solid #fecaca',
-                                        fontSize: '12px',
-                                        padding: '4px 10px',
-                                        borderRadius: '6px',
-                                        fontWeight: 600,
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        gap: '4px',
-                                        cursor: 'pointer'
-                                      }}
-                                      onClick={() => handleRemediateDbRow(issue, 'delete_row')}
-                                      title="Safely backup to Quarantine Vault and delete or cleanse this row"
-                                    >
-                                      <Trash2 size={12} />
-                                      <span>Delete Row</span>
-                                    </button>
-                                  </Fragment>
+                                {(isDbTable || isDbRecord) && issue.db_primary_key && issue.status === 'open' && (
+                                  <button type="button" className="webcare-btn webcare-btn-secondary" onClick={() => onOpenDbInspector(issue)}>
+                                    {__('Review content field', 'webcare-pro-security')}
+                                  </button>
                                 )}
 
                                 {/* 1f. Cron Hook Action */}
@@ -3712,7 +2531,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                                     onClick={() => handleQuarantine(issue)}
                                     title={
                                       isUnconfirmedExtraExtensionFile(issue)
-                                        ? 'Reversibly isolate in Safe Quarantine (caution: may affect plugin/theme features if part of a custom/pro add-on)'
+                                        ? 'Review the file before moving it to private quarantine.'
                                         : 'Move file to AES-256 encrypted quarantine vault'
                                     }
                                   >
@@ -3835,49 +2654,13 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                                   </button>
                                 )}
 
-                                {/* 7. Mark as Whitelisted / Ignored */}
-                                {issue.status === 'open' && (
-                                  <button
-                                    type="button"
-                                    className="webcare-btn"
-                                    style={{
-                                      background: 'var(--webcare-bg-surface, #f8fafc)',
-                                      color: 'var(--webcare-text-secondary, #64748b)',
-                                      border: '1px solid var(--webcare-border, #cbd5e1)',
-                                      fontSize: '12px',
-                                      padding: '4px 10px',
-                                      borderRadius: '6px',
-                                      fontWeight: 600
-                                    }}
-                                    onClick={() => onOpenWhitelistModal(issue)}
-                                    title="Mark this finding as trusted whitelist"
-                                  >
-                                    <ShieldCheck size={12} color="#059669" />
-                                    <span>Ignore</span>
+                                {(issue.status === 'open' || issue.status === 'ignored') && (
+                                  <button type="button" className="webcare-btn webcare-btn-secondary"
+                                    onClick={() => onOpenWhitelistModal(issue)}>
+                                    {issue.status === 'ignored' ? <RotateCcw size={13} aria-hidden="true" /> : <ShieldCheck size={13} aria-hidden="true" />}
+                                    <span>{issue.status === 'ignored' ? __('Reopen finding', 'webcare-pro-security') : __('Review exception', 'webcare-pro-security')}</span>
                                   </button>
                                 )}
-
-                                {/* 8. Re-Open Finding */}
-                                {isIgnored && (
-                                  <button
-                                    type="button"
-                                    className="webcare-btn"
-                                    style={{
-                                      background: 'var(--webcare-bg-surface, #f8fafc)',
-                                      color: '#475569',
-                                      border: '1px solid #cbd5e1',
-                                      fontSize: '12px',
-                                      padding: '4px 10px',
-                                      borderRadius: '6px',
-                                      fontWeight: 600
-                                    }}
-                                    onClick={() => handleUpdateIssue(issue.id, 'open')}
-                                  >
-                                    <RotateCcw size={12} />
-                                    <span>Re-Open</span>
-                                  </button>
-                                )}
-
                                 {/* 9. Dedicated Old Expand Button */}
                                 <button
                                   type="button"
@@ -3897,9 +2680,6 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                                   onClick={() => {
                                     const nextExpanded = isExpanded ? null : issue.id;
                                     setExpandedIssue(nextExpanded);
-                                    if (nextExpanded && isDbTable && !issue.db_row && !dbRowCache[issue.id]) {
-                                      loadDbRow(issue);
-                                    }
                                   }}
                                   title={isExpanded ? 'Collapse forensic details' : 'Show full forensic details'}
                                 >
@@ -3918,8 +2698,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                                   issue={issue}
                                   onOpenFileViewer={onOpenFileViewer}
                                   onOpenChangelog={onOpenChangelog}
-                                  onOpenDbInspector={onOpenDbInspector || loadDbRow}
-                                  onRemediateDbRow={handleRemediateDbRow}
+                                  onOpenDbInspector={onOpenDbInspector}
                                   onDeleteCronHook={handleDeleteCronHook}
                                   onRemediateUser={handleRemediateUser}
                                   onDisableWpDebug={handleDisableWpDebug}
@@ -3937,62 +2716,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
               </div>
             )}
 
-            {/* Findings Pagination Controls Bar */}
-            {totalFindingsCount > 0 && (
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '12px 22px',
-                  borderTop: '1px solid var(--webcare-border, #e2e8f0)',
-                  background: 'var(--webcare-bg-surface, #f8fafc)',
-                  borderBottomLeftRadius: '16px',
-                  borderBottomRightRadius: '16px',
-                  flexWrap: 'wrap',
-                  gap: '12px',
-                  fontSize: '12px'
-                }}
-              >
-                <div style={{ color: 'var(--webcare-text-muted, #64748b)' }}>
-                  Showing findings <strong>{(findingsPage - 1) * findingsPageSize + 1}</strong> &ndash; <strong>{Math.min(totalFindingsCount, findingsPage * findingsPageSize)}</strong> of <strong>{totalFindingsCount.toLocaleString()}</strong> total threats
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <button
-                    type="button"
-                    className="webcare-btn-micro"
-                    disabled={findingsPage <= 1}
-                    onClick={() => {
-                      setFindingsPage(prev => Math.max(1, prev - 1));
-                      const el = document.getElementById('webcare-findings-hub-card');
-                      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                    }}
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: findingsPage <= 1 ? 'not-allowed' : 'pointer' }}
-                  >
-                    <ChevronLeft size={14} /> Previous
-                  </button>
-
-                  <span style={{ fontSize: '12px', color: 'var(--webcare-text-secondary, #475569)', padding: '0 6px', fontWeight: 600 }}>
-                    Page {findingsPage} of {totalFindingsPages}
-                  </span>
-
-                  <button
-                    type="button"
-                    className="webcare-btn-micro"
-                    disabled={findingsPage >= totalFindingsPages}
-                    onClick={() => {
-                      setFindingsPage(prev => Math.min(totalFindingsPages, prev + 1));
-                      const el = document.getElementById('webcare-findings-hub-card');
-                      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                    }}
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: findingsPage >= totalFindingsPages ? 'not-allowed' : 'pointer' }}
-                  >
-                    Next <ChevronRight size={14} />
-                  </button>
-                </div>
-              </div>
-            )}
+            {totalFindingsPages > 1 && <ReportPager detail={detail} page={findingsPage} limit={findingsPageSize} onPage={goToPage}/>}
               </div>
             )}
           </div>
@@ -4001,13 +2725,8 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
         {/* Behavioral Attack-Chain Correlation View */}
         {dashboardSubTab === 'attack_chain' && (
           <div style={{ padding: '20px' }}>
-            <AttackChainCard
-              apiRequest={apiRequest}
-              onChainRemediated={() => {
-                onReloadLatestScan();
-              }}
-              onNavigateToSupport={() => onNavigateTab('settings', 'support')}
-            />
+            {ready && selectedDashboardScanId && <AttackChainCard apiRequest={apiRequest} scanId={selectedDashboardScanId}/>}
+            {!loading && !ready && !report.error && <p>{__('Save a scan first to review related findings.', 'webcare-pro-security')}</p>}
           </div>
         )}
 
@@ -4054,404 +2773,23 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
           </div>
         )}
 
-        {/* Quarantine Vault Table */}
         {dashboardSubTab === 'quarantine' && (
-          <div style={{ width: '100%', overflowX: 'auto', background: 'var(--webcare-bg-card, #ffffff)', borderRadius: '12px', border: '1px solid var(--webcare-border, #e2e8f0)' }}>
-            <div style={{ padding: '14px 20px', borderBottom: '1px solid var(--webcare-border, #e2e8f0)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-              <div style={{ fontSize: '13px', color: 'var(--webcare-text-secondary, #64748b)', fontWeight: 600 }}>
-                Threat Isolation Vault ({quarantinedFiles.filter(q => q.status === 'quarantined').length} active, {quarantinedFiles.filter(q => q.status === 'restored').length} restored)
-              </div>
-              <button
-                type="button"
-                className="webcare-btn"
-                onClick={() => onNavigateTab('quarantine')}
-                style={{
-                  background: '#0284c7',
-                  color: '#ffffff',
-                  border: 'none',
-                  padding: '6px 14px',
-                  borderRadius: '6px',
-                  fontSize: '12px',
-                  fontWeight: 600,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  cursor: 'pointer',
-                }}
-                title="Open full dedicated Quarantine Vault page with AES-256-GCM AEAD encryption telemetry"
-              >
-                <Archive size={13} />
-                <span>Open Dedicated Quarantine Vault</span>
-                <ExternalLink size={12} />
-              </button>
-            </div>
-            {quarantinedFiles.length === 0 ? (
-              <div style={{ padding: '48px', textAlign: 'center', color: '#64748b' }}>
-                <Archive size={48} color="#94a3b8" style={{ margin: '0 auto 12px auto' }} />
-                <h4 style={{ margin: '0 0 6px 0', fontSize: '18px', color: 'var(--webcare-text-primary, #1e293b)' }}>Quarantine Vault is Empty</h4>
-                <p style={{ margin: 0, fontSize: '14px' }}>
-                  Files quarantined from security findings will appear here with cryptographic SHA256 hashes and 1-click restore options.
-                </p>
-              </div>
-            ) : (
-              <table className="webcare-table" style={{ width: '100%', borderCollapse: 'collapse', minWidth: '780px' }}>
-                <thead>
-                  <tr style={{ background: 'var(--webcare-bg-surface, #f8fafc)', borderBottom: '1px solid var(--webcare-border, #e2e8f0)' }}>
-                    <th style={{ padding: '12px 18px', fontSize: '11px', fontWeight: 700, color: 'var(--webcare-text-secondary, #475569)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                      Quarantined File &amp; Storage Hash
-                    </th>
-                    <th style={{ padding: '12px 16px', fontSize: '11px', fontWeight: 700, color: 'var(--webcare-text-secondary, #475569)', textTransform: 'uppercase', letterSpacing: '0.05em', width: '100px' }}>
-                      Size
-                    </th>
-                    <th style={{ padding: '12px 16px', fontSize: '11px', fontWeight: 700, color: 'var(--webcare-text-secondary, #475569)', textTransform: 'uppercase', letterSpacing: '0.05em', width: '160px' }}>
-                      Quarantined At
-                    </th>
-                    <th style={{ padding: '12px 16px', fontSize: '11px', fontWeight: 700, color: 'var(--webcare-text-secondary, #475569)', textTransform: 'uppercase', letterSpacing: '0.05em', width: '130px' }}>
-                      Status
-                    </th>
-                    <th style={{ padding: '12px 18px', fontSize: '11px', fontWeight: 700, color: 'var(--webcare-text-secondary, #475569)', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right', width: '230px' }}>
-                      Actions
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {quarantinedFiles.map((q, idx) => {
-                    const isEven = idx % 2 === 0;
-                    return (
-                      <tr
-                        key={q.id}
-                        style={{
-                          background: isEven ? 'var(--webcare-bg-card, #ffffff)' : 'var(--webcare-bg-surface, #f8fafc)',
-                          borderBottom: '1px solid var(--webcare-border, #f1f5f9)',
-                          transition: 'background 0.15s ease',
-                        }}
-                      >
-                        <td style={{ padding: '14px 18px' }}>
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                              <div
-                                style={{
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: '6px',
-                                  background: 'var(--webcare-bg-surface, #f1f5f9)',
-                                  border: '1px solid var(--webcare-border, #e2e8f0)',
-                                  borderRadius: '6px',
-                                  padding: '4px 10px',
-                                  fontFamily: 'monospace',
-                                  fontSize: '12px',
-                                  fontWeight: 600,
-                                  color: 'var(--webcare-text-primary, #0f172a)',
-                                  wordBreak: 'break-all',
-                                }}
-                              >
-                                <span>{q.original_path}</span>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleCopyPath(q.original_path);
-                                  }}
-                                  style={{
-                                    background: 'none',
-                                    border: 'none',
-                                    padding: '2px',
-                                    cursor: 'pointer',
-                                    color: copiedIssuePath === q.original_path ? '#16a34a' : '#64748b',
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                  }}
-                                  title="Copy original file path"
-                                >
-                                  {copiedIssuePath === q.original_path ? (
-                                    <Check size={12} color="#16a34a" />
-                                  ) : (
-                                    <Copy size={12} />
-                                  )}
-                                </button>
-                              </div>
-                            </div>
-
-                            <div
-                              style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '10px',
-                                fontSize: '11px',
-                                color: '#64748b',
-                                flexWrap: 'wrap',
-                              }}
-                            >
-                              <span
-                                style={{
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: '4px',
-                                  fontFamily: 'monospace',
-                                  background: 'var(--webcare-bg-surface, #f8fafc)',
-                                  border: '1px solid var(--webcare-border, #e2e8f0)',
-                                  padding: '2px 6px',
-                                  borderRadius: '4px',
-                                }}
-                                title={`Isolated Vault Filename: ${q.quarantine_filename}`}
-                              >
-                                <Archive size={11} color="#64748b" />
-                                <span>{q.quarantine_filename}</span>
-                              </span>
-
-                              {q.sha256 && (
-                                <span
-                                  style={{
-                                    fontFamily: 'monospace',
-                                    fontSize: '10px',
-                                    background: '#0f172a',
-                                    color: '#38bdf8',
-                                    padding: '2px 6px',
-                                    borderRadius: '4px',
-                                  }}
-                                  title={`Cryptographic SHA-256: ${q.sha256}`}
-                                >
-                                  SHA: {q.sha256.substring(0, 16)}...
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        </td>
-
-                        <td style={{ padding: '14px 16px', fontSize: '12px', color: 'var(--webcare-text-primary, #334155)', fontWeight: 600, whiteSpace: 'nowrap' }}>
-                          {(q.file_size / 1024).toFixed(1)} KB
-                        </td>
-
-                        <td style={{ padding: '14px 16px', fontSize: '12px', color: '#64748b', whiteSpace: 'nowrap' }}>
-                          {q.quarantined_at}
-                        </td>
-
-                        <td style={{ padding: '14px 16px', whiteSpace: 'nowrap' }}>
-                          <span
-                            className="webcare-badge"
-                            style={{
-                              background: q.status === 'quarantined' ? '#fee2e2' : '#ecfdf5',
-                              color: q.status === 'quarantined' ? '#b91c1c' : '#047857',
-                              border: q.status === 'quarantined' ? '1px solid #fecaca' : '1px solid #a7f3d0',
-                              padding: '3px 9px',
-                              borderRadius: '9999px',
-                              fontSize: '11px',
-                              fontWeight: 700,
-                              textTransform: 'uppercase',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '4px',
-                            }}
-                          >
-                            {q.status === 'quarantined' ? (
-                              <Fragment>
-                                <Archive size={11} />
-                                <span>QUARANTINED</span>
-                              </Fragment>
-                            ) : (
-                              <Fragment>
-                                <Check size={11} />
-                                <span>RESTORED</span>
-                              </Fragment>
-                            )}
-                          </span>
-                        </td>
-
-                        <td style={{ padding: '14px 18px', textAlign: 'right', whiteSpace: 'nowrap' }}>
-                          <div style={{ display: 'inline-flex', gap: '8px', alignItems: 'center', justifyContent: 'flex-end' }}>
-                            {q.status === 'quarantined' ? (
-                              <>
-                                <button
-                                  type="button"
-                                  className="webcare-btn"
-                                  style={{
-                                    background: '#ecfdf5',
-                                    color: '#047857',
-                                    border: '1px solid #a7f3d0',
-                                    padding: '5px 12px',
-                                    fontSize: '12px',
-                                    fontWeight: 600,
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: '5px',
-                                    borderRadius: '6px',
-                                    cursor: 'pointer',
-                                  }}
-                                  onClick={() => handleRestoreQuarantine(q.id)}
-                                  title="Restore this file back to its original location"
-                                >
-                                  <RotateCcw size={12} />
-                                  <span>Restore</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  className="webcare-btn"
-                                  style={{
-                                    background: '#fef2f2',
-                                    color: '#dc2626',
-                                    border: '1px solid #fecaca',
-                                    padding: '5px 12px',
-                                    fontSize: '12px',
-                                    fontWeight: 600,
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: '5px',
-                                    borderRadius: '6px',
-                                    cursor: 'pointer',
-                                  }}
-                                  onClick={() => handleDeleteQuarantine(q)}
-                                  title="Permanently delete this file from storage vault"
-                                >
-                                  <Trash2 size={12} />
-                                  <span>Delete</span>
-                                </button>
-                              </>
-                            ) : (
-                              <button
-                                type="button"
-                                className="webcare-btn"
-                                style={{
-                                  background: 'var(--webcare-bg-surface, #f8fafc)',
-                                  color: '#64748b',
-                                  border: '1px solid var(--webcare-border, #cbd5e1)',
-                                  padding: '5px 12px',
-                                  fontSize: '12px',
-                                  fontWeight: 600,
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: '5px',
-                                  borderRadius: '6px',
-                                  cursor: 'pointer',
-                                }}
-                                onClick={() => handleDeleteQuarantine(q)}
-                                title="Remove this log entry from the vault history"
-                              >
-                                <Trash2 size={12} color="#94a3b8" />
-                                <span>Clear Log</span>
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            )}
-          </div>
+          <QuarantinePage apiRequest={apiRequest} onChange={() => void onReloadLatestScan()}/>
         )}
 
-        {/* Scanned Files List Sub-Tab */}
-        {dashboardSubTab === 'files' && (
-          <div>
-            <div style={{ padding: '12px 20px', borderBottom: '1px solid var(--webcare-border, #e2e8f0)', display: 'flex', justifyContent: 'flex-end' }}>
-              <input
-                type="text"
-                placeholder="Filter scanned paths..."
-                value={fileFilter}
-                onChange={(e) => setFileFilter(e.target.value)}
-                style={{
-                  padding: '6px 12px',
-                  borderRadius: '6px',
-                  border: '1px solid var(--webcare-border, #cbd5e1)',
-                  width: '280px',
-                  background: 'var(--webcare-bg-surface, #ffffff)',
-                  color: 'var(--webcare-text-primary, #0f172a)'
-                }}
-              />
-            </div>
-            <div style={{ maxHeight: '440px', overflowY: 'auto' }}>
-              <table className="webcare-table">
-                <thead>
-                  <tr>
-                    <th>Path</th>
-                    <th>Size</th>
-                    <th>Status</th>
-                    <th>Time</th>
-                    <th style={{ textAlign: 'right' }}>Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredFiles.slice(0, 150).map((file) => (
-                    <tr key={file.id}>
-                      <td style={{ fontFamily: 'monospace', fontSize: '12px' }}>{file.file_path}</td>
-                      <td>{(file.file_size / 1024).toFixed(1)} KB</td>
-                      <td>
-                        <span className="webcare-badge" style={{ background: file.status === 'threat' ? '#fee2e2' : '#ecfdf5', color: file.status === 'threat' ? '#b91c1c' : '#047857' }}>
-                          {file.status}
-                        </span>
-                      </td>
-                      <td style={{ fontSize: '12px', color: '#64748b' }}>{file.scanned_at}</td>
-                      <td style={{ textAlign: 'right' }}>
-                        <button
-                          type="button"
-                          className="webcare-btn-inline-view"
-                          onClick={() => onOpenFileViewer(undefined, file.file_path)}
-                          title="Inspect file source code in popup"
-                        >
-                          <Eye size={12} /> View
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-
-        {/* Scan Logs & History Clone Sub-Tab */}
-        {dashboardSubTab === 'logs' && (
-          <div style={{ padding: '20px' }}>
-            <SafeErrorBoundary fallbackTitle="Scan Logs & History Error">
-              <ScanLogsPage
-                apiRequest={apiRequest}
-                scanning={scanning}
-                handleNavTabChange={onNavigateTab}
-                setVisualDiffModal={(modal) => {
-                  if (modal?.isOpen && modal?.filePath) {
-                    onOpenVisualDiff(modal.filePath, modal.issueId);
-                  }
-                }}
-                handleOpenFileViewer={(issue) => onOpenFileViewer(issue)}
-                handleOpenChangelog={onOpenChangelog}
-                canQuarantineIssue={canQuarantineIssue}
-                handleQuarantine={handleQuarantine}
-                handleRemediateUser={handleRemediateUser}
-                handleRemediateDbRow={handleRemediateDbRow}
-                handleDeleteCronHook={handleDeleteCronHook}
-                handleModerateComment={handleModerateComment}
-                handleFixPermissions={handleFixPermissions}
-                handleDisableWpDebug={handleDisableWpDebug}
-                setWhitelistModal={(modal) => {
-                  if (modal?.isOpen && modal?.issue) {
-                    onOpenWhitelistModal(modal.issue);
-                  }
-                }}
-                setCveModal={(modal) => {
-                  if (modal?.isOpen && modal?.issue) {
-                    onOpenCveModal(modal.issue);
-                  }
-                }}
-                handleUpdateIssue={handleUpdateIssue}
-                dbRowCache={dbRowCache}
-                loadDbRow={loadDbRow}
-                onNavigateToScanner={() => selectDashboardSubTab('issues')}
-              />
-            </SafeErrorBoundary>
-          </div>
-        )}
+        <ScanFilePreview key={selectedDashboardScanId} scanId={selectedDashboardScanId}
+          active={dashboardSubTab === 'files' && Boolean(ready)} request={apiRequest} open={onOpenFileViewer}/>
       </div>
 
       {/* Scan Options & Governor Settings Modal */}
-      <ScanOptionsModal
+      {isScanOptionsModalOpen && <ScanOptionsModal
         isOpen={isScanOptionsModalOpen}
         onClose={() => setIsScanOptionsModalOpen(false)}
         apiRequest={apiRequest}
         onStartScan={onStartScan}
         showGlobalToast={showGlobalToast}
         isScanning={scanning}
-      />
+      />}
 
       {/* Preview-First Surgical Disinfection Modal */}
       {surgicalModal.isOpen && (

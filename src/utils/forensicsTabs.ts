@@ -4,6 +4,7 @@ export const FORENSICS_TABS: ForensicsSubTab[] = ['persistence', 'watchdog', 'ba
 
 export const normalizeForensicsSection = (raw: string | null): ForensicsSubTab | null => {
   if (!raw) return null;
+  if (['snapshots', 'preloaders', 'reputation'].includes(raw)) return 'watchdog';
   if (raw === 'self-defense' || raw === 'self_defense') return 'self_defense';
   if (raw === 'attack-chains' || raw === 'attack_chain') return 'attack_chain';
   if (raw === 'allowlist' || raw === 'whitelist') return 'whitelist';

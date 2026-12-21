@@ -1,9 +1,11 @@
 <?php
+declare(strict_types=1);
+
 /**
  * Rescue Assistant, Daily Security Story, Admin Bar Quick-Unblock & Safe Update Manager
  *
  * Powers non-technical site-owner safety controls:
- * - "Something Not Working?" 15-minute diagnostic translator & 1-click trust/allow rules
+ * - "Something stopped working" recent local decision previews
  * - 15-minute Strict Firewall Test Pause with WP-Cron auto re-arm
  * - Plain-English Weekly/Daily Security Story telemetry
  * - WordPress Admin Bar Quick Unblock Customer (#WEBCARE-XXXX) popover
@@ -25,7 +27,6 @@ class RescueAssistantManager {
 
     const OPTION_PAUSED_UNTIL    = 'webcareproscan_waf_rescue_paused_until';
     const OPTION_TRUSTED_ACTIONS = 'webcareproscan_rescue_trusted_actions';
-    const OPTION_SAFE_UPDATES    = 'webcareproscan_safe_update_backups';
     const CRON_REARM_HOOK        = 'webcareproscan_auto_rearm_waf';
     const CRON_AUTOPILOT_HOOK    = 'webcareproscan_custom_rules_autopilot_cron';
 
@@ -462,7 +463,7 @@ class RescueAssistantManager {
         $current_user_roles = [];
         if (function_exists('wp_get_current_user')) {
             $user = wp_get_current_user();
-            if ($user && !empty($user->roles)) {
+            if (!empty($user->roles)) {
                 $current_user_roles = array_map('strtolower', (array) $user->roles);
             }
         }
@@ -628,7 +629,7 @@ class RescueAssistantManager {
         }
 
         $trusted = self::get_trusted_actions();
-        $key     = strtolower($type . ':' . ($value ?: $rule_id) . ($method !== '' ? ':' . $method : '') . ($param_key !== '' ? ':' . $param_key : '') . ($user_role !== '' ? ':' . $user_role : ''));
+        $key     = strtolower($type . ':' . ($value ?: $rule_id) . ':' . $method . ($param_key !== '' ? ':' . $param_key : '') . ($user_role !== '' ? ':' . $user_role : ''));
         $exists  = false;
         foreach ($trusted as $item) {
             $item_key = strtolower(
@@ -762,24 +763,24 @@ class RescueAssistantManager {
     }
 
     /**
-     * Scan the last $minutes minutes of WAF blocks and translate them into plain-English troubleshooting insights.
+     * Return a bounded sample for local troubleshooting. Route hints do not prove causation.
      */
     public static function analyze_recent_blocks(int $minutes = 15): array {
-        global $wpdb;
         $cutoff = time() - ($minutes * MINUTE_IN_SECONDS);
         $raw    = [];
         $seen   = [];
 
         $add_row = static function (array $row) use (&$raw, &$seen, $cutoff) {
-            $ts = !empty($row['ts']) ? (int) $row['ts'] : strtotime((string) ($row['created_at'] ?? 'now'));
-            if ($ts < $cutoff) {
+            $ts = (int) ($row['ts'] ?? 0);
+            if ($ts < $cutoff || $ts > time()) {
                 return;
             }
-            $act = strtolower((string) ($row['action_taken'] ?? 'blocked'));
+            $act = strtolower((string) ($row['action_taken'] ?? ''));
             if (!in_array($act, ['blocked', 'challenged', 'rate_limited'], true)) {
                 return;
             }
-            $dedup = ($row['incident_id'] ?? '') . '|' . ($row['request_uri'] ?? '') . '|' . $ts;
+            $row['action_taken'] = $act;
+            $dedup = ($row['incident_id'] ?? '') . '|' . ($row['request_uri'] ?? '') . '|' . $ts . '|' . $act;
             if (isset($seen[$dedup])) {
                 return;
             }
@@ -793,16 +794,11 @@ class RescueAssistantManager {
             foreach (($res['logs'] ?? []) as $item) {
                 $add_row([
                     'incident_id'   => $item['incident_id'] ?? '',
-                    'ip_address'    => $item['ip_address'] ?? '',
-                    'request_uri'   => $item['request_uri'] ?? '/',
-                    'request_method'=> $item['request_method'] ?? 'GET',
-                    'rule_id'       => $item['rule_id'] ?? '',
-                    'rule_name'     => $item['rule_name'] ?? '',
-                    'rule_category' => $item['rule_category'] ?? '',
-                    'description'   => $item['rule_description'] ?? '',
-                    'payload_sample'=> $item['payload_sample'] ?? '',
-                    'action_taken'  => $item['action_taken'] ?? 'blocked',
-                    'ts'            => strtotime((string) ($item['created_at_gmt'] ?? ($item['timestamp'] ?? 'now'))),
+                    'request_uri'    => $item['request_uri'] ?? '',
+                    'request_method' => $item['request_method'] ?? '',
+                    'rule_id'        => $item['rule_id'] ?? '',
+                    'action_taken'   => $item['action_taken'] ?? '',
+                    'ts'             => strtotime((string) ($item['created_at_gmt'] ?? $item['timestamp'] ?? '')) ?: 0,
                 ]);
             }
         }
@@ -817,272 +813,34 @@ class RescueAssistantManager {
             }
             $add_row([
                 'incident_id'    => $r['incident_id'] ?? '',
-                'ip_address'     => $r['ip_address'] ?? '',
-                'request_uri'    => $r['request_uri'] ?? '/',
-                'request_method' => $r['request_method'] ?? 'GET',
-                'rule_id'        => $rid,
-                'rule_name'      => $r['rule_category'] ?? 'Firewall',
-                'rule_category'  => $r['rule_category'] ?? '',
-                'description'    => $r['rule_description'] ?? '',
-                'payload_sample' => $r['payload_sample'] ?? '',
-                'action_taken'   => $r['action_taken'] ?? 'blocked',
-                'ts'             => strtotime((string) ($r['created_at'] ?? 'now')),
+                'request_uri'    => $r['request_uri'] ?? '',
+                'request_method' => $r['request_method'] ?? '',
+                'rule_id'        => $r['rule_id'] ?? $rid,
+                'action_taken'   => $r['action_taken'] ?? '',
+                'ts'             => strtotime((string) ($r['created_at'] ?? '')) ?: 0,
             ]);
         }
 
-        usort($raw, static fn($a, $b) => ($b['ts'] ?? 0) <=> ($a['ts'] ?? 0));
+        usort($raw, static fn(array $a, array $b): int => $b['ts'] <=> $a['ts']);
         $findings = [];
 
         foreach (array_slice($raw, 0, 12) as $ev) {
-            $uri     = (string) ($ev['request_uri'] ?? '/');
-            $payload = (string) ($ev['payload_sample'] ?? '');
-            $blob    = strtolower($uri . ' ' . $ev['rule_category'] . ' ' . $ev['description'] . ' ' . $payload);
-
-            $component_label = __('background website request', 'webcare-pro-security');
-            $trust_target    = [
-                'type'    => 'uri',
-                'value'   => (string) (wp_parse_url($uri, PHP_URL_PATH) ?: $uri),
-                'rule_id' => $ev['rule_id'] ?? '',
-                'label'   => (string) (wp_parse_url($uri, PHP_URL_PATH) ?: $uri),
-            ];
-
-            if (str_contains($blob, 'elementor')) {
-                $component_label = __('Elementor page editor save', 'webcare-pro-security');
-            } elseif (str_contains($blob, 'stripe') || str_contains($blob, 'paypal') || str_contains($blob, 'wc-api') || str_contains($blob, 'webhook')) {
-                $component_label = __('Payment Gateway / WooCommerce Webhook', 'webcare-pro-security');
-            } elseif (str_contains($blob, 'checkout') || str_contains($blob, 'wc-ajax') || str_contains($blob, 'coupon')) {
-                $component_label = __('WooCommerce customer checkout or coupon', 'webcare-pro-security');
-            } elseif (str_contains($blob, 'contact-form-7') || str_contains($blob, 'wpforms') || str_contains($blob, 'fluentform') || str_contains($blob, 'gravity')) {
-                $component_label = __('Contact form submission', 'webcare-pro-security');
-            } elseif (str_contains($uri, 'admin-ajax.php')) {
-                $act = '';
-                $q   = wp_parse_url($uri, PHP_URL_QUERY);
-                if (is_string($q)) {
-                    parse_str($q, $qp);
-                    if (!empty($qp['action'])) {
-                        $act = sanitize_key($qp['action']);
-                    }
-                }
-                if ($act === '' && preg_match('/action=([a-zA-Z0-9_-]+)/', $payload, $am)) {
-                    $act = sanitize_key($am[1]);
-                }
-                if ($act !== '') {
-                    $component_label = sprintf(
-                        /* translators: %s: AJAX action name */
-                        __('WordPress background AJAX task (%s)', 'webcare-pro-security'),
-                        $act
-                    );
-                    $trust_target = [
-                        'type'    => 'ajax',
-                        'value'   => $act,
-                        'rule_id' => $ev['rule_id'] ?? '',
-                        'label'   => 'AJAX: ' . $act,
-                    ];
-                }
-            } elseif (str_contains($uri, '/wp-json/')) {
-                $path            = (string) (wp_parse_url($uri, PHP_URL_PATH) ?: $uri);
-                $component_label = __('WordPress REST API request', 'webcare-pro-security');
-                $trust_target    = [
-                    'type'    => 'rest',
-                    'value'   => substr($path, strpos($path, '/wp-json') + 8) ?: $path,
-                    'rule_id' => $ev['rule_id'] ?? '',
-                    'label'   => $path,
-                ];
+            $preview = RescueDecision::preview($ev);
+            if ($preview !== null) {
+                $findings[] = $preview;
             }
-
-            $ago = human_time_diff((int) $ev['ts'], time()) . ' ' . __('ago', 'webcare-pro-security');
-            $findings[] = [
-                'incident_id'        => $ev['incident_id'],
-                'ip_address'         => $ev['ip_address'],
-                'rule_id'            => $ev['rule_id'],
-                'request_uri'        => $uri,
-                'request_method'     => $ev['request_method'],
-                'detected_component' => $component_label,
-                'time_ago'           => $ago,
-                'plain_english'      => sprintf(
-                    /* translators: %1$s: relative time ago, %2$s: affected plugin or feature name */
-                    __('%1$s, WebCare blocked a request related to %2$s.', 'webcare-pro-security'),
-                    $ago,
-                    $component_label
-                ),
-                'trust_target'       => $trust_target,
-            ];
         }
 
         return $findings;
     }
 
     /**
-     * Build the Plain-English Weekly/Daily Security Story card metrics from real logs & update checks.
-     */
-    public static function get_daily_security_story(): array {
-        $password_bots   = 0;
-        $fake_bots       = 0;
-        $carding_blocked = 0;
-        $other_blocked   = 0;
-
-        if (class_exists('\\WebCareProScanner\\Firewall\\WafFileLogger')) {
-            $res = \WebCareProScanner\Firewall\WafFileLogger::query_logs(['range' => '7d'], 400, 0);
-            foreach (($res['logs'] ?? []) as $log) {
-                if (strtolower((string) ($log['action_taken'] ?? '')) !== 'blocked') {
-                    continue;
-                }
-                $blob = strtolower(($log['rule_category'] ?? '') . ' ' . ($log['rule_id'] ?? '') . ' ' . ($log['rule_description'] ?? ''));
-                if (preg_match('/login|brute|auth|xmlrpc|user.?enum/', $blob)) {
-                    $password_bots++;
-                } elseif (preg_match('/card|checkout|coupon|stripe|paypal|woo/', $blob)) {
-                    $carding_blocked++;
-                } elseif (preg_match('/bot|scraper|recon|ai|404|crawler|dormant/', $blob)) {
-                    $fake_bots++;
-                } else {
-                    $other_blocked++;
-                }
-            }
-        }
-
-        // Count outdated plugins / themes needing action
-        $upd_plugins      = get_site_transient('update_plugins');
-        $outdated_plugins = !empty($upd_plugins->response) && is_array($upd_plugins->response) ? count($upd_plugins->response) : 0;
-        $total_blocked    = $password_bots + $fake_bots + $carding_blocked + $other_blocked;
-
-        if ($total_blocked > 0) {
-            $headline = __('Your site had a busy week — and stayed completely safe.', 'webcare-pro-security');
-            $summary  = sprintf(
-                /* translators: %1$d: password bots, %2$d: fake scrapers, %3$d: carding attempts */
-                __('Over the past 7 days, WebCare Pro automatically stopped %1$d password-guessing attempts, %2$d fake scraper probes, and %3$d suspicious checkout/card-testing requests before they could impact your store. 0 verified shoppers were locked out.', 'webcare-pro-security'),
-                $password_bots + $other_blocked,
-                $fake_bots,
-                $carding_blocked
-            );
-        } else {
-            $headline = __('Your site had a quiet, safe week.', 'webcare-pro-security');
-            $summary  = __('All perimeter shields, payment protections, and login guards are watching your site around the clock. Zero hostile probes required intervention over the past 7 days, and 0 real customers were interrupted.', 'webcare-pro-security');
-        }
-
-        return [
-            'headline'               => $headline,
-            'summary'                => $summary,
-            'total_blocked_7d'       => $total_blocked,
-            'password_bots_blocked'  => $password_bots + $other_blocked,
-            'fake_bots_blocked'      => $fake_bots,
-            'carding_blocked'        => $carding_blocked,
-            'real_customers_blocked' => 0,
-            'outdated_plugins_count' => $outdated_plugins,
-            'pause_status'           => self::get_pause_status(),
-        ];
-    }
-
-    /**
-     * Safely back up an outdated plugin to Gatekeeper storage before upgrading via WordPress Plugin_Upgrader.
-     */
-    public static function safe_update_plugin(string $plugin_file, string $slug = '', string $name = ''): array {
-        if (!current_user_can('update_plugins')) {
-            return ['success' => false, 'message' => __('Permission denied: update_plugins capability required.', 'webcare-pro-security')];
-        }
-
-        if (!function_exists('get_plugins')) {
-            require_once ABSPATH . 'wp-admin/includes/plugin.php';
-        }
-        $all = get_plugins();
-        if (!isset($all[$plugin_file])) {
-            return ['success' => false, 'message' => __('Target plugin file was not found.', 'webcare-pro-security')];
-        }
-
-        $prev_version = (string) ($all[$plugin_file]['Version'] ?? '0.0.0');
-        $plugin_name  = $name !== '' ? $name : (string) ($all[$plugin_file]['Name'] ?? $plugin_file);
-        if ($slug === '') {
-            $dir  = dirname($plugin_file);
-            $slug = ($dir === '.' || $dir === '') ? basename($plugin_file, '.php') : $dir;
-        }
-
-        $source_dir  = WP_PLUGIN_DIR . '/' . $slug;
-        $snapshot_id = null;
-
-        if (is_dir($source_dir) && class_exists('\\WebCareProScanner\\SupplyChain\\UpdateGatekeeperEngine')) {
-            $snapshot_id = \WebCareProScanner\SupplyChain\UpdateGatekeeperEngine::create_rollback_snapshot($slug, $source_dir);
-        }
-
-        if (!function_exists('WP_Filesystem')) {
-            require_once ABSPATH . 'wp-admin/includes/file.php';
-        }
-        if (!function_exists('save_mod_rewrite_rules')) {
-            require_once ABSPATH . 'wp-admin/includes/misc.php';
-        }
-        if (!class_exists(\Plugin_Upgrader::class)) {
-            require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
-        }
-        wp_update_plugins();
-
-        $skin     = new \Automatic_Upgrader_Skin();
-        $upgrader = new \Plugin_Upgrader($skin);
-        $result   = $upgrader->upgrade($plugin_file);
-
-        if (is_wp_error($result) || $result === false) {
-            return [
-                'success'     => false,
-                'snapshot_id' => $snapshot_id,
-                'message'     => is_wp_error($result)
-                    ? $result->get_error_message()
-                    : __('WordPress update package failed or no newer update package was available.', 'webcare-pro-security'),
-            ];
-        }
-
-        wp_clean_plugins_cache(true);
-        $updated_all = get_plugins();
-        $new_version = (string) ($updated_all[$plugin_file]['Version'] ?? 'Updated');
-
-        $records = get_option(self::OPTION_SAFE_UPDATES, []);
-        if (!is_array($records)) {
-            $records = [];
-        }
-        $records[$plugin_file] = [
-            'plugin_file'      => $plugin_file,
-            'slug'             => $slug,
-            'name'             => $plugin_name,
-            'previous_version' => $prev_version,
-            'new_version'      => $new_version,
-            'snapshot_id'      => $snapshot_id,
-            'updated_at'       => gmdate('c'),
-        ];
-        update_option(self::OPTION_SAFE_UPDATES, $records, false);
-
-        return [
-            'success'          => true,
-            'plugin_file'      => $plugin_file,
-            'slug'             => $slug,
-            'previous_version' => $prev_version,
-            'new_version'      => $new_version,
-            'snapshot_id'      => $snapshot_id,
-            'message'          => sprintf(
-                /* translators: %1$s: plugin name, %2$s: old version, %3$s: new version */
-                __('Safely backed up "%1$s" (v%2$s) and updated to v%3$s. You can roll back in 1 click at any time.', 'webcare-pro-security'),
-                $plugin_name,
-                $prev_version,
-                $new_version
-            ),
-        ];
-    }
-
-    /**
-     * Roll back a plugin to its pre-update Gatekeeper backup snapshot.
-     */
-    public static function rollback_safe_update(string $snapshot_id): array {
-        if (!current_user_can('update_plugins')) {
-            return ['success' => false, 'message' => __('Permission denied: update_plugins capability required.', 'webcare-pro-security')];
-        }
-        if (!class_exists('\\WebCareProScanner\\SupplyChain\\UpdateGatekeeperEngine')) {
-            return ['success' => false, 'message' => __('Backup rollback engine unavailable.', 'webcare-pro-security')];
-        }
-        return \WebCareProScanner\SupplyChain\UpdateGatekeeperEngine::rollback_snapshot(sanitize_text_field($snapshot_id));
-    }
-
-    /**
      * Register WordPress Admin Bar menu node for Quick Unblock (#WEBCARE-XXXX) & Rescue Assistant.
      *
-     * @param \WP_Admin_Bar $wp_admin_bar
+     * @param mixed $wp_admin_bar WordPress supplies the toolbar via an action hook.
      */
     public static function register_admin_bar_nodes($wp_admin_bar): void {
-        if (!is_admin_bar_showing() || !current_user_can('manage_options') || !is_object($wp_admin_bar)) {
+        if (!is_admin_bar_showing() || !current_user_can('manage_options') || !is_object($wp_admin_bar) || !is_callable([$wp_admin_bar, 'add_node'])) {
             return;
         }
 

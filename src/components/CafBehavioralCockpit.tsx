@@ -258,7 +258,7 @@ export const CafBehavioralCockpit: React.FC<CafBehavioralCockpitProps> = ({ apiR
           {/* Auth Bucket */}
           <div className="webcare-firewall-inset-box" style={{ padding: '14px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-              <span style={{ fontSize: '12px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px', color: '#ea580c' }}>
+                <span style={{ fontSize: '12px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--webcare-text-primary)' }}>
                 <Key size={14} /> Authentication
               </span>
               <span className="webcare-badge-pill" style={{ fontSize: '11px' }}>
@@ -276,7 +276,7 @@ export const CafBehavioralCockpit: React.FC<CafBehavioralCockpitProps> = ({ apiR
           {/* Checkout Bucket */}
           <div className="webcare-firewall-inset-box" style={{ padding: '14px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-              <span style={{ fontSize: '12px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px', color: '#10b981' }}>
+                <span style={{ fontSize: '12px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--webcare-text-primary)' }}>
                 <ShoppingBag size={14} /> E-Commerce Checkout
               </span>
               <span className="webcare-badge-pill" style={{ fontSize: '11px' }}>
@@ -294,7 +294,7 @@ export const CafBehavioralCockpit: React.FC<CafBehavioralCockpitProps> = ({ apiR
           {/* Search Bucket */}
           <div className="webcare-firewall-inset-box" style={{ padding: '14px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-              <span style={{ fontSize: '12px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px', color: '#38bdf8' }}>
+                <span style={{ fontSize: '12px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--webcare-text-primary)' }}>
                 <Search size={14} /> Search Queries
               </span>
               <span className="webcare-badge-pill" style={{ fontSize: '11px' }}>
@@ -312,7 +312,7 @@ export const CafBehavioralCockpit: React.FC<CafBehavioralCockpitProps> = ({ apiR
           {/* API Bucket */}
           <div className="webcare-firewall-inset-box" style={{ padding: '14px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-              <span style={{ fontSize: '12px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px', color: '#818cf8' }}>
+                <span style={{ fontSize: '12px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--webcare-text-primary)' }}>
                 <Globe size={14} /> REST API Endpoints
               </span>
               <span className="webcare-badge-pill" style={{ fontSize: '11px' }}>

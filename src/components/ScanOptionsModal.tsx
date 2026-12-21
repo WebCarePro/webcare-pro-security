@@ -1,4 +1,7 @@
 import React, { useState, useEffect } from 'react';
+import { __ } from '@wordpress/i18n';
+import { settingsPatch } from '../utils/settingsDraft';
+import { useDialogFocus } from '../hooks/useDialogFocus';
 import { confirmAction } from './ui/ConfirmModal';
 import {
   X,
@@ -36,7 +39,7 @@ import { PrivacyControlCard } from './PrivacyControlCard';
 export interface ScanOptionsModalProps {
   isOpen: boolean;
   onClose: () => void;
-  apiRequest: (options: { path: string; method?: string; data?: any }) => Promise<any>;
+  apiRequest: (options: { path: string; method?: string; data?: any; signal?: AbortSignal }) => Promise<any>;
   onStartScan?: (target?: 'plugins_themes' | 'full' | 'custom', options?: Record<string, boolean>) => Promise<void>;
   showGlobalToast?: (type: 'success' | 'error' | 'info', message: string) => void;
   isScanning?: boolean;
@@ -151,27 +154,51 @@ export const ScanOptionsModal: React.FC<ScanOptionsModalProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'performance' | 'schedule' | 'exclusions' | 'outbound' | 'developer'>('performance');
   const [settings, setSettings] = useState<ScanSettingsState>(DEFAULT_SCAN_SETTINGS);
-  const [privacySettings, setPrivacySettings] = useState<Record<string, any>>({
-    privacy_strict_local_mode: true,
-  });
+  const [privacySettings, setPrivacySettings] = useState<Record<string, boolean>>({});
+  const [baseline, setBaseline] = useState<ScanSettingsState | null>(null);
+  const [privacyBaseline, setPrivacyBaseline] = useState<Record<string, boolean>>({});
+  const [revision, setRevision] = useState<number | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [error, setError] = useState('');
   const [loading, setLoading] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
   const [startingScan, setStartingScan] = useState<boolean>(false);
   const [scheduleTimeInfo, setScheduleTimeInfo] = useState<{ timezone?: string; current_wp_time?: string } | null>(null);
   const [activePreset, setActivePreset] = useState<'recommended' | 'shared_woocommerce' | 'turbo_vps' | 'custom'>('recommended');
-  const [serverMemoryLimit, setServerMemoryLimit] = useState<string>('256M');
+  const [serverMemoryLimit, setServerMemoryLimit] = useState<string>(__('Unknown', 'webcare-pro-security'));
+  const optionsPatch = baseline ? settingsPatch(baseline, settings) : {};
+  const editedPrivacy = Object.keys(privacySettings).length > 0;
+
+  const close = async () => {
+    if (saving || startingScan) return;
+    if (editedPrivacy || Object.keys(optionsPatch).length) {
+      const answer = await confirmAction({
+        title: __('Discard changes?', 'webcare-pro-security'),
+        message: __('Unsaved scan options and privacy choices will be lost.', 'webcare-pro-security'),
+        confirmLabel: __('Discard changes', 'webcare-pro-security'),
+        variant: 'warning',
+      });
+      if (!answer) return;
+    }
+    onClose();
+  };
+  const dialog = useDialogFocus(isOpen, close, saving || startingScan);
 
   // Load settings on open
   useEffect(() => {
     if (!isOpen) return;
 
-    let isMounted = true;
+    const controller = new AbortController();
     setLoading(true);
-
-    apiRequest({ path: '/webcare-pro-security/v1/settings' })
+    setError('');
+    setBaseline(null);
+    setRevision(null);
+    setPrivacySettings({});
+    apiRequest({ path: '/webcare-pro-security/v1/settings', signal: controller.signal })
       .then((res: any) => {
-        if (!isMounted) return;
-        if (res && res.settings) {
+        if (controller.signal.aborted) return;
+        if (res?.success === true && Number.isSafeInteger(res.revision) && res.revision >= 0
+            && res.settings && typeof res.settings.schedule_enabled === 'boolean') {
           const s = res.settings;
           const loaded: ScanSettingsState = {
             scan_batch_size: parseInt(s.scan_batch_size) || DEFAULT_SCAN_SETTINGS.scan_batch_size,
@@ -203,39 +230,25 @@ export const ScanOptionsModal: React.FC<ScanOptionsModalProps> = ({
           };
 
           setSettings(loaded);
-          setPrivacySettings({ ...s });
+          setBaseline(loaded);
+          setRevision(res.revision);
+          setPrivacyBaseline(Object.fromEntries(Object.entries(s)
+            .filter(([key, val]) => key.startsWith('privacy_') && typeof val === 'boolean')) as Record<string, boolean>);
           detectPreset(loaded);
-
-          if (res.schedule_time_info) {
-            setScheduleTimeInfo(res.schedule_time_info);
-          }
-          if (res.server_environment?.memory_limit) {
-            setServerMemoryLimit(res.server_environment.memory_limit);
-          }
+          setScheduleTimeInfo(res.schedule_time ?? null);
+          if (res.server_environment?.memory_limit) setServerMemoryLimit(res.server_environment.memory_limit);
+        } else {
+          throw Error('Incomplete settings');
         }
       })
-      .catch((err: any) => {
-        console.error('Failed to load scan options:', err);
+      .catch(() => {
+        if (!controller.signal.aborted) setError(__('Scan options could not be loaded. Retry before saving.', 'webcare-pro-security'));
       })
       .finally(() => {
-        if (isMounted) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
-
-    return () => {
-      isMounted = false;
-    };
-  }, [isOpen]);
-
-  // Handle escape key
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isOpen && !saving && !startingScan) {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, saving, startingScan, onClose]);
+    return () => controller.abort();
+  }, [apiRequest, isOpen, attempt]);
 
   const detectPreset = (s: ScanSettingsState) => {
     if (
@@ -358,77 +371,67 @@ export const ScanOptionsModal: React.FC<ScanOptionsModalProps> = ({
   };
 
   const handleUpdatePrivacySetting = (key: string, value: boolean) => {
-    setPrivacySettings((prev) => ({
-      ...prev,
-      [key]: value,
-    }));
-    if (key === 'scan_nist_cve_audit_enabled') {
-      setSettings((prev) => ({
-        ...prev,
-        scan_nist_cve_audit_enabled: value,
-      }));
+    setPrivacySettings(prev => {
+      const next = { ...prev, [key]: value };
+      if (privacyBaseline[key] === value) delete next[key];
+      return next;
+    });
+  };
+
+  const persist = async (patch: Record<string, unknown>) => {
+    if (revision === null) throw Error('No revision');
+    const result = await apiRequest({
+      path: '/webcare-pro-security/v1/settings',
+      method: 'POST',
+      data: { ...patch, expected_revision: revision },
+    });
+    if (result?.success !== true || result.revision !== revision + 1 || !result.settings
+      || Object.keys(patch).some(key => !(key in result.settings) || result.settings[key] !== patch[key])) {
+      throw Error('Unconfirmed settings');
     }
+    setRevision(result.revision);
   };
 
   const handleSavePrivacyOnly = async () => {
+    if (!editedPrivacy || saving || startingScan) return;
     setSaving(true);
+    setError('');
     try {
-      await apiRequest({
-        path: '/webcare-pro-security/v1/settings',
-        method: 'POST',
-        data: {
-          ...privacySettings,
-          ...settings,
-          ...privacySettings,
-        },
-      });
-      if (showGlobalToast) {
-        showGlobalToast('success', 'Outbound network channel settings saved and synced.');
-      }
-    } catch (err: any) {
-      if (showGlobalToast) {
-        showGlobalToast('error', err?.message || 'Failed to save outbound network channel settings.');
-      }
+      await persist(privacySettings);
+      setPrivacyBaseline(previous => ({ ...previous, ...privacySettings }));
+      setPrivacySettings({});
+      showGlobalToast?.('success', __('Privacy choices saved.', 'webcare-pro-security'));
+    } catch {
+      setError(__('Privacy changes were not confirmed. Check for changes in another tab before retrying.', 'webcare-pro-security'));
     } finally {
       setSaving(false);
     }
   };
 
   const handleSave = async (andStartScan = false) => {
-    if (andStartScan) {
-      setStartingScan(true);
-    } else {
-      setSaving(true);
-    }
-
+    if (!baseline || saving || startingScan || editedPrivacy) return;
+    setStartingScan(andStartScan);
+    setSaving(!andStartScan);
+    setError('');
     try {
-      await apiRequest({
-        path: '/webcare-pro-security/v1/settings',
-        method: 'POST',
-        data: {
-          ...privacySettings,
-          ...settings,
-        },
-      });
-
-      if (showGlobalToast) {
-        showGlobalToast('success', 'Scan options saved successfully.');
+      if (Object.keys(optionsPatch).length) {
+        await persist(optionsPatch);
+        showGlobalToast?.('success', __('Scan options saved.', 'webcare-pro-security'));
       }
-
-      if (andStartScan && onStartScan) {
-        onClose();
-        await onStartScan();
-      } else {
-        onClose();
-      }
-    } catch (err: any) {
-      console.error('Failed to save scan options:', err);
-      if (showGlobalToast) {
-        showGlobalToast('error', err?.message || 'Failed to save scan options.');
-      }
+    } catch {
+      setError(__('Scan options were not confirmed. Review changes in another tab before retrying. No scan was started.', 'webcare-pro-security'));
+      return;
     } finally {
       setSaving(false);
       setStartingScan(false);
+    }
+    onClose();
+    if (andStartScan && onStartScan) {
+      try {
+        await onStartScan();
+      } catch {
+        showGlobalToast?.('error', __('Scan start was not confirmed. Check the current scan before retrying.', 'webcare-pro-security'));
+      }
     }
   };
 
@@ -452,11 +455,12 @@ export const ScanOptionsModal: React.FC<ScanOptionsModalProps> = ({
       }}
       onClick={(e) => {
         if (e.target === e.currentTarget && !saving && !startingScan) {
-          onClose();
+          void close();
         }
       }}
     >
       <div
+        ref={dialog} role="dialog" aria-modal="true" aria-label={__('Scan options', 'webcare-pro-security')} tabIndex={-1}
         className="webcare-modal-window webcare-scan-options-window"
         style={{
           width: '100%',
@@ -531,7 +535,8 @@ export const ScanOptionsModal: React.FC<ScanOptionsModalProps> = ({
 
           <button
             type="button"
-            onClick={onClose}
+            aria-label={__('Close scan options', 'webcare-pro-security')} data-initial-focus
+            onClick={close}
             disabled={saving || startingScan}
             className="webcare-scan-options-close-btn"
             style={{
@@ -641,11 +646,16 @@ export const ScanOptionsModal: React.FC<ScanOptionsModalProps> = ({
 
         {/* Modal Scrollable Body */}
         <div className="webcare-scan-options-body webcare-custom-scan-scroll">
+          {error && <p role="alert">{error}</p>}
           {loading ? (
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '60px 20px', gap: '12px' }}>
               <Loader2 size={32} className="webcare-spin-icon" color="#0284c7" />
               <span style={{ fontSize: '14px', color: 'var(--webcare-text-secondary, #64748b)' }}>Loading scan options...</span>
             </div>
+          ) : !baseline ? (
+            <button type="button" className="button" onClick={() => setAttempt(n => n + 1)}>
+              {__('Retry loading options', 'webcare-pro-security')}
+            </button>
           ) : (
             <>
               {/* ==============================================================
@@ -1081,7 +1091,9 @@ export const ScanOptionsModal: React.FC<ScanOptionsModalProps> = ({
                   settings={privacySettings}
                   onUpdateSetting={handleUpdatePrivacySetting}
                   onSave={handleSavePrivacyOnly}
-                  saving={saving}
+                  revision={revision}
+                  onDiscard={() => setPrivacySettings({})}
+                  saving={saving || startingScan}
                 />
               )}
 
@@ -1172,7 +1184,7 @@ export const ScanOptionsModal: React.FC<ScanOptionsModalProps> = ({
               type="button"
               className="webcare-scan-options-reset-btn"
               onClick={handleResetDefaults}
-              disabled={loading || saving || startingScan}
+              disabled={!baseline || loading || saving || startingScan}
               title="Reset all settings to recommended defaults"
             >
               <RotateCcw size={13} />
@@ -1184,17 +1196,20 @@ export const ScanOptionsModal: React.FC<ScanOptionsModalProps> = ({
             <button
               type="button"
               className="webcare-scan-options-cancel-btn"
-              onClick={onClose}
+              onClick={close}
               disabled={saving || startingScan}
             >
               Cancel
             </button>
 
+            {editedPrivacy && <button type="button" className="button" onClick={() => setActiveTab('outbound')}>
+              {__('Save or discard privacy changes first', 'webcare-pro-security')}
+            </button>}
             <button
               type="button"
               className="webcare-scan-options-save-btn"
               onClick={() => handleSave(false)}
-              disabled={loading || saving || startingScan}
+              disabled={!baseline || editedPrivacy || loading || saving || startingScan}
             >
               {saving ? <Loader2 size={13} className="webcare-spin-icon" /> : <Save size={13} />}
               <span>{saving ? 'Saving...' : 'Save Scan Options'}</span>
@@ -1205,7 +1220,7 @@ export const ScanOptionsModal: React.FC<ScanOptionsModalProps> = ({
                 type="button"
                 className="webcare-scan-options-run-btn"
                 onClick={() => handleSave(true)}
-                disabled={loading || saving || startingScan || isScanning}
+                disabled={!baseline || editedPrivacy || loading || saving || startingScan || isScanning}
                 title="Save current scan options and launch security scan immediately"
               >
                 {startingScan ? <Loader2 size={13} className="webcare-spin-icon" /> : <Play size={13} fill="currentColor" />}

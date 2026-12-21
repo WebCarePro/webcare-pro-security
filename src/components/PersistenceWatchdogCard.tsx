@@ -1,4 +1,6 @@
 import { useState, useEffect, useRef } from '@wordpress/element';
+import { __ } from '@wordpress/i18n';
+import { buildAdminUrl } from '../utils/routeRegistry';
 import { showConfirm } from '../utils/dialog';
 import {
   ShieldAlert,
@@ -126,67 +128,31 @@ interface SystemCronsStatus {
 }
 
 interface DomainReputationReport {
-  scanned_at: string;
-  domain: string;
-  resolved_ip: string;
-  is_local_env: boolean;
-  reputation_score: number;
-  status: 'clean' | 'warning' | 'critical';
+  scanned_timestamp: number;
+  stale: boolean;
+  status: 'checked' | 'partial';
   issues: Array<{ type: string; severity: string; message: string }>;
-  ssl: {
-    status: 'healthy' | 'expiring_soon' | 'expired' | 'unreachable' | 'local_or_ip';
-    days_remaining: number;
-    issuer: string;
-    subject: string;
-    valid_to: string;
-    sans: string[];
-  };
-  dns: {
-    has_spf: boolean;
-    spf_record: string;
-    has_dmarc: boolean;
-    dmarc_record: string;
-    has_mx: boolean;
-  };
+  ssl: { status: string; valid_to?: string };
+  dns: { status: string; has_spf: boolean; has_dmarc: boolean; has_mx: boolean };
   dnsbl: {
     total_checked: number;
-    total_listed: number;
-    is_clean: boolean;
-    listed_names: string[];
-    providers: Array<{ type: string; host: string; name: string; is_listed: boolean; response: string }>;
+    providers: Array<{ name: string; status: 'unavailable' | 'no_record' | 'response' }>;
   };
 }
 
 interface PersistenceWatchdogCardProps {
-  apiRequest: (options: { path: string; method?: string; data?: any }) => Promise<any>;
+  apiRequest: (options: { path: string; method?: string; data?: any; signal?: AbortSignal }) => Promise<any>;
   initialSubTab?: 'watchdog' | 'snapshots' | 'preloaders' | 'reputation';
   onSubTabChange?: (sub: 'watchdog' | 'snapshots' | 'preloaders' | 'reputation') => void;
 }
 
 export function PersistenceWatchdogCard({ apiRequest, initialSubTab = 'watchdog', onSubTabChange }: PersistenceWatchdogCardProps) {
-  const [activeTab, setActiveTab] = useState(initialSubTab);
-
-  useEffect(() => {
-    if (initialSubTab && initialSubTab !== activeTab) {
-      setActiveTab(initialSubTab);
-    }
-  }, [initialSubTab]);
-
-  const handleSubTabSwitch = (tab: 'watchdog' | 'snapshots' | 'preloaders' | 'reputation') => {
-    setActiveTab(tab);
-    if (onSubTabChange) {
-      onSubTabChange(tab);
-    } else {
-      try {
-        const url = new URL(window.location.href);
-        url.searchParams.set('tab', 'diagnostics');
-        url.searchParams.set('section', 'watchdog');
-        url.searchParams.set('subtab', tab);
-        window.history.pushState({ section: 'watchdog', subtab: tab }, '', url.toString());
-      } catch (e) {}
-    }
-  };
-  const [loading, setLoading] = useState<boolean>(false);
+  const activeTab = initialSubTab;
+  const handleSubTabSwitch = (tab: typeof initialSubTab) => onSubTabChange?.(tab);
+  const [loading, setLoading] = useState(true);
+  const [readError, setReadError] = useState('');
+  const [loaded, setLoaded] = useState('');
+  const activeRead = useRef<AbortController | null>(null);
   const [actionLoading, setActionLoading] = useState<boolean>(false);
 
   // Watchdog State
@@ -226,69 +192,59 @@ export function PersistenceWatchdogCard({ apiRequest, initialSubTab = 'watchdog'
 
   const [bannerMessage, setBannerMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  const loadWatchdogStatus = async () => {
+  async function load(runCheck = false) {
+    activeRead.current?.abort();
+    const ctrl = new AbortController();
+    activeRead.current = ctrl;
     setLoading(true);
+    setReadError('');
+    const paths = {
+      watchdog: 'reinfection-watchdog/status',
+      snapshots: 'snapshots/list',
+      preloaders: 'persistence/audit',
+      reputation: runCheck ? 'domain-reputation/check' : 'domain-reputation/status',
+    };
     try {
-      const res = await apiRequest({ path: '/webcare-pro-security/v1/reinfection-watchdog/status', method: 'GET' });
-      if (res && res.success) {
-        setWatchdogData(res);
-      }
-    } catch (e: any) {
-      console.error(e);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const loadSnapshots = async () => {
-    try {
-      const res = await apiRequest({ path: '/webcare-pro-security/v1/snapshots/list', method: 'GET' });
-      if (res && res.success) {
-        setSnapshots(res.snapshots || []);
-        if (res.snapshots?.length > 0 && !selectedSnapshotId) {
-          setSelectedSnapshotId(res.snapshots[0].id);
-        }
-      }
-    } catch (e) {
-      console.error(e);
-    }
-  };
-
-  const loadPreloaders = async () => {
-    try {
-      const res = await apiRequest({ path: '/webcare-pro-security/v1/persistence/audit', method: 'GET' });
-      if (res && res.success) {
-        setPreloaders(res.server_preloaders || []);
-        setSystemCrons(res.system_crons || null);
-      }
-    } catch (e) {
-      console.error(e);
-    }
-  };
-
-  const loadReputation = async (force: boolean = false) => {
-    try {
-      const path = force ? '/webcare-pro-security/v1/domain-reputation/check' : '/webcare-pro-security/v1/domain-reputation/status';
-      const method = force ? 'POST' : 'GET';
-      const res = await apiRequest({ path, method });
-      if (res && res.success) {
-        setReputation(res);
-        setReputationUnavailable('');
-      } else if (res?.status === 'skipped_by_privacy') {
+      const res = await apiRequest({path: '/webcare-pro-security/v1/' + paths[activeTab],
+        method: runCheck ? 'POST' : 'GET', signal: ctrl.signal});
+      if (ctrl.signal.aborted) return;
+      if (activeTab === 'reputation' && res?.success === false && res.message) {
         setReputation(null);
         setReputationUnavailable(res.message);
+      } else if (res?.success !== true) {
+        throw Error('unconfirmed');
+      } else if (activeTab === 'watchdog') {
+        if (!Array.isArray(res.active_watches) || !Array.isArray(res.recent_alerts) ||
+          !Number.isInteger(res.active_count) || !Number.isInteger(res.reinfected_count)) throw Error('unknown');
+        setWatchdogData(res);
+      } else if (activeTab === 'snapshots') {
+        if (!Array.isArray(res.snapshots)) throw Error('unknown');
+        setSnapshots(res.snapshots);
+        setSelectedSnapshotId(current => res.snapshots.some((r: SnapshotItem) => r.id === current) ? current : res.snapshots[0]?.id ?? null);
+      } else if (activeTab === 'preloaders') {
+        if (!Array.isArray(res.server_preloaders) || !res.system_crons) throw Error('unknown');
+        setPreloaders(res.server_preloaders);
+        setSystemCrons(res.system_crons);
+      } else {
+        if (!['checked', 'partial'].includes(res.status) || !res.ssl || !res.dns ||
+          !Array.isArray(res.dnsbl?.providers) || !Array.isArray(res.issues) || !res.scanned_timestamp) throw Error('unknown');
+        setReputation(res);
+        setReputationUnavailable('');
       }
-    } catch (e) {
-      console.error(e);
+      setLoaded(activeTab);
+    } catch {
+      if (!ctrl.signal.aborted) setReadError(__('Results unavailable. Refresh this section before relying on its contents.', 'webcare-pro-security'));
+    } finally {
+      if (!ctrl.signal.aborted) setLoading(false);
     }
-  };
-
+  }
+  const loadSnapshots = () => load();
   useEffect(() => {
-    loadWatchdogStatus();
-    loadSnapshots();
-    loadPreloaders();
-    loadReputation();
-  }, []);
+    setBannerMessage(null);
+    void load();
+    return () => activeRead.current?.abort();
+  }, [activeTab, apiRequest]);
+  const ready = loaded === activeTab && !loading && !readError;
 
   const handleCheckWatchdogNow = async () => {
     setActionLoading(true);
@@ -453,10 +409,10 @@ export function PersistenceWatchdogCard({ apiRequest, initialSubTab = 'watchdog'
           </div>
           <div>
             <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: 'var(--webcare-text-heading)' }}>
-              Memory-Resident Persistence Hunter &amp; 72-Hour Reinfection Watchdog
+              {__('File monitoring and site checks', 'webcare-pro-security')}
             </h3>
             <p style={{ margin: '2px 0 0', fontSize: '13px', color: 'var(--webcare-text-secondary)' }}>
-              Sub-second self-healing malware resurrection surveillance, Time-Machine snapshots, and server pre-loader defense.
+              {__('Choose a section to read local results. Check when a file changed and compare saved copies.', 'webcare-pro-security')}
             </p>
           </div>
         </div>
@@ -465,42 +421,37 @@ export function PersistenceWatchdogCard({ apiRequest, initialSubTab = 'watchdog'
           <button
             type="button"
             className="webcare-btn webcare-btn-secondary"
-            onClick={() => {
-              if (activeTab === 'watchdog') loadWatchdogStatus();
-              else if (activeTab === 'snapshots') loadSnapshots();
-              else if (activeTab === 'preloaders') loadPreloaders();
-              else if (activeTab === 'reputation') loadReputation(true);
-            }}
+            onClick={() => void load()}
             disabled={loading || actionLoading}
           >
             <RefreshCw size={14} className={loading || actionLoading ? 'webcare-spin' : ''} />
-            <span>Refresh</span>
+            <span>{__('Refresh', 'webcare-pro-security')}</span>
           </button>
         </div>
       </div>
 
       {/* Subtab Navigation */}
-      <div style={{ display: 'flex', borderBottom: '1px solid var(--webcare-border-subtle)', padding: '0 16px', background: 'var(--webcare-bg-surface)', gap: '4px', overflowX: 'auto' }}>
+      <div className="webcare-report-actions" role="group" aria-label={__('File monitoring and site checks', 'webcare-pro-security')}>
         <button
-          type="button"
+          type="button" aria-pressed={activeTab === 'watchdog'}
           className={`webcare-subtab-btn ${activeTab === 'watchdog' ? 'is-active' : ''}`}
           onClick={() => handleSubTabSwitch('watchdog')}
         >
           <Clock size={14} color={activeTab === 'watchdog' ? '#6366f1' : '#64748b'} />
-          <span>72h Reinfection Watchdog ({watchdogData?.active_count || 0})</span>
+          <span>{__('Reinfection Watchdog', 'webcare-pro-security')}</span>
         </button>
 
         <button
-          type="button"
+          type="button" aria-pressed={activeTab === 'snapshots'}
           className={`webcare-subtab-btn ${activeTab === 'snapshots' ? 'is-active' : ''}`}
           onClick={() => handleSubTabSwitch('snapshots')}
         >
           <Camera size={14} color={activeTab === 'snapshots' ? '#0ea5e9' : '#64748b'} />
-          <span>Time-Machine Snapshots ({snapshots.length})</span>
+          <span>{__('File snapshots', 'webcare-pro-security')}</span>
         </button>
 
         <button
-          type="button"
+          type="button" aria-pressed={activeTab === 'preloaders'}
           className={`webcare-subtab-btn ${activeTab === 'preloaders' ? 'is-active' : ''}`}
           onClick={() => handleSubTabSwitch('preloaders')}
         >
@@ -509,7 +460,7 @@ export function PersistenceWatchdogCard({ apiRequest, initialSubTab = 'watchdog'
         </button>
 
         <button
-          type="button"
+          type="button" aria-pressed={activeTab === 'reputation'}
           className={`webcare-subtab-btn ${activeTab === 'reputation' ? 'is-active' : ''}`}
           onClick={() => handleSubTabSwitch('reputation')}
         >
@@ -520,7 +471,7 @@ export function PersistenceWatchdogCard({ apiRequest, initialSubTab = 'watchdog'
 
       {/* Banner Feedback */}
       {bannerMessage && (
-        <div style={{
+        <div role="status" style={{
           margin: '16px 20px 0',
           padding: '10px 14px',
           borderRadius: '8px',
@@ -537,8 +488,9 @@ export function PersistenceWatchdogCard({ apiRequest, initialSubTab = 'watchdog'
         </div>
       )}
 
-      {/* TAB 1: 72-Hour Reinfection Watchdog */}
-      {activeTab === 'watchdog' && (
+      {loading && <p role="status">{__('Reading this section…', 'webcare-pro-security')}</p>}
+      {readError && <p role="alert">{readError}</p>}
+      {ready && activeTab === 'watchdog' && (
         <div style={{ padding: '20px' }}>
           {/* Active Reinfection Alerts Banner */}
           {watchdogData && watchdogData.recent_alerts && watchdogData.recent_alerts.length > 0 && (
@@ -552,11 +504,11 @@ export function PersistenceWatchdogCard({ apiRequest, initialSubTab = 'watchdog'
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '10px' }}>
                 <AlertOctagon size={18} color="#ef4444" />
                 <h4 style={{ margin: 0, fontSize: '14px', fontWeight: 700, color: '#dc2626' }}>
-                  Critical Reinfection Alert: Self-Healing Malware Loop Detected!
+                  {__('Watched files changed', 'webcare-pro-security')}
                 </h4>
               </div>
               <p style={{ margin: '0 0 12px', fontSize: '13px', color: 'var(--webcare-text-body)' }}>
-                Remediated files have been re-created or re-injected on disk by persistent background loops or external C2 triggers. WebCare has locked down parent directory permissions and recorded high-priority forensic telemetry.
+                {__('Review these changes before taking action. Check for expected updates or a recent restore.', 'webcare-pro-security')}
               </p>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 {watchdogData.recent_alerts.map((alt) => (
@@ -603,7 +555,7 @@ export function PersistenceWatchdogCard({ apiRequest, initialSubTab = 'watchdog'
             <div className="webcare-firewall-rule-card" style={{ padding: '16px', borderRadius: '10px' }}>
               <span style={{ fontSize: '12px', color: 'var(--webcare-text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Next WP-Cron Inspection</span>
               <div style={{ fontSize: '14px', fontWeight: 700, color: 'var(--webcare-text-heading)', marginTop: '8px' }}>
-                {watchdogData?.next_cron_run || 'Scheduled hourly'}
+                {watchdogData?.next_cron_run || __('No next check scheduled', 'webcare-pro-security')}
               </div>
               <span style={{ fontSize: '11px', color: 'var(--webcare-text-secondary)' }}>Autonomous background worker</span>
             </div>
@@ -656,11 +608,11 @@ export function PersistenceWatchdogCard({ apiRequest, initialSubTab = 'watchdog'
                       <td style={{ padding: '12px 16px', fontSize: '12px' }}>
                         {w.is_reinfected ? (
                           <span className="webcare-badge-pill webcare-badge-danger" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                            <AlertTriangle size={12} /> RE-INFECTED
+                            <AlertTriangle size={12} /> {__('Changed', 'webcare-pro-security')}
                           </span>
                         ) : (
                           <span className="webcare-badge-pill webcare-badge-clean" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                            <CheckCircle2 size={12} /> CLEAN
+                            <CheckCircle2 size={12} /> {w.check_count ? __('No change recorded', 'webcare-pro-security') : __('Pending', 'webcare-pro-security')}
                           </span>
                         )}
                       </td>
@@ -694,7 +646,7 @@ export function PersistenceWatchdogCard({ apiRequest, initialSubTab = 'watchdog'
       )}
 
       {/* TAB 2: Time-Machine Snapshots */}
-      {activeTab === 'snapshots' && (
+      {ready && activeTab === 'snapshots' && (
         <div style={{ padding: '20px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '12px' }}>
             <div>
@@ -932,7 +884,7 @@ export function PersistenceWatchdogCard({ apiRequest, initialSubTab = 'watchdog'
       )}
 
       {/* TAB 3: Server Pre-Loaders & System Crons */}
-      {activeTab === 'preloaders' && (
+      {ready && activeTab === 'preloaders' && (
         <div style={{ padding: '20px' }}>
           <h4 style={{ margin: '0 0 6px', fontSize: '15px', fontWeight: 700, color: 'var(--webcare-text-heading)' }}>
             Server-Level Pre-Loader &amp; PHP Startup Execution Sentinel
@@ -1006,79 +958,35 @@ export function PersistenceWatchdogCard({ apiRequest, initialSubTab = 'watchdog'
         </div>
       )}
 
-      {/* TAB 4: Domain Reputation & SSL */}
-      {activeTab === 'reputation' && (
-        <div style={{ padding: '20px' }}>
-          {reputationUnavailable ? (
-            <p role="status">{reputationUnavailable}</p>
-          ) : reputation ? (
-            <div>
-              {/* Score Header Strip */}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px', marginBottom: '20px' }}>
-                <div className="webcare-firewall-rule-card" style={{ padding: '16px', borderRadius: '10px' }}>
-                  <span style={{ fontSize: '12px', color: 'var(--webcare-text-muted)', textTransform: 'uppercase' }}>Reputation Score</span>
-                  <div style={{ fontSize: '28px', fontWeight: 800, color: reputation.reputation_score >= 90 ? '#10b981' : (reputation.reputation_score >= 60 ? '#f59e0b' : '#ef4444'), marginTop: '4px' }}>
-                    {reputation.reputation_score}/100
-                  </div>
-                  <span style={{ fontSize: '11px', color: 'var(--webcare-text-secondary)' }}>Overall trust level</span>
-                </div>
-
-                <div className="webcare-firewall-rule-card" style={{ padding: '16px', borderRadius: '10px' }}>
-                  <span style={{ fontSize: '12px', color: 'var(--webcare-text-muted)', textTransform: 'uppercase' }}>SSL Certificate</span>
-                  <div style={{ fontSize: '18px', fontWeight: 700, color: reputation.ssl.status === 'healthy' ? '#10b981' : '#f59e0b', marginTop: '8px' }}>
-                    {reputation.ssl.days_remaining} Days Left
-                  </div>
-                  <span style={{ fontSize: '11px', color: 'var(--webcare-text-secondary)' }}>Issuer: {reputation.ssl.issuer}</span>
-                </div>
-
-                <div className="webcare-firewall-rule-card" style={{ padding: '16px', borderRadius: '10px' }}>
-                  <span style={{ fontSize: '12px', color: 'var(--webcare-text-muted)', textTransform: 'uppercase' }}>Blacklist Listings</span>
-                  <div style={{ fontSize: '28px', fontWeight: 800, color: reputation.dnsbl.total_listed > 0 ? '#ef4444' : '#10b981', marginTop: '4px' }}>
-                    {reputation.dnsbl.total_listed} / {reputation.dnsbl.total_checked}
-                  </div>
-                  <span style={{ fontSize: '11px', color: 'var(--webcare-text-secondary)' }}>Spamhaus, Barracuda, SpamCop</span>
-                </div>
-
-                <div className="webcare-firewall-rule-card" style={{ padding: '16px', borderRadius: '10px' }}>
-                  <span style={{ fontSize: '12px', color: 'var(--webcare-text-muted)', textTransform: 'uppercase' }}>Email Security</span>
-                  <div style={{ fontSize: '14px', fontWeight: 700, color: reputation.dns.has_dmarc ? '#10b981' : '#f59e0b', marginTop: '8px' }}>
-                    {reputation.dns.has_spf ? 'SPF Configured' : 'No SPF'} &bull; {reputation.dns.has_dmarc ? 'DMARC Active' : 'No DMARC'}
-                  </div>
-                  <span style={{ fontSize: '11px', color: 'var(--webcare-text-secondary)' }}>Anti-spoofing defense</span>
-                </div>
-              </div>
-
-              {/* DNSBL Detail Rows */}
-              <div style={{ border: '1px solid var(--webcare-border-subtle)', borderRadius: '10px', overflow: 'hidden' }}>
-                <div style={{ padding: '12px 16px', background: 'var(--webcare-bg-surface)', borderBottom: '1px solid var(--webcare-border-subtle)', fontWeight: 700, fontSize: '13px', color: 'var(--webcare-text-heading)' }}>
-                  Threat Blacklist Providers Checked
-                </div>
-                <table className="webcare-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
-                  <tbody>
-                    {reputation.dnsbl.providers.map((p, idx) => (
-                      <tr key={idx} style={{ borderBottom: '1px solid var(--webcare-border-subtle)' }}>
-                        <td style={{ padding: '10px 16px', fontSize: '13px', fontWeight: 600 }}>{p.name}</td>
-                        <td style={{ padding: '10px 16px', fontSize: '12px', color: '#0284c7', fontFamily: 'monospace' }}>{p.host}</td>
-                        <td style={{ padding: '10px 16px', textAlign: 'right' }}>
-                          {p.is_listed ? (
-                            <span className="webcare-badge-pill webcare-badge-danger">LISTED ({p.response})</span>
-                          ) : (
-                            <span className="webcare-badge-pill webcare-badge-clean">CLEAN</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          ) : (
-            <div style={{ padding: '36px', textAlign: 'center', color: 'var(--webcare-text-secondary)' }}>
-              <Globe size={32} color="#6366f1" style={{ margin: '0 auto 8px', display: 'block' }} />
-              <div>Loading domain reputation telemetry...</div>
-            </div>
-          )}
-        </div>
+      {ready && activeTab === 'reputation' && (
+        <section className="webcare-firewall-rule-card webcare-exception">
+          <h3>{__('Domain, DNS and TLS', 'webcare-pro-security')}</h3>
+          {reputationUnavailable && <p role="status">{reputationUnavailable}</p>}
+          {reputation && <>
+            <p>{__('Last check', 'webcare-pro-security')} · {new Date(reputation.scanned_timestamp * 1000).toLocaleString()}</p>
+            {reputation.stale && <p role="status">{__('This saved result is over 12 hours old.', 'webcare-pro-security')}</p>}
+            {reputation.status === 'partial' && <p role="status">{__('Some checks were unavailable. Coverage is incomplete.', 'webcare-pro-security')}</p>}
+            <ul>{reputation.issues.map(item => <li key={item.type}>{item.message}</li>)}</ul>
+            <h4>{__('Certificate and mail records', 'webcare-pro-security')}</h4>
+            <p>TLS · {reputation.ssl.status} {reputation.ssl.valid_to && <> · {reputation.ssl.valid_to} UTC</>}</p>
+            {reputation.dns.status !== 'checked' ? <p>{__('Mail records unavailable', 'webcare-pro-security')}</p> :
+              <ul>{(['has_spf', 'has_dmarc', 'has_mx'] as const).map(k => <li key={k}>
+                <bdi>{k.slice(4).toUpperCase()}</bdi> · {reputation.dns[k] ? __('Record returned', 'webcare-pro-security') : __('No record returned', 'webcare-pro-security')}
+              </li>)}</ul>}
+            <h4>{__('Blocklist checks', 'webcare-pro-security')} ({reputation.dnsbl.total_checked} / {reputation.dnsbl.providers.length})</h4>
+            <ul>{reputation.dnsbl.providers.map(provider => <li key={provider.name}>
+              {provider.name} · {provider.status === 'response' ? __('Review response', 'webcare-pro-security') :
+                provider.status === 'no_record' ? __('No record returned', 'webcare-pro-security') : __('Unavailable', 'webcare-pro-security')}
+            </li>)}</ul>
+          </>}
+          <p>{__('A new check contacts this site and may send its domain or server address to your DNS resolver, Spamhaus, SpamCop, Barracuda and SURBL.', 'webcare-pro-security')}</p>
+          <div className="webcare-report-actions">
+            <a href={buildAdminUrl('webcare-pro-settings','privacy')}>{__('Review privacy settings', 'webcare-pro-security')}</a>
+            <button className="webcare-btn webcare-btn-secondary" type="button" onClick={() => void load(true)}>
+              {__('Run DNS and TLS checks', 'webcare-pro-security')}
+            </button>
+          </div>
+        </section>
       )}
 
       {/* Visual Diff Modal */}

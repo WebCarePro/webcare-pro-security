@@ -1,3 +1,4 @@
+import { ConfirmModalHost } from '../components/ui/ConfirmModal';
 import { Component, createRoot, render } from '@wordpress/element';
 import App from '../App';
 
@@ -137,6 +138,7 @@ function mountScan() {
   const app = (
     <ScanErrorBoundary>
       <App initialTab={resolvedTab as any} />
+      <ConfirmModalHost />
     </ScanErrorBoundary>
   );
 

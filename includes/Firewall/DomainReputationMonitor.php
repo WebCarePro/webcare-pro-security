@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace WebCareProScanner\Firewall;
 
+use WebCareProScanner\Core\PrivacyGate;
 use WebCareProScanner\System\AuditLogger;
 
 if (!defined('ABSPATH')) {
@@ -27,7 +28,6 @@ class DomainReputationMonitor {
         'zen.spamhaus.org'        => 'Spamhaus Zen (Spam/Exploits/Direct Botnets)',
         'bl.spamcop.net'          => 'SpamCop Network Defense',
         'b.barracudacentral.org'  => 'Barracuda Reputation Network',
-        'dnsbl.sorbs.net'         => 'SORBS Aggregate Blacklist',
     ];
 
     private const DOMAIN_DNSBLS = [
@@ -74,67 +74,78 @@ class DomainReputationMonitor {
     }
 
     /**
-     * Run full reputation, SSL, and DNSBL assessment.
-     *
-     * @param bool $force_refresh
-     * @return array
+     * Permission can be withdrawn between resolver calls.
+     * @phpstan-impure
      */
-    public static function run_reputation_audit(bool $force_refresh = false): array {
-        if (!\WebCareProScanner\Core\PrivacyGate::is_transport_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_SITE_DIAGNOSTICS, 'dns-tls')) {
-            return [
-                'status'            => 'skipped_by_privacy',
-                'scanned_timestamp' => time(),
-                'domain'            => (string) (wp_parse_url(home_url('/'), PHP_URL_HOST) ?? 'localhost'),
-                'issues'            => [],
-                'message'           => __('DNS and TLS reputation checks were skipped by the site privacy settings.', 'webcare-pro-security'),
-            ];
+    private static function allowed(): bool {
+        return PrivacyGate::is_transport_allowed(PrivacyGate::CHANNEL_SITE_DIAGNOSTICS, 'dns-tls');
+    }
+
+    private static function skip(string $status, string $message): array {
+        return ['success' => false, 'status' => $status, 'issues' => [], 'message' => $message];
+    }
+
+    private static function blocked(): array {
+        return self::skip('skipped_by_privacy', __('DNS and TLS checks are off in Privacy. You can keep using local protection.', 'webcare-pro-security'));
+    }
+
+    /** A status read never schedules or starts a network operation. */
+    public static function saved_report(): array {
+        if (!PrivacyGate::is_channel_allowed(PrivacyGate::CHANNEL_SITE_DIAGNOSTICS)) {
+            return self::blocked();
         }
+        $cached = get_option(self::OPTION_REPORT, null);
+        if (!is_array($cached) || !is_int($cached['scanned_timestamp'] ?? null)
+            || $cached['scanned_timestamp'] <= 0 || $cached['scanned_timestamp'] > time()
+            || !in_array($cached['status'] ?? null, ['checked', 'partial'], true)
+            || !isset($cached['ssl']['status'], $cached['dns']['status'], $cached['dnsbl']['providers'])
+            || ($cached['site'] ?? '') !== wp_hash(home_url('/'), 'auth', 'sha256')) {
+            return self::skip('no_report', __('No saved result for this site. You can run a check when ready.', 'webcare-pro-security'));
+        }
+        unset($cached['site']);
+        $cached['stale'] = time() - $cached['scanned_timestamp'] >= 12 * HOUR_IN_SECONDS;
+        return $cached;
+    }
 
+    public static function run_reputation_audit(bool $force_refresh = false): array {
+        if (!PrivacyGate::is_channel_allowed(PrivacyGate::CHANNEL_SITE_DIAGNOSTICS)) {
+            return self::blocked();
+        }
         if (!$force_refresh) {
-            $settings = class_exists('\\WebCareProScanner\\System\\SettingsManager')
-                ? \WebCareProScanner\System\SettingsManager::get_settings()
-                : [];
+            $settings = \WebCareProScanner\System\SettingsManager::get_settings();
             if (empty($settings['cron_domain_reputation_enabled'])) {
-                return [
-                    'score'             => 100,
-                    'scanned_timestamp' => time(),
-                    'domain'            => (string) (wp_parse_url(home_url('/'), PHP_URL_HOST) ?? 'localhost'),
-                    'issues'            => [],
-                    'message'           => __('Domain reputation automated audit is disabled. Please opt in via Settings.', 'webcare-pro-security'),
-                ];
+                return self::skip('disabled', __('Scheduled domain checks are off.', 'webcare-pro-security'));
             }
-
-            $cached = get_option(self::OPTION_REPORT, null);
-            if (is_array($cached) && !empty($cached['scanned_timestamp']) && (time() - $cached['scanned_timestamp']) < (12 * HOUR_IN_SECONDS)) {
+            $cached = self::saved_report();
+            if (!empty($cached['success']) && !$cached['stale']) {
                 return $cached;
             }
         }
-
-        $site_url = home_url('/');
-        $parsed = wp_parse_url($site_url);
-        $domain = $parsed['host'] ?? 'localhost';
-
-        $resolved_ip = gethostbyname($domain);
-        $is_local = filter_var($resolved_ip, FILTER_VALIDATE_IP) !== false
-            && filter_var($resolved_ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false;
-
-        $ssl_info    = self::check_ssl_certificate($domain);
-        $dns_info    = self::check_dns_records($domain);
-        $dnsbl_info  = self::check_dnsbl_status($domain, $resolved_ip, $is_local);
-
+        $domain = strtolower((string) wp_parse_url(home_url('/'), PHP_URL_HOST));
+        if (!self::valid_name($domain)) {
+            return self::skip('unsupported', __('This site has no eligible public hostname.', 'webcare-pro-security'));
+        }
+        if (!self::allowed()) {
+            return self::blocked();
+        }
+        $ip = gethostbyname($domain);
+        if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_GLOBAL_RANGE)) {
+            return self::skip('unavailable', __('No public IPv4 address could be verified. No result was saved.', 'webcare-pro-security'));
+        }
+        $ssl_info = self::check_ssl_certificate($domain);
+        $dns_info = self::check_dns_records($domain);
+        $dnsbl_info = self::check_dnsbl_status($domain, $ip, false);
+        if (!self::allowed()) {
+            return self::blocked();
+        }
         $issues = [];
-        $score = 100;
-
-        // SSL deductions
         if ($ssl_info['status'] === 'expired') {
-            $score -= 40;
             $issues[] = [
                 'type'     => 'ssl_expired',
                 'severity' => 'critical',
                 'message'  => esc_html__('SSL Certificate has expired! Visitors will see browser security warning screens.', 'webcare-pro-security'),
             ];
         } elseif ($ssl_info['status'] === 'expiring_soon') {
-            $score -= 15;
             $issues[] = [
                 'type'     => 'ssl_expiring',
                 'severity' => 'warning',
@@ -146,24 +157,20 @@ class DomainReputationMonitor {
             ];
         }
 
-        // DNSBL deductions
         if ($dnsbl_info['total_listed'] > 0) {
-            $score -= (min(50, $dnsbl_info['total_listed'] * 25));
             $issues[] = [
                 'type'     => 'dnsbl_listed',
                 'severity' => 'critical',
                 'message'  => sprintf(
                     /* translators: 1: number of listings, 2: comma-separated list names */
-                    esc_html__('Site domain or server IP is listed on %1$d threat blocklist(s): %2$s.', 'webcare-pro-security'),
+                    esc_html__('Review responses from %1$d blocklist services before taking action (%2$s).', 'webcare-pro-security'),
                     $dnsbl_info['total_listed'],
                     implode(', ', $dnsbl_info['listed_names'])
                 ),
             ];
         }
 
-        // SPF / DMARC deductions
-        if (!$dns_info['has_dmarc'] && !$is_local) {
-            $score -= 10;
+        if (($dns_info['status'] ?? '') === 'checked' && !$dns_info['has_dmarc']) {
             $issues[] = [
                 'type'     => 'missing_dmarc',
                 'severity' => 'warning',
@@ -171,38 +178,32 @@ class DomainReputationMonitor {
             ];
         }
 
-        $overall_status = 'clean';
-        if ($score < 60) {
-            $overall_status = 'critical';
-        } elseif ($score < 90) {
-            $overall_status = 'warning';
-        }
-
+        $complete = in_array($ssl_info['status'], ['healthy', 'expiring_soon', 'expired'], true)
+            && ($dns_info['status'] ?? '') === 'checked' && $dnsbl_info['status'] === 'checked';
         $report = [
-            'success'           => true,
-            'scanned_at'        => current_time('mysql'),
+            'success' => true,
             'scanned_timestamp' => time(),
-            'domain'            => $domain,
-            'resolved_ip'       => $resolved_ip,
-            'is_local_env'      => $is_local,
-            'reputation_score'  => max(0, $score),
-            'status'            => $overall_status,
-            'issues'            => $issues,
-            'ssl'               => $ssl_info,
-            'dns'               => $dns_info,
-            'dnsbl'             => $dnsbl_info,
+            'status' => $complete ? 'checked' : 'partial',
+            'issues' => $issues,
+            'ssl' => array_intersect_key($ssl_info, array_flip(['status', 'valid_to'])),
+            'dns' => array_intersect_key($dns_info, array_flip(['status', 'has_spf', 'has_dmarc', 'has_mx'])),
+            'dnsbl' => $dnsbl_info,
+            'site' => wp_hash(home_url('/'), 'auth', 'sha256'),
         ];
-
         update_option(self::OPTION_REPORT, $report, false);
-
-        if (count($issues) > 0) {
-            AuditLogger::log(
-                'domain_reputation_anomaly',
-                sprintf('Domain reputation audit identified %d warning(s) for %s (Score: %d/100).', count($issues), $domain, $score)
-            );
+        if (get_option(self::OPTION_REPORT) !== $report) {
+            return self::skip('unavailable', __('Could not verify the saved check. Refresh to see the previous result.', 'webcare-pro-security'));
         }
+        if ($issues) {
+            AuditLogger::log('domain_reputation_anomaly', sprintf('Domain diagnostics recorded %d observations.', count($issues)));
+        }
+        return self::saved_report();
+    }
 
-        return $report;
+    private static function valid_name(string $domain): bool {
+        return str_contains($domain, '.') && !filter_var($domain, FILTER_VALIDATE_IP)
+            && filter_var($domain, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)
+            && !preg_match('/\.(?:local|localhost|internal|test|invalid|example)$/Di', $domain);
     }
 
     /**
@@ -212,45 +213,16 @@ class DomainReputationMonitor {
      * @return array
      */
     public static function check_ssl_certificate(string $domain): array {
-        if ($domain === 'localhost' || filter_var($domain, FILTER_VALIDATE_IP)) {
-            return [
-                'status'         => 'local_or_ip',
-                'days_remaining' => 999,
-                'issuer'         => 'Local Development',
-                'subject'        => $domain,
-                'valid_from'     => current_time('mysql'),
-                'valid_to'       => current_time('mysql'),
-                'sans'           => [$domain],
-            ];
+        if (!self::allowed()) {
+            return ['status' => 'blocked_privacy'];
         }
-
-        if (class_exists(\WebCareProScanner\Core\PrivacyGate::class)
-            && !\WebCareProScanner\Core\PrivacyGate::is_transport_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_SITE_DIAGNOSTICS, 'dns-tls')
-        ) {
-            return [
-                'status'         => 'blocked_privacy',
-                'days_remaining' => 0,
-                'issuer'         => 'Blocked by Privacy Policy',
-                'subject'        => $domain,
-                'valid_from'     => '',
-                'valid_to'       => '',
-                'sans'           => [],
-            ];
+        if (!self::valid_name($domain)) {
+            return ['status' => 'local_or_ip'];
         }
-
         $resolved_ip = gethostbyname($domain);
-        if (filter_var($resolved_ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
-            return [
-                'status'         => 'local_or_ip',
-                'days_remaining' => 999,
-                'issuer'         => 'Local Development',
-                'subject'        => $domain,
-                'valid_from'     => current_time('mysql'),
-                'valid_to'       => current_time('mysql'),
-                'sans'           => [$domain],
-            ];
+        if (!filter_var($resolved_ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_GLOBAL_RANGE)) {
+            return ['status' => 'unreachable'];
         }
-
         $context = stream_context_create([
             'ssl' => [
                 'capture_peer_cert' => true,
@@ -263,53 +235,26 @@ class DomainReputationMonitor {
 
         $errno = 0;
         $errstr = '';
-        $client = @stream_socket_client('ssl://' . $domain . ':443', $errno, $errstr, 5, STREAM_CLIENT_CONNECT, $context);
+        if (!self::allowed()) {
+            return ['status' => 'blocked_privacy'];
+        }
+        $client = @stream_socket_client('ssl://' . $resolved_ip . ':443', $errno, $errstr, 5, STREAM_CLIENT_CONNECT, $context);
 
         if (!$client) {
-            return [
-                'status'         => 'unreachable',
-                'days_remaining' => 0,
-                'issuer'         => 'Unavailable',
-                'subject'        => $domain,
-                'valid_from'     => '',
-                'valid_to'       => '',
-                'sans'           => [],
-            ];
+            return ['status' => 'unreachable'];
         }
-
         $params = stream_context_get_params($client);
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Closing network socket stream.
         fclose($client);
 
         $cert_resource = $params['options']['ssl']['peer_certificate'] ?? null;
-        if (!$cert_resource) {
-            return [
-                'status'         => 'no_cert',
-                'days_remaining' => 0,
-                'issuer'         => 'None',
-                'subject'        => $domain,
-                'valid_from'     => '',
-                'valid_to'       => '',
-                'sans'           => [],
-            ];
-        }
-
-        $cert = openssl_x509_parse($cert_resource);
+        $cert = $cert_resource ? openssl_x509_parse($cert_resource) : false;
         if (!$cert || !isset($cert['validTo_time_t'])) {
-            return [
-                'status'         => 'parse_failed',
-                'days_remaining' => 0,
-                'issuer'         => 'Unknown',
-                'subject'        => $domain,
-                'valid_from'     => '',
-                'valid_to'       => '',
-                'sans'           => [],
-            ];
+            return ['status' => 'no_cert'];
         }
-
         $now = time();
         $valid_to = $cert['validTo_time_t'];
-        $days_left = (int) round(($valid_to - $now) / 86400);
+        $days_left = (int) ceil(($valid_to - $now) / DAY_IN_SECONDS);
 
         $status = 'healthy';
         if ($days_left <= 0) {
@@ -318,26 +263,7 @@ class DomainReputationMonitor {
             $status = 'expiring_soon';
         }
 
-        $issuer_parts = $cert['issuer'] ?? [];
-        $issuer_name = $issuer_parts['O'] ?? ($issuer_parts['CN'] ?? 'Unknown CA');
-
-        $sans = [];
-        if (!empty($cert['extensions']['subjectAltName'])) {
-            $raw_sans = explode(',', $cert['extensions']['subjectAltName']);
-            foreach ($raw_sans as $s) {
-                $sans[] = trim(str_replace('DNS:', '', $s));
-            }
-        }
-
-        return [
-            'status'         => $status,
-            'days_remaining' => max(0, $days_left),
-            'issuer'         => sanitize_text_field($issuer_name),
-            'subject'        => sanitize_text_field($cert['subject']['CN'] ?? $domain),
-            'valid_from'     => gmdate('Y-m-d H:i:s', $cert['validFrom_time_t'] ?? $now),
-            'valid_to'       => gmdate('Y-m-d H:i:s', $valid_to),
-            'sans'           => $sans,
-        ];
+        return ['status' => $status, 'days_remaining' => $days_left, 'valid_to' => gmdate('Y-m-d H:i:s', $valid_to)];
     }
 
     /**
@@ -347,71 +273,30 @@ class DomainReputationMonitor {
      * @return array
      */
     public static function check_dns_records(string $domain): array {
-        if (!\WebCareProScanner\Core\PrivacyGate::is_transport_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_SITE_DIAGNOSTICS, 'dns-tls')) {
-            return [
-                'has_spf'      => false,
-                'spf_record'   => '',
-                'has_dmarc'    => false,
-                'dmarc_record' => '',
-                'has_mx'       => false,
-                'status'       => 'blocked_privacy',
-            ];
+        $missing = ['has_spf' => false, 'has_dmarc' => false, 'has_mx' => false];
+        if (!self::allowed()) {
+            return ['status' => 'blocked_privacy'] + $missing;
         }
-
-        if ($domain === 'localhost' || filter_var($domain, FILTER_VALIDATE_IP)) {
-            return [
-                'has_spf'   => true,
-                'spf_record'=> 'v=spf1 +ip4:127.0.0.1 ~all (Local)',
-                'has_dmarc' => true,
-                'dmarc_record'=> 'v=DMARC1; p=none (Local)',
-                'has_mx'    => true,
-            ];
+        if (!self::valid_name($domain) || !function_exists('dns_get_record')) {
+            return ['status' => 'unavailable'] + $missing;
         }
-
-        $has_spf = false;
-        $spf_record = '';
-        $has_dmarc = false;
-        $dmarc_record = '';
-        $has_mx = false;
-
-        // Query domain TXT records for SPF
-        $txt_records = @dns_get_record($domain, DNS_TXT);
-        if (is_array($txt_records)) {
-            foreach ($txt_records as $rec) {
-                $txt = $rec['txt'] ?? ($rec['entries'][0] ?? '');
-                if (str_starts_with($txt, 'v=spf1')) {
-                    $has_spf = true;
-                    $spf_record = substr($txt, 0, 200);
-                    break;
+        $txt = @dns_get_record($domain, DNS_TXT);
+        $dmarc = self::allowed() ? @dns_get_record('_dmarc.' . $domain, DNS_TXT) : false;
+        $mx = self::allowed() ? @dns_get_record($domain, DNS_MX) : false;
+        if (!is_array($txt) || !is_array($dmarc) || !is_array($mx)) {
+            return ['status' => 'unavailable'] + $missing;
+        }
+        $has = static function (array $records, string $prefix): bool {
+            foreach ($records as $record) {
+                if (str_starts_with($record['txt'] ?? ($record['entries'][0] ?? ''), $prefix)) {
+                    return true;
                 }
             }
-        }
-
-        // Query _dmarc.domain TXT records for DMARC
-        $dmarc_records = @dns_get_record('_dmarc.' . $domain, DNS_TXT);
-        if (is_array($dmarc_records)) {
-            foreach ($dmarc_records as $rec) {
-                $txt = $rec['txt'] ?? ($rec['entries'][0] ?? '');
-                if (str_starts_with($txt, 'v=DMARC1')) {
-                    $has_dmarc = true;
-                    $dmarc_record = substr($txt, 0, 200);
-                    break;
-                }
-            }
-        }
-
-        // Query MX records
-        $mx_records = @dns_get_record($domain, DNS_MX);
-        if (is_array($mx_records) && count($mx_records) > 0) {
-            $has_mx = true;
-        }
-
+            return false;
+        };
         return [
-            'has_spf'      => $has_spf,
-            'spf_record'   => $spf_record,
-            'has_dmarc'    => $has_dmarc,
-            'dmarc_record' => $dmarc_record,
-            'has_mx'       => $has_mx,
+            'status' => 'checked', 'has_spf' => $has($txt, 'v=spf1'),
+            'has_dmarc' => $has($dmarc, 'v=DMARC1'), 'has_mx' => !empty($mx),
         ];
     }
 
@@ -424,80 +309,45 @@ class DomainReputationMonitor {
      * @return array
      */
     public static function check_dnsbl_status(string $domain, string $ip, bool $is_local): array {
-        if (!\WebCareProScanner\Core\PrivacyGate::is_transport_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_SITE_DIAGNOSTICS, 'dns-tls')) {
-            return [
-                'total_checked' => 0,
-                'total_listed'  => 0,
-                'is_clean'      => true,
-                'listed_names'  => [],
-                'providers'     => [],
-                'status'        => 'blocked_privacy',
-            ];
+        $empty = ['total_checked' => 0, 'total_listed' => 0, 'providers' => [], 'listed_names' => []];
+        if (!self::allowed()) {
+            return ['status' => 'blocked_privacy'] + $empty;
         }
-
-        if ($is_local) {
-            return [
-                'total_checked' => 0,
-                'total_listed'  => 0,
-                'is_clean'      => true,
-                'listed_names'  => [],
-                'providers'     => [],
-            ];
+        if ($is_local || !self::valid_name($domain) || !function_exists('dns_get_record')
+            || !filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_GLOBAL_RANGE)) {
+            return ['status' => 'unavailable'] + $empty;
         }
 
         $providers = [];
-        $listed_names = [];
-
-        // Reverse IP for IPv4 DNSBL query (e.g. 1.2.3.4 -> 4.3.2.1.zen.spamhaus.org)
-        $ip_parts = explode('.', $ip);
-        $reverse_ip = (count($ip_parts) === 4) ? implode('.', array_reverse($ip_parts)) : '';
-
-        // 1. IP-based DNSBLs
-        if (!empty($reverse_ip)) {
-            foreach (self::IP_DNSBLS as $host => $name) {
-                $query = $reverse_ip . '.' . $host;
-                $listed = false;
-                $res = @gethostbyname($query);
-                if ($res !== $query && str_starts_with($res, '127.0.0.')) {
-                    $listed = true;
-                    $listed_names[] = $name;
+        $names = [];
+        $checked = 0;
+        $reversed = implode('.', array_reverse(explode('.', $ip)));
+        foreach (self::IP_DNSBLS + self::DOMAIN_DNSBLS as $host => $name) {
+            if (!self::allowed()) {
+                return ['status' => 'blocked_privacy'] + $empty;
+            }
+            $subject = isset(self::IP_DNSBLS[$host]) ? $reversed : $domain;
+            $answers = @dns_get_record($subject . '.' . $host, DNS_A);
+            $state = 'unavailable';
+            if ($answers === []) {
+                $state = 'no_record';
+            } elseif (is_array($answers)) {
+                foreach ($answers as $answer) {
+                    if (str_starts_with($answer['ip'] ?? '', '127.0.0.')) {
+                        $state = 'response';
+                        $names[] = $name;
+                        break;
+                    }
                 }
-                $providers[] = [
-                    'type'     => 'ip',
-                    'host'     => $host,
-                    'name'     => $name,
-                    'is_listed'=> $listed,
-                    'response' => $listed ? $res : 'Clean',
-                ];
             }
-        }
-
-        // 2. Domain-based DNSBLs
-        foreach (self::DOMAIN_DNSBLS as $host => $name) {
-            $query = $domain . '.' . $host;
-            $listed = false;
-            $res = @gethostbyname($query);
-            if ($res !== $query && str_starts_with($res, '127.0.0.')) {
-                $listed = true;
-                $listed_names[] = $name;
+            if ($state !== 'unavailable') {
+                ++$checked;
             }
-            $providers[] = [
-                'type'     => 'domain',
-                'host'     => $host,
-                'name'     => $name,
-                'is_listed'=> $listed,
-                'response' => $listed ? $res : 'Clean',
-            ];
+            $providers[] = ['name' => $name, 'status' => $state];
         }
-
-        $total_listed = count($listed_names);
-
         return [
-            'total_checked' => count($providers),
-            'total_listed'  => $total_listed,
-            'is_clean'      => ($total_listed === 0),
-            'listed_names'  => $listed_names,
-            'providers'     => $providers,
+            'total_checked' => $checked, 'total_listed' => count($names), 'listed_names' => $names,
+            'status' => $checked === count($providers) ? 'checked' : 'partial', 'providers' => $providers,
         ];
     }
 }

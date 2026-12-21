@@ -34,7 +34,7 @@ final class AdvisoryMatcher {
     public const string ETAG_STATE_KEY    = 'http_etag';
     public const int MAX_FEED_BYTES       = 4194304; // 4 MB ceiling
 
-    /** @var array{loaded: bool, verified: bool, source: string, version: string, generated_at: int, by_component: array<string, list<array<string, mixed>>>}|null */
+    /** @var array{loaded: bool, verified: bool, source: string, version: string, generated_at: int, sources: list<string>, by_component: array<string, list<array<string, mixed>>>}|null */
     private static ?array $memoizedIndex = null;
 
     private static ?string $customSeedPath         = null;
@@ -81,7 +81,7 @@ final class AdvisoryMatcher {
      * Load and index the highest-priority cryptographically verified local advisory snapshot.
      * Fails closed if signature verification fails on any candidate artifact.
      *
-     * @return array{loaded: bool, verified: bool, source: string, version: string, generated_at: int, by_component: array<string, list<array<string, mixed>>>}
+     * @return array{loaded: bool, verified: bool, source: string, version: string, generated_at: int, sources: list<string>, by_component: array<string, list<array<string, mixed>>>}
      */
     public static function loadVerifiedIndex(): array {
         if (self::$memoizedIndex !== null) {
@@ -89,8 +89,14 @@ final class AdvisoryMatcher {
         }
 
         $active = null;
+        try {
+            $live = self::getLiveSnapshotPath();
+        } catch (\RuntimeException $unavailable) {
+            // The bundled, signed seed still works when the private store is unavailable.
+            $live = '';
+        }
         $candidates = [
-            ['source' => 'vault_live', 'path' => self::getLiveSnapshotPath()],
+            ['source' => 'vault_live', 'path' => $live],
             ['source' => 'bundled_seed', 'path' => self::getBundledSeedPath()],
         ];
 
@@ -102,7 +108,8 @@ final class AdvisoryMatcher {
                 continue;
             }
             $size = @filesize($path);
-            if (!is_int($size) || $size <= 2 || $size > self::MAX_FEED_BYTES) {
+            if (!is_int($size) || $size <= 2 || $size > self::MAX_FEED_BYTES
+                || $size * 48 >= \WebCareProScanner\Core\MemoryGuard::get_remaining_budget_bytes(0.65)) {
                 continue;
             }
 
@@ -111,11 +118,12 @@ final class AdvisoryMatcher {
             }
 
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Reading verified local advisory snapshot artifact.
-            $raw = @file_get_contents($path);
-            if (!is_string($raw) || $raw === '' || !json_validate($raw)) {
+            $raw = @file_get_contents($path, false, null, 0, $size + 1);
+            if (!is_string($raw) || strlen($raw) !== $size || !json_validate($raw, 32)) {
                 continue;
             }
-            $decoded = json_decode($raw, true);
+            $decoded = json_decode($raw, true, 32);
+            unset($raw);
             if (!is_array($decoded) || !is_array($decoded['advisories'] ?? null)) {
                 continue;
             }
@@ -143,6 +151,7 @@ final class AdvisoryMatcher {
                 'source'       => $cand['source'],
                 'version'      => (string) ($decoded['snapshot_version'] ?? '0.0.1'),
                 'generated_at' => (int) ($decoded['generated_at'] ?? 0),
+                'sources'      => self::sources($decoded),
                 'by_component' => $byComponent,
             ];
 
@@ -171,6 +180,7 @@ final class AdvisoryMatcher {
                     'source'       => 'advisory_snapshot_store',
                     'version'      => (string) ($loaded['snapshot_version'] ?? '0.0.1'),
                     'generated_at' => (int) ($loaded['generated_at'] ?? 0),
+                    'sources'      => self::sources($loaded),
                     'by_component' => $byComponent,
                 ];
 
@@ -187,11 +197,55 @@ final class AdvisoryMatcher {
             'source'       => 'none',
             'version'      => '',
             'generated_at' => 0,
+            'sources'      => [],
             'by_component' => [],
         ];
         return self::$memoizedIndex;
     }
 
+    /** @return list<string> */
+    private static function sources(array $snapshot): array {
+        $sources = is_array($snapshot['sources'] ?? null) ? $snapshot['sources'] : [];
+        return array_values(array_filter(array_slice($sources, 0, 8), static fn ($source): bool =>
+            is_string($source) && $source !== '' && strlen($source) <= 128));
+    }
+
+    /** Describe the exact index selected by matching. Missing dates cannot establish freshness.
+     * @return array<string,mixed>
+     */
+    public static function health(): array {
+        $index = self::loadVerifiedIndex();
+        $import = AdvisorySnapshotStore::get_status();
+        $generated = $index['generated_at'];
+        $age = $generated > 0 && $generated <= time() ? time() - $generated : null;
+        $stale = $age === null || $age > AdvisorySnapshotStore::DEFAULT_STALE_TTL;
+        $count = 0;
+        $withdrawn = 0;
+        foreach ($index['by_component'] as $rows) {
+            foreach ($rows as $row) {
+                ++$count;
+                if (!empty($row['withdrawn'])) {
+                    ++$withdrawn;
+                }
+            }
+        }
+        $trusted = $index['verified'] && $age !== null && $count > $withdrawn;
+        return [
+            'has_snapshot' => $index['loaded'],
+            'source' => $index['source'],
+            'sources' => $index['sources'],
+            'snapshot_version' => $index['version'],
+            'generated_at' => $generated,
+            'age_seconds' => $age,
+            'imported_at' => (int) ($import['imported_at'] ?? 0),
+            'imported_version' => (string) ($import['snapshot_version'] ?? ''),
+            'verified_signature' => $index['verified'],
+            'entry_count' => $count,
+            'withdrawn_count' => $withdrawn,
+            'stale' => $stale,
+            'coverage_status' => $trusted ? ($stale ? 'stale' : 'verified') : 'unknown',
+        ];
+    }
     /**
      * Match a single WordPress component (`core`|`plugin`|`theme`) strictly offline in local RAM.
      *
@@ -223,12 +277,14 @@ final class AdvisoryMatcher {
         $matches        = [];
         $virtualPatches = [];
         $hasUnknown     = false;
+        $hasActive      = false;
 
         foreach ($records as $adv) {
             if (!empty($adv['withdrawn'])) {
                 continue;
             }
             $bounds = is_array($adv['version_bounds'] ?? null) ? $adv['version_bounds'] : [];
+            $hasActive = true;
             $state  = self::evaluateVersionBounds($cleanVer, $bounds);
             if ($state === 'affected') {
                 $matches[] = $adv;
@@ -244,7 +300,7 @@ final class AdvisoryMatcher {
             }
         }
 
-        $verdict = !empty($matches) ? 'affected' : ($hasUnknown ? 'unknown' : 'unaffected');
+        $verdict = !empty($matches) ? 'affected' : (!$hasActive || $hasUnknown ? 'unknown' : 'unaffected');
 
         return [
             'verdict'         => $verdict,
@@ -620,7 +676,7 @@ final class AdvisoryMatcher {
         if (!$hasConstraint && !empty($bounds['range']) && is_string($bounds['range']) && class_exists(CVEIntelligenceService::class)) {
             $hasConstraint = true;
             $tri = CVEIntelligenceService::evaluate_version_range_tri_state($installedVersion, $bounds['range']);
-            return $tri === 'vulnerable' ? 'affected' : (($tri === 'not_vulnerable' || $tri === 'safe') ? 'unaffected' : 'unknown');
+            return $tri === 'vulnerable' ? 'affected' : ($tri === 'not_vulnerable' ? 'unaffected' : 'unknown');
         }
 
         return $hasConstraint ? 'affected' : 'unknown';
@@ -638,7 +694,7 @@ final class AdvisoryMatcher {
 
         if (function_exists('get_plugins')) {
             foreach (get_plugins() as $file => $meta) {
-                if (!is_string($file) || !is_array($meta)) {
+                if (!is_string($file)) {
                     continue;
                 }
                 $slug = str_contains($file, '/') ? explode('/', $file, 2)[0] : pathinfo($file, PATHINFO_FILENAME);
@@ -651,7 +707,7 @@ final class AdvisoryMatcher {
 
         if (function_exists('wp_get_themes')) {
             foreach (wp_get_themes() as $slug => $themeObj) {
-                if (is_string($slug) && is_object($themeObj) && method_exists($themeObj, 'get')) {
+                if (is_string($slug)) {
                     $ver = trim((string) $themeObj->get('Version'));
                     if ($ver !== '') {
                         $themes[strtolower($slug)] = $ver;

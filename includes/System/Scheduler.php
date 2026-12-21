@@ -5,6 +5,8 @@ namespace WebCareProScanner\System;
 
 use WebCareProScanner\Api\Controllers\ScanController;
 use WebCareProScanner\Scan\ScanLock;
+use WebCareProScanner\Notifications\NotificationDispatcher;
+use WebCareProScanner\Reports\WeeklyDigestEngine;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -86,44 +88,19 @@ class Scheduler {
         }
     }
 
-    /**
-     * Executes the Monday Morning Peace-of-Mind security digest
-     */
-    public static function run_weekly_digest(bool $force = false): bool {
-        if (!class_exists('\\WebCareProScanner\\Notifications\\NotificationDispatcher') || !class_exists('\\WebCareProScanner\\Reports\\WeeklyDigestEngine')) {
-            return false;
+    /** Manual runs respect the same channel choices as the scheduled digest. */
+    public static function run_weekly_digest(): array {
+        $event = 'weekly_peace_of_mind_digest';
+        if (!NotificationDispatcher::is_event_enabled($event, 'email')
+            && !NotificationDispatcher::is_event_enabled($event, 'webhook')) {
+            return ['email' => null, 'webhook' => null];
         }
 
-        // Strict Policy: Only proceed if administrator explicitly enabled the event in Notification Center,
-        // or if explicitly forced via manual "Run Now" in Cron Control Center
-        $is_email_on = \WebCareProScanner\Notifications\NotificationDispatcher::is_event_enabled('weekly_peace_of_mind_digest', 'email');
-        $is_webhook_on = \WebCareProScanner\Notifications\NotificationDispatcher::is_event_enabled('weekly_peace_of_mind_digest', 'webhook');
-
-        if (!$force && !$is_email_on && !$is_webhook_on) {
-            // Silently abort if disabled by user (the default state)
-            return false;
-        }
-
-        $telemetry = \WebCareProScanner\Reports\WeeklyDigestEngine::compile_weekly_telemetry();
-        $email_html = \WebCareProScanner\Reports\WeeklyDigestEngine::render_email_html($telemetry);
-
-        $payload = [
-            /* translators: %s: site name */
-            'title'     => sprintf(__('Your Site Had a Safe Week • %s', 'webcare-pro-security'), $telemetry['site_name']),
-            /* translators: 1: total blocked threats, 2: bot logins stopped, 3: verified files count */
-            'message'   => sprintf(__('WebCare Pro blocked %1$s automated threats, stopped %2$s bot logins, and verified %3$s files intact this week. No action needed.', 'webcare-pro-security'), number_format($telemetry['total_blocked']), number_format($telemetry['login_blocks']), number_format($telemetry['verified_files'])),
-            'severity'  => 'info',
-            'html_body' => $email_html,
-            'details'   => $telemetry,
-        ];
-
-        if ($force && !$is_email_on && !$is_webhook_on) {
-            $payload['force_email'] = true;
-        }
-
-        \WebCareProScanner\Notifications\NotificationDispatcher::trigger('weekly_peace_of_mind_digest', $payload);
-
-        return true;
+        return NotificationDispatcher::trigger($event, [
+            'title'    => __('WebCare Pro weekly security summary', 'webcare-pro-security'),
+            'message'  => WeeklyDigestEngine::message(),
+            'severity' => 'info',
+        ]);
     }
 
     /** Cron and explicitly requested scans use the same on-disk queue and leases as the browser. */

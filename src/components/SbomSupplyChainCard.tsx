@@ -64,17 +64,7 @@ export const SbomSupplyChainCard = ({
 
   const handleSubTabSwitch = (tab: 'sbom' | 'gatekeeper' | 'advisor' | 'lockfiles' | 'scripts') => {
     setActiveSubTab(tab);
-    const sectionName = tab === 'sbom' ? 'inventory' : tab === 'advisor' ? 'install-guard' : tab;
-    if (onSubTabChange) {
-      onSubTabChange(tab);
-    } else {
-      try {
-        const url = new URL(window.location.href);
-        url.searchParams.set('section', sectionName);
-        url.searchParams.delete('subtab');
-        window.history.pushState({ section: sectionName }, '', url.toString());
-      } catch (e) {}
-    }
+    onSubTabChange?.(tab);
   };
   
   // SBOM State

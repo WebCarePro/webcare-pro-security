@@ -1,4 +1,8 @@
-import { useState, useEffect } from '@wordpress/element';
+import { useState, useEffect, useRef } from '@wordpress/element';
+import { __ } from '@wordpress/i18n';
+import { wizardSteps, wizardRoute, confirmedSave, type WizardMode, type WizardTab } from '../utils/wizardRoute';
+import { buildAdminUrl, navigateToRoute } from '../utils/routeRegistry';
+import { startScan } from '../utils/startScan';
 import {
   ArrowLeft,
   ArrowRight,
@@ -9,14 +13,16 @@ import {
   ShieldCheck,
   Globe
 } from 'lucide-react';
-import { isPrivacyAuditReport, PrivacyControlCard } from './PrivacyControlCard';
 import { apiRequest } from '../utils/api';
 import { applyWebCareTheme, getWebCareTheme } from '../utils/theme';
 import { WizardTopBar } from './wizard/WizardTopBar';
 import { WizardNavigationRail } from './wizard/WizardNavigationRail';
-import { BlueprintModal } from './wizard/BlueprintModal';
-import { DetectedSmartRulesPanel, SmartRulesPayload } from './shared/DetectedSmartRulesPanel';
+import type { SmartRulesPayload } from './shared/DetectedSmartRulesPanel';
 import { lazyPanel } from './ui/lazyPanel';
+
+const PrivacyControlCard = lazyPanel(async () => (await import('./PrivacyControlCard')).PrivacyControlCard);
+const BlueprintModal = lazyPanel(async () => (await import('./wizard/BlueprintModal')).BlueprintModal);
+const DetectedSmartRulesPanel = lazyPanel(async () => (await import('./shared/DetectedSmartRulesPanel')).DetectedSmartRulesPanel);
 
 const Step01StackArchetype = lazyPanel(async () => (await import('./wizard/steps/Step01StackArchetype')).Step01StackArchetype);
 const Step02RuntimeTelemetry = lazyPanel(async () => (await import('./wizard/steps/Step02RuntimeTelemetry')).Step02RuntimeTelemetry);
@@ -41,13 +47,12 @@ interface WizardStatus {
   ip_whitelist?: Array<{ ip: string; label: string; created_at?: string }>;
   is_cloudflare_active: boolean;
   cf_ray?: string;
-  admin_email: string;
+  whitelist_snapshot: string;
   site_name: string;
   site_domain?: string;
   root_domain?: string;
   detected_archetype: 'ecommerce' | 'business' | 'blog' | 'membership';
   wizard_completed: boolean;
-  support_code: string;
   waf_settings?: any;
   server_info?: any;
   active_plugin_slugs?: string[];
@@ -57,7 +62,6 @@ interface WizardStatus {
   egress_status?: any;
   stack_snapshot?: any;
   capability_profile?: any;
-  notification_settings?: any;
   smart_rules?: SmartRulesPayload | null;
 }
 
@@ -67,106 +71,123 @@ export const SetupWizard = () => {
   const [saving, setSaving] = useState<boolean>(false);
   const [status, setStatus] = useState<WizardStatus | null>(null);
 
-  // Persona Mode: 'calm' (3 steps) vs 'express' (6 steps) vs 'developer' (14 steps)
-  const [wizardMode, setWizardMode] = useState<'calm' | 'express' | 'developer'>(() => {
-    try {
-      const saved = localStorage.getItem('webcare_wizard_mode');
-      if (saved === 'calm' || saved === 'express' || saved === 'developer') return saved;
-    } catch {}
-    return 'calm';
-  });
-  const [isBlueprintModalOpen, setIsBlueprintModalOpen] = useState<boolean>(false);
-  const [configuredSteps, setConfiguredSteps] = useState<Set<number>>(new Set([1]));
-
-  // Top-level Wizard Tab ('studio' | 'privacy') synced via &tab= per Section 14
-  const [wizardTab, setWizardTab] = useState<'studio' | 'privacy'>(() => {
-    try {
-      const t = new URLSearchParams(window.location.search).get('tab');
-      if (t === 'privacy') return 'privacy';
-    } catch {}
-    return 'studio';
-  });
-
-  const selectWizardTab = (nextTab: 'studio' | 'privacy') => {
-    setWizardTab(nextTab);
-    try {
-      const url = new URL(window.location.href);
-      url.searchParams.set('tab', nextTab);
-      window.history.pushState({ tab: nextTab }, '', url.toString());
-    } catch {}
+  const initial = wizardRoute(window.location.search);
+  const [wizardMode, setWizardMode] = useState<WizardMode>(initial.mode);
+  const [wizardTab, setWizardTab] = useState<WizardTab>(initial.tab);
+  const [isBlueprintModalOpen, setIsBlueprintModalOpen] = useState(false);
+  const [configuredSteps, setConfiguredSteps] = useState(new Set<number>());
+  const [visited, setVisited] = useState(new Set<number>());
+  const [edited, setEdited] = useState(new Set<number>());
+  const [failed, setFailed] = useState<number | null>(null);
+  const [saveMessage, setSaveMessage] = useState('');
+  const [savedFinal, setSavedFinal] = useState(false);
+  const [cfCheck, setCfCheck] = useState<{ status: 'verified' | 'blocked' | 'failed' | 'unknown'; time?: string }>({status:'unknown'});
+  const [scope, setScope] = useState<'plugins_themes' | 'full'>('plugins_themes');
+  const revision = useRef(0);
+  const pendingSave = useRef(false);
+  const [connectionBusy, setConnectionBusy] = useState(false);
+  const rememberConnection = (zone: string) => {
+    setCfToken('');
+    setCfZone(zone);
+    setStatus(prev => prev ? { ...prev, cloudflare_status: {
+      has_saved_token: true, zone_id: zone || prev.cloudflare_status?.zone_id || '', is_active: !!prev.cloudflare_status?.is_active,
+    } } : prev);
   };
+  const stage = useRef<HTMLElement>(null);
+  const receipt = useRef<{ mode: WizardMode; steps: number[] }>({mode: 'calm', steps: []});
+  const latestUrl = useRef(0);
 
+  function applyRoute(mode: WizardMode, next: number, tab: WizardTab) {
+    if (mode !== wizardMode) {
+      setConfiguredSteps(new Set(receipt.current.mode === mode ? receipt.current.steps : []));
+      setVisited(new Set([next]));
+      setEdited(new Set());
+      setFailed(null);
+      setSaveMessage('');
+      setSavedFinal(false);
+    } else {
+      setVisited(previous => new Set([...previous, next]));
+    }
+    setWizardMode(mode);
+    setStep(next);
+    setWizardTab(tab);
+    latestUrl.current++;
+  }
+
+  function move(next: number, mode = wizardMode, tab = wizardTab, replace = false) {
+    if (pendingSave.current || connectionBusy || next < 1 || next > wizardSteps[mode].length) return;
+    applyRoute(mode, next, tab);
+    navigateToRoute('webcare-pro-setup', tab, '', {mode, step: next}, {replace});
+    if (!replace) {
+      const requested = latestUrl.current;
+      const trigger = document.activeElement;
+      requestAnimationFrame(() => {
+        // A later step or keyboard action takes priority over the pending focus transfer.
+        if (requested !== latestUrl.current) return;
+        if (document.activeElement === trigger || document.activeElement === document.body) {
+          stage.current?.focus();
+        }
+      });
+    }
+  }
+
+  function markEdited() {
+    setEdited(previous => new Set([...previous, step]));
+    setSavedFinal(false);
+    setSaveMessage('');
+  }
+
+  const selectWizardTab = (tab: WizardTab) => move(step, wizardMode, tab);
   useEffect(() => {
-    const onPop = () => {
-      try {
-        const t = new URLSearchParams(window.location.search).get('tab');
-        setWizardTab(t === 'privacy' ? 'privacy' : 'studio');
-      } catch {}
+    const restore = () => {
+      const route = wizardRoute(window.location.search);
+      applyRoute(route.mode, route.step, route.tab);
     };
-    window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
-  }, []);
-
+    window.addEventListener('popstate', restore);
+    return () => window.removeEventListener('popstate', restore);
+  }, [wizardMode]);
   // Privacy & Outbound Gate state hydrated from server audit state
-  const [privacySettings, setPrivacySettings] = useState<Record<string, any>>({});
+  const [privacySettings, setPrivacySettings] = useState<Record<string, boolean>>({});
+  const [privacyRevision, setPrivacyRevision] = useState<number | null>(null);
   const [savingPrivacy, setSavingPrivacy] = useState<boolean>(false);
   const [privacyNotice, setPrivacyNotice] = useState<string | null>(null);
+  const [savedLocal, setSavedLocal] = useState<boolean | undefined>();
 
-  useEffect(() => {
-    let mounted = true;
-    apiRequest({ path: '/webcare-pro-security/v1/privacy/audit', method: 'GET' })
-      .then(res => {
-        if (!mounted || !isPrivacyAuditReport(res)) return;
-        const hydrated: Record<string, boolean> = {
-          privacy_strict_local_mode: res.strict_local_mode,
-        };
-        for (const ch of res.channels) {
-          hydrated[ch.setting_key] = ch.enabled;
-        }
-        setPrivacySettings((prev) => ({
-          ...prev,
-          ...hydrated,
-        }));
-      })
-      .catch(() => {});
-    return () => { mounted = false; };
-  }, []);
-
-  const handleUpdatePrivacySetting = (key: string, value: boolean) => {
-    setPrivacySettings((prev) => ({
-      ...prev,
-      [key]: value,
-    }));
+  const discardPrivacy = () => {
+    setPrivacyRevision(null);
+    setPrivacySettings({});
+    setPrivacyNotice(null);
   };
 
-  const handleSavePrivacy = async (overrideSettings?: Record<string, any>) => {
+  const handleUpdatePrivacySetting = (key: string, value: boolean, sourceRevision: number) => {
+    setPrivacyNotice(null);
+    setPrivacyRevision(previous => previous ?? sourceRevision);
+    setPrivacySettings(prev => ({ ...prev, [key]: value }));
+  };
+
+  const handleSavePrivacy = async () => {
+    if (privacyRevision === null || savingPrivacy) return;
     setSavingPrivacy(true);
     setPrivacyNotice(null);
     try {
-      const payload = overrideSettings || privacySettings;
-      await apiRequest({
+      const result = await apiRequest<{ revision: number; settings: Record<string, boolean> }>({
         path: '/webcare-pro-security/v1/settings',
         method: 'POST',
-        data: payload,
+        data: { ...privacySettings, expected_revision: privacyRevision },
       });
-      setPrivacyNotice('Privacy & Outbound Gate settings saved successfully.');
-    } catch (err: any) {
-      setPrivacyNotice(err?.message || 'Failed to save Privacy & Outbound Gate settings.');
+      if (result?.success !== true || result.revision !== privacyRevision + 1
+          || typeof result.settings?.privacy_strict_local_mode !== 'boolean'
+          || Object.entries(privacySettings).some(([key, value]) => result.settings[key] !== value)) {
+        throw Error('Save not confirmed');
+      }
+      discardPrivacy();
+      setSavedLocal(result.settings.privacy_strict_local_mode);
+      setPrivacyNotice(__('Privacy choices saved.', 'webcare-pro-security'));
+    } catch {
+      setPrivacyNotice(__('Privacy changes were not confirmed. Your edits are still here. Refresh the report before retrying.', 'webcare-pro-security'));
     } finally {
       setSavingPrivacy(false);
     }
-  };
-
-  const handleEnableAllPrivacy = async (channelKeys: string[]) => {
-    const next: Record<string, any> = {
-      ...privacySettings,
-      privacy_strict_local_mode: false,
-    };
-    channelKeys.forEach((k) => {
-      next[k] = true;
-    });
-    setPrivacySettings(next);
-    await handleSavePrivacy(next);
   };
 
   // Theme Mode
@@ -193,12 +214,10 @@ export const SetupWizard = () => {
 
   // Step 1: Foundation & Archetype
   const [archetype, setArchetype] = useState<string>('business');
-  const [adaptiveStackMonitoring, setAdaptiveStackMonitoring] = useState<boolean>(true);
-  const [environmentOverride, setEnvironmentOverride] = useState<string>('auto');
 
   // Step 2 & 3: Telemetry & Whitelist
   const [trustedProxyIps, setTrustedProxyIps] = useState<string[]>([]);
-  const [whitelistIp, setWhitelistIp] = useState<boolean>(true);
+  const [whitelistIp, setWhitelistIp] = useState(false);
   const [ipWhitelistEntries, setIpWhitelistEntries] = useState<Array<{ ip: string; label: string; created_at?: string }>>([]);
 
   // Step 4 & 5: Perimeter WAF, CAF 2.0 & Woo Armor
@@ -349,23 +368,7 @@ export const SetupWizard = () => {
   const [adaptiveThrottling, setAdaptiveThrottling] = useState<boolean>(true);
   const [batchDelayMs, setBatchDelayMs] = useState<number>(0);
 
-  // Step 13: AI Copilot & SOC Alerts
-  const [scanSchedule, setScanSchedule] = useState<string>('daily');
-  const [alertEmail, setAlertEmail] = useState<string>('');
-  const [alerts, setAlerts] = useState<any>({
-    notify_critical: true,
-    notify_logins: true,
-    notify_panic: true,
-    notify_waf_lockout_spike: true,
-    notify_plugin_vulns: true,
-    weekly_digest_enabled: true,
-  });
-  const [slackWebhookUrl, setSlackWebhookUrl] = useState<string>('');
-  const [discordWebhookUrl, setDiscordWebhookUrl] = useState<string>('');
-  const [customWebhookUrl, setCustomWebhookUrl] = useState<string>('');
-  const [aiProvider, setAiProvider] = useState<string>('gemini');
-  const [aiApiKey, setAiApiKey] = useState<string>('');
-  const [aiModel, setAiModel] = useState<string>('gemini-3.5-flash-lite');
+  const [scanSchedule, setScanSchedule] = useState('manual');
   const [savingWhitelist, setSavingWhitelist] = useState<boolean>(false);
   const [whitelistSaveNotice, setWhitelistSaveNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -384,67 +387,23 @@ export const SetupWizard = () => {
   const hydrateFromStatus = (res: any, updateStepAndMode: boolean = false) => {
     if (!res) return;
     setStatus(res);
+    if (typeof res.privacy_strict_local_mode === 'boolean') setSavedLocal(res.privacy_strict_local_mode);
     if (res.detected_archetype) setArchetype(res.detected_archetype);
-    if (res.admin_email) setAlertEmail(res.admin_email);
-    if (typeof res.is_whitelisted === 'boolean') {
-      if (res.is_whitelisted) {
-        setWhitelistIp(true);
-      } else if (!updateStepAndMode || res.wizard_completed || Number(res.wizard_current_step || 1) > 4) {
-        setWhitelistIp(false);
-      }
-    }
+    setWhitelistIp(res.is_whitelisted === true);
     if (res.scan_schedule) setScanSchedule(res.scan_schedule);
 
     if (updateStepAndMode) {
-      const urlParams = new URLSearchParams(window.location.search);
-      const modeFromUrl = urlParams.get('mode');
-      if (modeFromUrl === 'calm' || modeFromUrl === 'express' || modeFromUrl === 'developer') {
-        setWizardMode(modeFromUrl);
-      } else if (res.wizard_mode === 'calm' || res.wizard_mode === 'express' || res.wizard_mode === 'developer') {
-        setWizardMode(res.wizard_mode);
-      }
-
-      const activeMode = (modeFromUrl === 'calm' || modeFromUrl === 'express' || modeFromUrl === 'developer')
-        ? modeFromUrl
-        : (res.wizard_mode || 'calm');
-      const maxStep = activeMode === 'calm' ? 3 : (activeMode === 'express' ? 6 : 14);
-
-      const stepFromUrl = parseInt(urlParams.get('step') || '0', 10);
-      const resolvedStep = (stepFromUrl >= 1 && stepFromUrl <= maxStep)
-        ? stepFromUrl
-        : (res.wizard_current_step && res.wizard_current_step >= 1 && res.wizard_current_step <= maxStep ? res.wizard_current_step : 1);
-
-      setStep(resolvedStep);
-
-      if (resolvedStep > 1) {
-        const preConfigured = new Set<number>();
-        for (let i = 1; i < resolvedStep; i++) {
-          preConfigured.add(i);
-        }
-        setConfiguredSteps(preConfigured);
-      }
+      const route = wizardRoute(window.location.search, res);
+      const steps = Array.isArray(res.wizard_saved_steps) ? res.wizard_saved_steps : [];
+      receipt.current = { mode: res.wizard_mode || 'calm', steps };
+      revision.current = Number(res.wizard_revision) || 0;
+      setConfiguredSteps(new Set<number>(route.mode === res.wizard_mode ? steps : []));
+      move(route.step, route.mode, route.tab, true);
     }
 
     // State Re-Hydration: IP Whitelist
     if (Array.isArray(res.ip_whitelist)) {
       setIpWhitelistEntries(res.ip_whitelist);
-    }
-
-    // State Re-Hydration: Notification Settings (canonical SettingsManager derived)
-    if (res.notification_settings && typeof res.notification_settings === 'object') {
-      const ns = res.notification_settings;
-      if (typeof ns.email_recipient === 'string' && ns.email_recipient) {
-        setAlertEmail(ns.email_recipient);
-      }
-      setAlerts((prev: any) => ({
-        ...prev,
-        notify_critical: ns.notify_critical !== undefined ? !!ns.notify_critical : prev.notify_critical,
-        notify_logins: ns.notify_logins !== undefined ? !!ns.notify_logins : prev.notify_logins,
-        notify_panic: ns.notify_panic !== undefined ? !!ns.notify_panic : prev.notify_panic,
-        notify_waf_lockout_spike: ns.notify_waf_lockout_spike !== undefined ? !!ns.notify_waf_lockout_spike : prev.notify_waf_lockout_spike,
-        notify_plugin_vulns: ns.notify_plugin_vulns !== undefined ? !!ns.notify_plugin_vulns : prev.notify_plugin_vulns,
-        weekly_digest_enabled: ns.weekly_digest_enabled !== undefined ? !!ns.weekly_digest_enabled : prev.weekly_digest_enabled,
-      }));
     }
 
     // State Re-Hydration: Cloudflare
@@ -511,6 +470,8 @@ export const SetupWizard = () => {
       setWafAdvanced((prev: any) => ({
         ...prev,
         ...res.waf_settings,
+        waf_enabled: res.waf_settings.waf_enabled !== false && res.waf_settings.waf_mode !== 'disabled',
+        waf_learning_mode: res.waf_settings.waf_mode === 'learning',
         ...detectedSmartDefaults,
         waf_ecommerce_safe_mode: hasSmartDefault('waf_ecommerce_safe_mode')
           ? detectedSmartDefaults.waf_ecommerce_safe_mode
@@ -665,26 +626,6 @@ export const SetupWizard = () => {
         } catch (e) {}
       }
 
-      // AI Settings Re-hydration
-      if (s.ai_provider) {
-        setAiProvider(s.ai_provider);
-        if (s.ai_provider === 'gemini') {
-          if (s.gemini_model) setAiModel(s.gemini_model);
-          if (s.has_gemini_key) setAiApiKey('••••••••');
-        } else if (s.ai_provider === 'openai') {
-          if (s.openai_model) setAiModel(s.openai_model);
-          if (s.has_openai_key) setAiApiKey('••••••••');
-        } else if (s.ai_provider === 'claude') {
-          if (s.claude_model) setAiModel(s.claude_model);
-          if (s.has_claude_key) setAiApiKey('••••••••');
-        } else if (s.ai_provider === 'deepseek') {
-          if (s.deepseek_model) setAiModel(s.deepseek_model);
-          if (s.has_deepseek_key) setAiApiKey('••••••••');
-        } else if (s.ai_provider === 'openrouter') {
-          if (s.openrouter_model) setAiModel(s.openrouter_model);
-          if (s.has_openrouter_key) setAiApiKey('••••••••');
-        }
-      }
     }
   };
 
@@ -706,17 +647,20 @@ export const SetupWizard = () => {
     setSavingWhitelist(true);
     setWhitelistSaveNotice(null);
     try {
-      const res = await apiRequest<Pick<WizardStatus, 'is_whitelisted' | 'ip_whitelist'>>({
+      const res = await apiRequest<Pick<WizardStatus, 'is_whitelisted' | 'ip_whitelist' | 'whitelist_snapshot'>>({
         path: '/wizard/save',
         method: 'POST',
         data: {
           whitelist_only: true,
+          whitelist_snapshot: status?.whitelist_snapshot,
           is_intermediate_step: true,
           whitelist_ip: nextWhitelistIp,
           ip_whitelist_entries: nextEntries,
         },
       });
-      if (!res?.success) {
+      if (res?.success !== true || res.is_whitelisted !== nextWhitelistIp || !res.whitelist_snapshot
+        || !Array.isArray(res.ip_whitelist) || res.ip_whitelist.length !== nextEntries.length
+        || !nextEntries.every(item => res.ip_whitelist?.some(saved => saved.ip === item.ip))) {
         setWhitelistSaveNotice({
           type: 'error',
           text: res?.message || 'Failed to save IP whitelist to Firewall Rules.',
@@ -727,9 +671,9 @@ export const SetupWizard = () => {
         prev
           ? {
               ...prev,
-              is_whitelisted:
-                typeof res.is_whitelisted === 'boolean' ? res.is_whitelisted : nextWhitelistIp,
-              ip_whitelist: Array.isArray(res.ip_whitelist) ? res.ip_whitelist : nextEntries,
+              whitelist_snapshot: res.whitelist_snapshot,
+              is_whitelisted: res.is_whitelisted,
+              ip_whitelist: res.ip_whitelist,
             }
           : prev
       );
@@ -761,7 +705,7 @@ export const SetupWizard = () => {
     (async () => {
       try {
         const res = await apiRequest<WizardStatus>({ path: '/wizard/status' });
-        if (isMounted && res) {
+        if (isMounted && res?.success === true) {
           hydrateFromStatus(res, true);
         }
       } catch (e) {
@@ -773,19 +717,18 @@ export const SetupWizard = () => {
     return () => { isMounted = false; };
   }, []);
 
-  const totalSteps = wizardMode === 'calm' ? 3 : (wizardMode === 'express' ? 6 : 14);
+  const totalSteps = wizardSteps[wizardMode].length;
 
   // Centralized Wizard Payload Builder
   const buildWizardPayload = (targetStepNum?: number) => ({
     current_step: targetStepNum !== undefined ? targetStepNum : step,
     wizard_mode: wizardMode,
-    whitelist_ip: whitelistIp,
-    ip_whitelist_entries: ipWhitelistEntries,
     archetype,
     caf_profile: cafProfile,
     firewall_settings: {
-      waf_enabled: wafAdvanced.waf_enabled !== false,
-      waf_learning_mode: !!wafAdvanced.waf_learning_mode,
+      waf_mode: wafAdvanced.waf_enabled !== false && wafAdvanced.waf_learning_mode !== (status?.waf_settings?.waf_mode === 'learning')
+        ? wafAdvanced.waf_learning_mode ? 'learning' : 'enabled'
+        : undefined,
       waf_block_uploads_exec: firewallToggles.block_malicious_uploads,
       waf_enable_brute_force_shield: firewallToggles.brute_force_protection,
       waf_enable_virtual_patching: firewallToggles.virtual_patching,
@@ -845,17 +788,7 @@ export const SetupWizard = () => {
       block_exfil_webhooks: true,
       block_suspicious_tld: true,
     },
-    cloudflare: (cfToken.trim() && cfToken !== '••••••••') ? {
-      api_token: cfToken.trim(),
-      zone_id: cfZone.trim() || undefined
-    } : (cfZone.trim() || status?.cloudflare_status?.has_saved_token) ? {
-      zone_id: cfZone.trim() || undefined
-    } : undefined,
     scan_schedule: scanSchedule,
-    alerts: {
-      email: alertEmail,
-      ...alerts,
-    },
     custom_scan_options: customScanOptions,
     scan_batch_size: scanBatchSize,
     scan_memory_safety_envelope: memoryEnvelope,
@@ -891,184 +824,74 @@ export const SetupWizard = () => {
         excluded_paths: (scannerSettings.excluded_paths || []).join('\n'),
         excluded_extensions: (scannerSettings.excluded_extensions || []).join(', '),
       } : {}),
-      ai_enabled: (aiProvider === 'wp_ai_connect') || (aiApiKey.trim() !== '' && aiApiKey !== '••••••••'),
-      ai_provider: aiProvider,
-      gemini_api_key: (aiProvider === 'gemini' && aiApiKey !== '••••••••') ? aiApiKey.trim() : undefined,
-      openai_api_key: (aiProvider === 'openai' && aiApiKey !== '••••••••') ? aiApiKey.trim() : undefined,
-      claude_api_key: (aiProvider === 'claude' && aiApiKey !== '••••••••') ? aiApiKey.trim() : undefined,
-      deepseek_api_key: (aiProvider === 'deepseek' && aiApiKey !== '••••••••') ? aiApiKey.trim() : undefined,
-      openrouter_api_key: (aiProvider === 'openrouter' && aiApiKey !== '••••••••') ? aiApiKey.trim() : undefined,
-      gemini_model: aiProvider === 'gemini' ? (aiModel || 'gemini-3.5-flash-lite') : undefined,
-      openai_model: aiProvider === 'openai' ? (aiModel || 'gpt-6.1-sol') : undefined,
-      claude_model: aiProvider === 'claude' ? (aiModel || 'claude-sonnet-5-5') : undefined,
-      deepseek_model: aiProvider === 'deepseek' ? (aiModel || 'deepseek-chat') : undefined,
-      openrouter_model: aiProvider === 'openrouter' ? (aiModel || 'auto') : undefined,
     }
   });
 
-  const handleSaveAndNext = async () => {
-    setConfiguredSteps((prev) => new Set([...prev, step]));
-    const nextStep = step < totalSteps ? step + 1 : step;
-
-    setSavingStep(true);
+  async function advance(launch = false) {
+    if (pendingSave.current || connectionBusy || savingPrivacy || savingWhitelist) return;
+    const final = step === totalSteps;
+    const next = Math.min(step + 1, totalSteps);
+    const at = latestUrl.current;
+    pendingSave.current = true;
+    if (final) setSaving(true);
+    else setSavingStep(true);
+    setFailed(null);
+    setSaveMessage('');
+    let acknowledged = final && savedFinal;
     try {
-      const saveRes = await apiRequest<Pick<WizardStatus, 'is_whitelisted' | 'ip_whitelist'>>({
-        path: '/wizard/save',
-        method: 'POST',
-        data: {
-          ...buildWizardPayload(nextStep),
-          is_intermediate_step: true,
-        },
-      });
-      if (saveRes && (typeof saveRes.is_whitelisted === 'boolean' || Array.isArray(saveRes.ip_whitelist))) {
-        setStatus((prev) =>
-          prev
-            ? {
-                ...prev,
-                is_whitelisted:
-                  typeof saveRes.is_whitelisted === 'boolean' ? saveRes.is_whitelisted : prev.is_whitelisted,
-                ip_whitelist: Array.isArray(saveRes.ip_whitelist) ? saveRes.ip_whitelist : prev.ip_whitelist,
-              }
-            : prev
-        );
+      if (!acknowledged) {
+        const result: any = await apiRequest({
+          path: '/wizard/save', method: 'POST',
+          data: { ...buildWizardPayload(next), saved_step: step, is_intermediate_step: !final, wizard_revision: revision.current },
+        });
+        if (!confirmedSave(result, wizardMode, step, next, revision.current)) throw Error('missing_receipt');
+        revision.current = result.wizard_revision;
+        receipt.current = { mode: wizardMode, steps: result.wizard_saved_steps };
+        acknowledged = true;
+        if (latestUrl.current !== at) return;
+        setConfiguredSteps(new Set<number>(result.wizard_saved_steps));
+        setEdited(previous => {
+          const updated = new Set(previous);
+          updated.delete(step);
+          return updated;
+        });
+        setStatus(prev => prev ? {
+          ...prev,
+          whitelist_snapshot: result.whitelist_snapshot ?? prev.whitelist_snapshot,
+          ip_whitelist: result.ip_whitelist ?? prev.ip_whitelist,
+          is_whitelisted: result.is_whitelisted ?? prev.is_whitelisted,
+          waf_settings: { ...prev.waf_settings, waf_mode: result.waf_mode ?? prev.waf_settings?.waf_mode },
+        } : prev);
+        if (typeof result.is_whitelisted === 'boolean') setWhitelistIp(result.is_whitelisted);
+        if (Array.isArray(result.ip_whitelist)) setIpWhitelistEntries(result.ip_whitelist);
+        setSavedFinal(final);
       }
-    } catch (e) {
-      console.warn('Silent save on step advance warning', e);
-    } finally {
-      setSavingStep(false);
-    }
-
-    if (step < totalSteps) {
-      setStep(nextStep);
-      try {
-        const url = new URL(window.location.href);
-        url.searchParams.set('step', String(nextStep));
-        window.history.replaceState(null, '', url.toString());
-      } catch (err) {}
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-  };
-
-  const handleBack = () => {
-    if (step > 1) {
-      const prevStep = step - 1;
-      // Quietly persist settings with target step so refresh stays on prevStep
-      apiRequest<Pick<WizardStatus, 'is_whitelisted' | 'ip_whitelist'>>({
-        path: '/wizard/save',
-        method: 'POST',
-        data: {
-          ...buildWizardPayload(prevStep),
-          is_intermediate_step: true,
-        },
-      }).catch(() => {});
-
-      setStep(prevStep);
-      try {
-        const url = new URL(window.location.href);
-        url.searchParams.set('step', String(prevStep));
-        window.history.replaceState(null, '', url.toString());
-      } catch (err) {}
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-  };
-
-  // Dynamic Security Posture Score Calculation
-  const calculatePostureScore = () => {
-    let score = 0;
-    let armedCount = 0;
-
-    if (whitelistIp || (status?.is_whitelisted ?? false) || ipWhitelistEntries.length > 0) {
-      score += 5;
-      armedCount += 1;
-    }
-    if (firewallToggles.virtual_patching && firewallToggles.block_malicious_uploads) {
-      score += 15;
-      armedCount += 4;
-    } else {
-      score += 5;
-    }
-    if (status?.preload_waf?.is_active || status?.preload_waf?.is_compiled) {
-      score += 12;
-      armedCount += 1;
-    }
-    if (cfToken.trim() || status?.cloudflare_status?.has_saved_token) {
-      score += 15;
-      armedCount += 4;
-    }
-    score += 8;
-    armedCount += 3;
-    if (archetype === 'ecommerce' || archetype === 'membership') {
-      score += 7;
-      armedCount += 5;
-    } else {
-      score += 7;
-      armedCount += 2;
-    }
-    if (egressMode === 'enforce') {
-      score += 8;
-      armedCount += 1;
-    } else if (egressMode === 'monitor') {
-      score += 4;
-      armedCount += 1;
-    }
-    if (identitySettings.two_factor_enabled || identitySettings.passkeys_enabled) {
-      score += 10;
-      armedCount += 3;
-    } else {
-      score += 5;
-      armedCount += 1;
-    }
-    if (serverSettings.security_headers_enabled) {
-      score += 7;
-      armedCount += 3;
-    }
-    const activePasses = Object.values(customScanOptions).filter(Boolean).length;
-    if (activePasses >= 10 && scanSchedule !== 'manual') {
-      score += 8;
-      armedCount += activePasses;
-    } else {
-      score += 4;
-      armedCount += activePasses;
-    }
-    if (alertEmail || alerts.notify_critical) {
-      score += 5;
-      armedCount += 2;
-    }
-
-    return {
-      score: Math.min(100, score),
-      controlsArmed: armedCount,
-    };
-  };
-
-  const { score: currentPostureScore, controlsArmed: currentControlsArmed } = calculatePostureScore();
-
-  // Save Everything Handler
-  const handleCompleteWizard = async (launchAudit: boolean = true) => {
-    setSaving(true);
-    try {
-      await apiRequest<Pick<WizardStatus, 'is_whitelisted' | 'ip_whitelist'>>({
-        path: '/wizard/save',
-        method: 'POST',
-        data: {
-          ...buildWizardPayload(step),
-          is_intermediate_step: false,
-        }
-      });
-
-      if (launchAudit) {
-        window.location.href = 'admin.php?page=webcare-pro-scanner&autorun=1';
+      if (latestUrl.current !== at) return;
+      if (!final) {
+        pendingSave.current = false;
+        move(next);
+      } else if (!launch) {
+        window.location.href = buildAdminUrl('webcare-pro-security');
       } else {
-        window.location.href = 'admin.php?page=webcare-pro-security';
+        setSaveMessage(__('Setup saved. Waiting for the scan to start…', 'webcare-pro-security'));
+        const run = await startScan(apiRequest, scope);
+        if (latestUrl.current === at) window.location.href = buildAdminUrl('webcare-pro-scanner', 'malware', 'issues', { scan_id: run.scan_id });
       }
-    } catch (e) {
-      console.error('Failed to complete wizard', e);
-      window.location.href = 'admin.php?page=webcare-pro-security';
+    } catch (error: any) {
+      if (latestUrl.current !== at) return;
+      if (!acknowledged) setFailed(step);
+      setSaveMessage(acknowledged
+        ? __('Setup was saved. The scan start was not confirmed. Check Scanner before retrying.', 'webcare-pro-security')
+        : error?.code === 'wizard_changed'
+          ? __('Setup changed in another tab. Your draft is still here. Review saved settings before reloading.', 'webcare-pro-security')
+          : __('The save was not confirmed. Your draft is still here. Check your settings or try again.', 'webcare-pro-security'));
+      requestAnimationFrame(() => document.getElementById('webcare-setup-message')?.focus());
     } finally {
+      pendingSave.current = false;
+      setSavingStep(false);
       setSaving(false);
     }
-  };
-
+  }
   // Blueprint Export / Import Handlers
   const currentBlueprintConfig = {
     archetype,
@@ -1090,7 +913,6 @@ export const SetupWizard = () => {
     scan_batch_delay_ms: batchDelayMs,
     governance_settings: governanceSettings,
     targeted_rules: targetedRules,
-    alerts,
   };
 
   const handleImportBlueprint = (imported: any) => {
@@ -1124,9 +946,6 @@ export const SetupWizard = () => {
     }
     if (Array.isArray(imported.targeted_rules)) {
       setTargetedRules(imported.targeted_rules);
-    }
-    if (imported.alerts) {
-      setAlerts((prev: any) => ({ ...prev, ...imported.alerts }));
     }
   };
 
@@ -1164,7 +983,12 @@ export const SetupWizard = () => {
       </div>
     );
   }
-
+  if (!status) {
+    return <section className="webcare-firewall-section-group" role="alert">
+      <p>{__('Saved settings could not be read. Reload setup before making changes.', 'webcare-pro-security')}</p>
+      <button type="button" className="webcare-btn webcare-btn-primary" onClick={() => window.location.reload()}>{__('Reload setup', 'webcare-pro-security')}</button>
+    </section>;
+  }
   // Developer Mode Step Renderer
   const renderDeveloperStep = () => {
     switch (step) {
@@ -1174,10 +998,6 @@ export const SetupWizard = () => {
             archetype={archetype}
             setArchetype={handleArchetypeSelect}
             status={status}
-            adaptiveStackMonitoring={adaptiveStackMonitoring}
-            setAdaptiveStackMonitoring={setAdaptiveStackMonitoring}
-            environmentOverride={environmentOverride}
-            setEnvironmentOverride={setEnvironmentOverride}
           />
         );
       case 2:
@@ -1194,7 +1014,7 @@ export const SetupWizard = () => {
           <Step03BehavioralModularWaf
             status={status}
             onRefreshStatus={fetchStatus}
-            onContinueInBackground={() => setStep(4)}
+            onContinueInBackground={() => move(4)}
           />
         );
       case 4:
@@ -1239,9 +1059,10 @@ export const SetupWizard = () => {
               apiRequest={apiRequest}
               settings={privacySettings}
               onUpdateSetting={handleUpdatePrivacySetting}
-              onSave={() => handleSavePrivacy()}
-              onEnableAll={handleEnableAllPrivacy}
-              showEnableAllButton={true}
+              onSave={handleSavePrivacy}
+              draftRevision={privacyRevision}
+              onDiscard={discardPrivacy}
+              onLocalChange={setSavedLocal}
               saving={savingPrivacy}
             />
             <Step06EgressSmtpShield
@@ -1270,10 +1091,12 @@ export const SetupWizard = () => {
           <Step08CloudflareEdge
             status={status}
             cfToken={cfToken}
-            setCfToken={setCfToken}
+            setCfToken={value => {setCfToken(value); setCfCheck({status: 'unknown'});}}
             cfZone={cfZone}
-            setCfZone={setCfZone}
-            onGoToPrivacyStep={() => setStep(7)}
+            setCfZone={value => {setCfZone(value); setCfCheck({status: 'unknown'});}}
+            onGoToPrivacyStep={() => selectWizardTab('privacy')}
+              onSaved={rememberConnection} onBusy={setConnectionBusy} local={savedLocal}
+              onVerification={status => setCfCheck({status, time: status === 'unknown' ? undefined : new Date().toLocaleString()})}
           />
         );
       case 10:
@@ -1315,38 +1138,25 @@ export const SetupWizard = () => {
       case 13:
         return (
           <Step13AiCopilotAlerts
+            local={savedLocal}
+            onReviewPrivacy={() => selectWizardTab('privacy')}
             scanSchedule={scanSchedule}
             setScanSchedule={setScanSchedule}
-            alertEmail={alertEmail}
-            setAlertEmail={setAlertEmail}
-            alerts={alerts}
-            setAlerts={setAlerts}
-            slackWebhookUrl={slackWebhookUrl}
-            setSlackWebhookUrl={setSlackWebhookUrl}
-            discordWebhookUrl={discordWebhookUrl}
-            setDiscordWebhookUrl={setDiscordWebhookUrl}
-            customWebhookUrl={customWebhookUrl}
-            setCustomWebhookUrl={setCustomWebhookUrl}
-            aiProvider={aiProvider}
-            setAiProvider={setAiProvider}
-            aiApiKey={aiApiKey}
-            setAiApiKey={setAiApiKey}
-            aiModel={aiModel}
-            setAiModel={setAiModel}
           />
         );
       case 14:
         return (
           <Step14LedgerLaunch
-            postureScore={currentPostureScore}
-            controlsArmed={currentControlsArmed}
-            archetype={archetype}
-            isCfActive={!!(cfToken.trim() || status?.cloudflare_status?.has_saved_token)}
-            isPreloadActive={!!(status?.preload_waf?.is_active || status?.preload_waf?.is_compiled)}
-            onLaunchAudit={() => handleCompleteWizard(true)}
-            onOpenDashboard={() => handleCompleteWizard(false)}
-            onExportBlueprint={() => setIsBlueprintModalOpen(true)}
-            saving={saving}
+              archetype={archetype}
+              connectionSaved={Boolean(status?.cloudflare_status?.has_saved_token)}
+              connectionSelected={Boolean((cfToken.trim() && cfToken !== '••••••••') || cfZone.trim() !== (status?.cloudflare_status?.zone_id || ''))}
+              verification={cfCheck}
+              isPreloadActive={Boolean(status?.preload_waf?.is_active)}
+              schedule={scanSchedule}
+              local={savedLocal}
+              scope={scope}
+              onScope={setScope}
+              saved={savedFinal}
             governanceSettings={governanceSettings}
             setGovernanceSettings={setGovernanceSettings}
           />
@@ -1377,10 +1187,10 @@ export const SetupWizard = () => {
               <Sparkles size={20} color="var(--webcare-primary, #4f46e5)" style={{ flexShrink: 0 }} />
               <div>
                 <strong style={{ fontSize: '13px', color: 'var(--webcare-text-title, #0f172a)' }}>
-                  60-Second Calm Setup (Step 1 of 3)
+                  Check this site
                 </strong>
                 <p style={{ margin: '2px 0 0 0', fontSize: '12px', color: 'var(--webcare-text-secondary, #475569)' }}>
-                  Select your website type. WebCare Pro automatically applies the optimal conflict-free protection preset tailored to your plugins.
+                  Choose a profile to review the recommended local settings for this site.
                 </p>
               </div>
             </div>
@@ -1388,40 +1198,13 @@ export const SetupWizard = () => {
               archetype={archetype}
               setArchetype={handleArchetypeSelect}
               status={status}
-              adaptiveStackMonitoring={adaptiveStackMonitoring}
-              setAdaptiveStackMonitoring={setAdaptiveStackMonitoring}
-              environmentOverride={environmentOverride}
-              setEnvironmentOverride={setEnvironmentOverride}
             />
           </div>
         );
       case 2:
-        // Step 2: Alerts & Guided Learning Mode + Verified Admin IP Confirmation
         return (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', width: '100%', minWidth: 0, boxSizing: 'border-box' }}>
-            <div
-              style={{
-                padding: '16px 20px',
-                borderRadius: '12px',
-                background: 'rgba(16, 185, 129, 0.04)',
-                border: '1px solid rgba(16, 185, 129, 0.2)',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '12px',
-              }}
-            >
-              <CheckCircle2 size={20} color="#10b981" style={{ flexShrink: 0 }} />
-              <div>
-                <strong style={{ fontSize: '13px', color: 'var(--webcare-text-title, #0f172a)' }}>
-                  Setup (Step 2 of 3) &middot; Alerts and recovery
-                </strong>
-                <p style={{ margin: '2px 0 0 0', fontSize: '12px', color: 'var(--webcare-text-secondary, #475569)' }}>
-                  Confirm your alert email, safe Learning Mode, and explicitly verify your detected admin IP address so you can never be locked out.
-                </p>
-              </div>
-            </div>
-
-            {/* Zero-Lockout IP Allowlist (Requires Explicit Confirmation) */}
+            <p>{__('Review recovery access and local checks. Saving an address takes effect immediately.', 'webcare-pro-security')}</p>
             <Step03ZeroLockoutWhitelist
               status={status}
               whitelistIp={whitelistIp}
@@ -1433,70 +1216,36 @@ export const SetupWizard = () => {
               whitelistSaveNotice={whitelistSaveNotice}
             />
 
-            {/* Alert Email & Learning Mode Card */}
-            <div
-              className="webcare-firewall-rule-card"
-              style={{
-                padding: '20px',
-                borderRadius: '12px',
-                background: 'var(--webcare-bg-panel, #ffffff)',
-                border: '1px solid var(--webcare-border, #e2e8f0)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '16px',
-              }}
-            >
-              <h3 style={{ margin: 0, fontSize: '14px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
-                Security Notifications &amp; Safe Learning Mode
-              </h3>
-
-              <div>
-                <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: 'var(--webcare-text-secondary, #475569)', marginBottom: '6px' }}>
-                  Admin Notification Email
-                </label>
-                <input
-                  type="email"
-                  value={alertEmail}
-                  onChange={(e) => setAlertEmail(e.target.value)}
-                  placeholder="admin@example.com"
-                  className="webcare-input"
-                  style={{
-                    width: '100%',
-                    maxWidth: '400px',
-                    padding: '8px 12px',
-                    borderRadius: '8px',
-                    fontSize: '13px',
-                    border: '1px solid var(--webcare-border, #cbd5e1)',
-                    background: 'var(--webcare-bg-surface, #ffffff)',
-                    color: 'var(--webcare-text-primary, #0f172a)',
-                  }}
-                />
-                <span style={{ display: 'block', fontSize: '11px', color: 'var(--webcare-text-muted, #64748b)', marginTop: '4px' }}>
-                  Instant email alerts for critical vulnerabilities and brute-force surges.
-                </span>
-              </div>
-
+            <Step13AiCopilotAlerts
+              local={savedLocal}
+              onReviewPrivacy={() => selectWizardTab('privacy')}
+              scanSchedule={scanSchedule}
+              setScanSchedule={setScanSchedule}
+            />
+            <div className="webcare-firewall-rule-card" style={{ padding: '16px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px', paddingTop: '8px', borderTop: '1px solid var(--webcare-border, #e2e8f0)' }}>
                 <input
                   type="checkbox"
                   id="calm_learning_mode"
                   checked={!!wafAdvanced.waf_learning_mode}
+                  disabled={wafAdvanced.waf_enabled === false}
                   onChange={(e) => setWafAdvanced({ ...wafAdvanced, waf_learning_mode: e.target.checked })}
                   style={{ width: '16px', height: '16px', cursor: 'pointer' }}
                 />
                 <label htmlFor="calm_learning_mode" style={{ fontSize: '13px', fontWeight: 600, color: 'var(--webcare-text-title, #0f172a)', cursor: 'pointer' }}>
-                  Guided Learning Mode (Recommended for first 48 hours)
+                  {__('Learning mode for up to 24 hours', 'webcare-pro-security')}
                 </label>
               </div>
               <p style={{ margin: '0 0 0 26px', fontSize: '11.5px', color: 'var(--webcare-text-muted, #64748b)' }}>
-                Monitors and profiles genuine visitor traffic to eliminate false alarms before enforcing strict blocks.
+                {wafAdvanced.waf_enabled === false ? __('The firewall is off. Enable it in Firewall first.', 'webcare-pro-security')
+                  : __('Review traffic before changing the rules. Saving again does not restart an active learning period.', 'webcare-pro-security')}
               </p>
             </div>
 
             {/* Detected Smart Rules Parity Summary (Calm Step 2) */}
             <DetectedSmartRulesPanel
               compact
-              title="Detected Stack Smart Rules (Auto-Armed)"
+              title={__('Suggested rules for this site', 'webcare-pro-security')}
               smartRulesPayload={status?.smart_rules}
               wafSettings={wafAdvanced}
               onToggleRule={(settingKey, nextVal) =>
@@ -1510,15 +1259,16 @@ export const SetupWizard = () => {
         return (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', width: '100%', minWidth: 0, boxSizing: 'border-box' }}>
             <Step14LedgerLaunch
-              postureScore={currentPostureScore}
-              controlsArmed={currentControlsArmed}
               archetype={archetype}
-              isCfActive={!!(cfToken.trim() || status?.cloudflare_status?.has_saved_token)}
-              isPreloadActive={!!(status?.preload_waf?.is_active || status?.preload_waf?.is_compiled)}
-              onLaunchAudit={() => handleCompleteWizard(true)}
-              onOpenDashboard={() => handleCompleteWizard(false)}
-              onExportBlueprint={() => setIsBlueprintModalOpen(true)}
-              saving={saving}
+              connectionSaved={Boolean(status?.cloudflare_status?.has_saved_token)}
+              connectionSelected={Boolean((cfToken.trim() && cfToken !== '••••••••') || cfZone.trim() !== (status?.cloudflare_status?.zone_id || ''))}
+              verification={cfCheck}
+              isPreloadActive={Boolean(status?.preload_waf?.is_active)}
+              schedule={scanSchedule}
+              local={savedLocal}
+              scope={scope}
+              onScope={setScope}
+              saved={savedFinal}
               governanceSettings={governanceSettings}
               setGovernanceSettings={setGovernanceSettings}
             />
@@ -1537,21 +1287,18 @@ export const SetupWizard = () => {
             >
               <button
                 type="button"
-                onClick={() => {
-                  setWizardMode('developer');
-                  setStep(1);
-                }}
+                onClick={() => move(1, 'developer', 'studio')}
                 style={{
                   background: 'none',
                   border: 'none',
-                  color: 'var(--webcare-primary, #4f46e5)',
+                  color: 'var(--webcare-action-text)',
                   fontSize: '12.5px',
                   fontWeight: 600,
                   cursor: 'pointer',
                   textDecoration: 'underline',
                 }}
               >
-                Want granular control? Open Advanced 14-Step Pro Hardening Wizard →
+                {__('Open the 14-step Developer setup', 'webcare-pro-security')}
               </button>
             </div>
           </div>
@@ -1571,10 +1318,6 @@ export const SetupWizard = () => {
               archetype={archetype}
               setArchetype={handleArchetypeSelect}
               status={status}
-              adaptiveStackMonitoring={adaptiveStackMonitoring}
-              setAdaptiveStackMonitoring={setAdaptiveStackMonitoring}
-              environmentOverride={environmentOverride}
-              setEnvironmentOverride={setEnvironmentOverride}
             />
             <Step03ZeroLockoutWhitelist
               status={status}
@@ -1612,7 +1355,7 @@ export const SetupWizard = () => {
           <Step03BehavioralModularWaf
             status={status}
             onRefreshStatus={fetchStatus}
-            onContinueInBackground={() => setStep(4)}
+            onContinueInBackground={() => move(4)}
           />
         );
       case 4:
@@ -1630,9 +1373,10 @@ export const SetupWizard = () => {
               apiRequest={apiRequest}
               settings={privacySettings}
               onUpdateSetting={handleUpdatePrivacySetting}
-              onSave={() => handleSavePrivacy()}
-              onEnableAll={handleEnableAllPrivacy}
-              showEnableAllButton={true}
+              onSave={handleSavePrivacy}
+              draftRevision={privacyRevision}
+              onDiscard={discardPrivacy}
+              onLocalChange={setSavedLocal}
               saving={savingPrivacy}
             />
             <Step06EgressSmtpShield
@@ -1647,10 +1391,12 @@ export const SetupWizard = () => {
             <Step08CloudflareEdge
               status={status}
               cfToken={cfToken}
-              setCfToken={setCfToken}
+              setCfToken={value => {setCfToken(value); setCfCheck({status: 'unknown'});}}
               cfZone={cfZone}
-              setCfZone={setCfZone}
-              onGoToPrivacyStep={() => setStep(7)}
+              setCfZone={value => {setCfZone(value); setCfCheck({status: 'unknown'});}}
+              onGoToPrivacyStep={() => selectWizardTab('privacy')}
+              onSaved={rememberConnection} onBusy={setConnectionBusy} local={savedLocal}
+              onVerification={status => setCfCheck({status, time: status === 'unknown' ? undefined : new Date().toLocaleString()})}
             />
           </div>
         );
@@ -1690,35 +1436,22 @@ export const SetupWizard = () => {
         return (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', width: '100%', minWidth: 0, boxSizing: 'border-box' }}>
             <Step13AiCopilotAlerts
+              local={savedLocal}
+              onReviewPrivacy={() => selectWizardTab('privacy')}
               scanSchedule={scanSchedule}
               setScanSchedule={setScanSchedule}
-              alertEmail={alertEmail}
-              setAlertEmail={setAlertEmail}
-              alerts={alerts}
-              setAlerts={setAlerts}
-              slackWebhookUrl={slackWebhookUrl}
-              setSlackWebhookUrl={setSlackWebhookUrl}
-              discordWebhookUrl={discordWebhookUrl}
-              setDiscordWebhookUrl={setDiscordWebhookUrl}
-              customWebhookUrl={customWebhookUrl}
-              setCustomWebhookUrl={setCustomWebhookUrl}
-              aiProvider={aiProvider}
-              setAiProvider={setAiProvider}
-              aiApiKey={aiApiKey}
-              setAiApiKey={setAiApiKey}
-              aiModel={aiModel}
-              setAiModel={setAiModel}
             />
             <Step14LedgerLaunch
-              postureScore={currentPostureScore}
-              controlsArmed={currentControlsArmed}
               archetype={archetype}
-              isCfActive={!!(cfToken.trim() || status?.cloudflare_status?.has_saved_token)}
-              isPreloadActive={!!(status?.preload_waf?.is_active || status?.preload_waf?.is_compiled)}
-              onLaunchAudit={() => handleCompleteWizard(true)}
-              onOpenDashboard={() => handleCompleteWizard(false)}
-              onExportBlueprint={() => setIsBlueprintModalOpen(true)}
-              saving={saving}
+              connectionSaved={Boolean(status?.cloudflare_status?.has_saved_token)}
+              connectionSelected={Boolean((cfToken.trim() && cfToken !== '••••••••') || cfZone.trim() !== (status?.cloudflare_status?.zone_id || ''))}
+              verification={cfCheck}
+              isPreloadActive={Boolean(status?.preload_waf?.is_active)}
+              schedule={scanSchedule}
+              local={savedLocal}
+              scope={scope}
+              onScope={setScope}
+              saved={savedFinal}
               governanceSettings={governanceSettings}
               setGovernanceSettings={setGovernanceSettings}
             />
@@ -1738,19 +1471,7 @@ export const SetupWizard = () => {
         {/* TOP COMMAND BAR */}
         <WizardTopBar
           mode={wizardMode}
-          onToggleMode={(newMode) => {
-            setWizardMode(newMode);
-            try { localStorage.setItem('webcare_wizard_mode', newMode); } catch {}
-            const maxForNew = newMode === 'express' ? 6 : 14;
-            const updatedStep = step > maxForNew ? maxForNew : step;
-            if (step > maxForNew) setStep(maxForNew);
-            try {
-              const url = new URL(window.location.href);
-              url.searchParams.set('mode', newMode);
-              url.searchParams.set('step', String(updatedStep));
-              window.history.replaceState(null, '', url.toString());
-            } catch (err) {}
-          }}
+          onToggleMode={(newMode) => { if (newMode !== wizardMode) move(1, newMode); }}
           themeMode={themeMode}
           onToggleTheme={toggleThemeMode}
           onOpenBlueprint={() => setIsBlueprintModalOpen(true)}
@@ -1772,27 +1493,23 @@ export const SetupWizard = () => {
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
             <button
-              type="button"
+              type="button" aria-pressed={wizardTab === 'studio'}
               className={`webcare-findings-subtab-btn ${wizardTab === 'studio' ? 'is-active' : ''}`}
               onClick={() => selectWizardTab('studio')}
             >
               <Sparkles size={14} />
-              <span>Setup Studio</span>
+              <span>{__('Setup Studio', 'webcare-pro-security')}</span>
             </button>
             <button
-              type="button"
+              type="button" aria-pressed={wizardTab === 'privacy'}
               className={`webcare-findings-subtab-btn ${wizardTab === 'privacy' ? 'is-active' : ''}`}
               onClick={() => selectWizardTab('privacy')}
             >
               <Globe size={14} />
-              <span>Privacy &amp; Outbound Gate</span>
+              <span>{__('Privacy & Outbound Gate', 'webcare-pro-security')}</span>
             </button>
           </div>
-          {wizardTab === 'privacy' && privacyNotice && (
-            <span className="webcare-badge-pill webcare-badge-success" style={{ fontSize: '12px' }}>
-              {privacyNotice}
-            </span>
-          )}
+          {privacyNotice && <span role="status">{privacyNotice}</span>}
         </div>
 
         {/* PRIVACY & OUTBOUND GATE TAB */}
@@ -1806,15 +1523,20 @@ export const SetupWizard = () => {
               boxShadow: '0 8px 30px rgba(0, 0, 0, 0.05)',
             }}
           >
+            <h1>{__('Setup privacy help', 'webcare-pro-security')}</h1>
             <PrivacyControlCard
               apiRequest={apiRequest}
               settings={privacySettings}
               onUpdateSetting={handleUpdatePrivacySetting}
-              onSave={() => handleSavePrivacy()}
-              onEnableAll={handleEnableAllPrivacy}
-              showEnableAllButton={true}
+              onSave={handleSavePrivacy}
+              draftRevision={privacyRevision}
+              onDiscard={discardPrivacy}
+              onLocalChange={setSavedLocal}
               saving={savingPrivacy}
             />
+            <button type="button" className="webcare-btn webcare-btn-secondary" onClick={() => selectWizardTab('studio')}>
+              {__('Return to setup', 'webcare-pro-security')}
+            </button>
           </div>
         ) : (
         /* TWO-COLUMN STUDIO GRID */
@@ -1838,34 +1560,18 @@ export const SetupWizard = () => {
           <WizardNavigationRail
             currentStep={step}
             mode={wizardMode}
-            onSelectStep={(targetStep) => {
-              setConfiguredSteps((prev) => new Set([...prev, step]));
-              // Quietly persist settings with target step so refresh stays on targetStep
-              apiRequest<Pick<WizardStatus, 'is_whitelisted' | 'ip_whitelist'>>({
-                path: '/wizard/save',
-                method: 'POST',
-                data: {
-                  ...buildWizardPayload(targetStep),
-                  is_intermediate_step: true,
-                },
-              }).catch(() => {});
-
-              setStep(targetStep);
-              try {
-                const url = new URL(window.location.href);
-                url.searchParams.set('step', String(targetStep));
-                window.history.replaceState(null, '', url.toString());
-              } catch (err) {}
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
+            onSelectStep={target => move(target)}
             configuredSteps={configuredSteps}
-            postureScore={currentPostureScore}
-            controlsArmed={currentControlsArmed}
-            detectedEcosystems={status?.stack_snapshot?.detected_ecosystems || []}
+            saving={saving || savingStep}
+            failed={failed}
+            visited={visited}
+            edited={edited}
           />
 
           {/* MAIN INTERACTIVE CONFIGURATION STAGE */}
           <main
+            ref={stage}
+            tabIndex={-1}
             className="webcare-wizard-stage-main"
             style={{
               padding: '32px 36px',
@@ -1878,286 +1584,34 @@ export const SetupWizard = () => {
               flexDirection: 'column',
             }}
           >
-            <div key={`step-stage-${wizardMode}-${step}`} style={{ flex: 1, width: '100%', minWidth: 0 }}>
-              {/* 30-Second Express Fast-Track Card (Shown on Step 1) */}
-              {step === 1 && (
-                <div
-                  style={{
-                    marginBottom: '24px',
-                    padding: '20px 24px',
-                    background: 'linear-gradient(135deg, rgba(79, 70, 229, 0.06) 0%, rgba(16, 185, 129, 0.06) 100%)',
-                    border: '1px solid rgba(79, 70, 229, 0.2)',
-                    borderRadius: '12px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '14px',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                      <div
-                        style={{
-                          width: '36px',
-                          height: '36px',
-                          borderRadius: '8px',
-                          background: 'linear-gradient(135deg, #4f46e5 0%, #10b981 100%)',
-                          color: '#ffffff',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          flexShrink: 0,
-                        }}
-                      >
-                        <Sparkles size={18} />
-                      </div>
-                      <div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                          <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
-                            Choose Your Setup Journey
-                          </h3>
-                          <span className="webcare-badge-pill webcare-badge-clean" style={{ fontSize: '10px', padding: '1px 6px' }}>
-                            Smart Fast-Track
-                          </span>
-                        </div>
-                        <p style={{ margin: 0, fontSize: '12.5px', color: 'var(--webcare-text-secondary, #64748b)' }}>
-                          Select how you want to configure your security foundation today.
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '12px' }}>
-                    {/* Path A: Express Fast-Track */}
-                    <div
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => {
-                        setWizardMode('express');
-                        try { localStorage.setItem('webcare_wizard_mode', 'express'); } catch {}
-                        setStep(6);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          setWizardMode('express');
-                          try { localStorage.setItem('webcare_wizard_mode', 'express'); } catch {}
-                          setStep(6);
-                        }
-                      }}
-                      style={{
-                        padding: '16px',
-                        borderRadius: '10px',
-                        background: 'var(--webcare-bg-surface, #ffffff)',
-                        border: '2px solid var(--webcare-primary, #4f46e5)',
-                        cursor: 'pointer',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        justifyContent: 'space-between',
-                        gap: '10px',
-                        transition: 'transform 0.15s ease, box-shadow 0.15s ease',
-                      }}
-                    >
-                      <div>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
-                          <strong style={{ fontSize: '14px', color: 'var(--webcare-text-title, #0f172a)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                            <span>⚡ Express Setup</span>
-                            <span className="webcare-badge-pill webcare-badge-clean" style={{ fontSize: '10px', padding: '1px 5px' }}>~30 sec</span>
-                          </strong>
-                          <span style={{ fontSize: '11px', color: '#10b981', fontWeight: 700 }}>Recommended</span>
-                        </div>
-                        <p style={{ margin: 0, fontSize: '12px', color: 'var(--webcare-text-secondary, #64748b)', lineHeight: 1.4 }}>
-                          Auto-detects your server stack &amp; WooCommerce, activates calm non-breaking shields, and jumps directly to Launch Summary.
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        className="webcare-btn webcare-btn-primary"
-                        style={{
-                          fontSize: '12px',
-                          padding: '6px 14px',
-                          borderRadius: '6px',
-                          width: '100%',
-                          justifyContent: 'center',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '6px',
-                        }}
-                      >
-                        <span>Jump to Express Review &amp; Activate</span>
-                        <ArrowRight size={13} />
-                      </button>
-                    </div>
-
-                    {/* Path B: Custom Step-by-Step */}
-                    <div
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => {
-                        setWizardMode('developer');
-                        try { localStorage.setItem('webcare_wizard_mode', 'developer'); } catch {}
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          setWizardMode('developer');
-                          try { localStorage.setItem('webcare_wizard_mode', 'developer'); } catch {}
-                        }
-                      }}
-                      style={{
-                        padding: '16px',
-                        borderRadius: '10px',
-                        background: 'var(--webcare-bg-surface, #ffffff)',
-                        border: '1px solid var(--webcare-border, #e2e8f0)',
-                        cursor: 'pointer',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        justifyContent: 'space-between',
-                        gap: '10px',
-                      }}
-                    >
-                      <div>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
-                          <strong style={{ fontSize: '14px', color: 'var(--webcare-text-title, #0f172a)' }}>
-                            🛠️ Custom Step-by-Step
-                          </strong>
-                          <span style={{ fontSize: '11px', color: 'var(--webcare-text-muted, #94a3b8)' }}>Power User</span>
-                        </div>
-                        <p style={{ margin: 0, fontSize: '12px', color: 'var(--webcare-text-secondary, #64748b)', lineHeight: 1.4 }}>
-                          Fine-tune all 14 layers manually: granular Cloudflare edge sync, 2FA enforcement, egress policies, and AST rule engine.
-                        </p>
-                      </div>
-                      <span
-                        style={{
-                          fontSize: '12px',
-                          color: 'var(--webcare-primary, #4f46e5)',
-                          fontWeight: 600,
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '4px',
-                        }}
-                      >
-                        Continue with Granular Controls →
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              )}
-
+            {saveMessage && <div id="webcare-setup-message" role={saving ? 'status' : 'alert'} tabIndex={-1} className="webcare-report-notice">
+              {saveMessage} {savedFinal && <a href={buildAdminUrl('webcare-pro-scanner','malware')}>{__('Check Scanner', 'webcare-pro-security')}</a>}
+            </div>}
+            {step === 1 && <div className="webcare-setup-intro">
+              <h2>{__('Set up WebCare Pro', 'webcare-pro-security')}</h2>
+              <p>{__('Start with the three-step guide. Express and Developer show more choices. Changing steps does not save settings.', 'webcare-pro-security')}</p>
+              <p>{__('Keep local protection without an account. Check for overlapping plugins and confirm a way to sign in before changing login or firewall settings.', 'webcare-pro-security')}</p>
+              <a href={buildAdminUrl('webcare-pro-settings', 'doctor', 'conflicts')}>{__('Plugin Conflict Checker', 'webcare-pro-security')}</a>
+            </div>}
+            <fieldset key={`step-stage-${wizardMode}-${step}`} className="webcare-setup-stage" disabled={savingStep || saving} onChangeCapture={markEdited}>
               {wizardMode === 'calm' ? renderCalmStep() : (wizardMode === 'express' ? renderExpressStep() : renderDeveloperStep())}
-            </div>
+            </fieldset>
 
-            {/* STUDIO STAGE FOOTER CONTROLS */}
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                paddingTop: '24px',
-                marginTop: '36px',
-                borderTop: '1px solid var(--webcare-border, #e2e8f0)',
-                flexWrap: 'wrap',
-                gap: '12px'
-              }}
-            >
-              <button
-                type="button"
-                onClick={handleBack}
-                disabled={step <= 1}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  padding: '10px 18px',
-                  borderRadius: '8px',
-                  fontSize: '13px',
-                  fontWeight: 600,
-                  cursor: step <= 1 ? 'not-allowed' : 'pointer',
-                  background: 'none',
-                  border: '1px solid var(--webcare-border, #cbd5e1)',
-                  color: step <= 1 ? 'var(--webcare-text-muted, #94a3b8)' : 'var(--webcare-text-title, #0f172a)',
-                  opacity: step <= 1 ? 0.5 : 1
-                }}
-              >
-                <ArrowLeft size={16} /> Previous Step
+            <div className="webcare-report-bar webcare-setup-footer">
+              <button type="button" className="webcare-btn webcare-btn-secondary" disabled={step <= 1 || savingStep || saving} onClick={() => move(step - 1)}>
+                <ArrowLeft size={16}/>{__('Back', 'webcare-pro-security')}
               </button>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <button
-                  type="button"
-                  onClick={() => setIsBlueprintModalOpen(true)}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    padding: '10px 16px',
-                    borderRadius: '8px',
-                    fontSize: '13px',
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                    background: 'none',
-                    border: '1px solid var(--webcare-border, #cbd5e1)',
-                    color: 'var(--webcare-text-secondary, #475569)',
-                  }}
-                >
-                  <Download size={14} /> Blueprint
+              <div className="webcare-report-actions">
+                {isFinalStep && <button type="button" className="webcare-btn webcare-btn-secondary" disabled={connectionBusy || saving || savingPrivacy || savingWhitelist}
+                  onClick={() => void advance(false)}>{savedFinal ? __('Open Overview', 'webcare-pro-security') : __('Save and open Overview', 'webcare-pro-security')}</button>}
+                <button type="button" className="webcare-btn webcare-btn-primary" disabled={connectionBusy || saving || savingStep || savingPrivacy || savingWhitelist}
+                  onClick={() => void advance(isFinalStep)}>
+                  {savingStep || saving ? <Loader2 size={16} className="webcare-spin" /> : <ArrowRight size={16}/>}
+                  {savingStep || saving ? __('Please wait…', 'webcare-pro-security') : failed === step ? __('Retry save', 'webcare-pro-security')
+                    : !isFinalStep ? __('Save and continue', 'webcare-pro-security')
+                    : savedFinal ? __('Retry scan', 'webcare-pro-security')
+                    : scope === 'full' ? __('Save and run full scan', 'webcare-pro-security') : __('Save and run quick scan', 'webcare-pro-security')}
                 </button>
-
-                {!isFinalStep ? (
-                  <button
-                    key="btn-stage-next-step"
-                    type="button"
-                    onClick={handleSaveAndNext}
-                    disabled={savingStep}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '8px',
-                      padding: '10px 22px',
-                      borderRadius: '8px',
-                      fontSize: '13px',
-                      fontWeight: 700,
-                      cursor: savingStep ? 'not-allowed' : 'pointer',
-                      background: 'var(--webcare-primary, #4f46e5)',
-                      color: '#ffffff',
-                      border: 'none',
-                      boxShadow: '0 4px 14px rgba(79, 70, 229, 0.25)',
-                      opacity: savingStep ? 0.75 : 1,
-                    }}
-                  >
-                    {savingStep ? (
-                      <>
-                        <Loader2 size={16} className="webcare-spin" /> Saving...
-                      </>
-                    ) : (
-                      <>
-                        Save and Next Step <ArrowRight size={16} />
-                      </>
-                    )}
-                  </button>
-                ) : (
-                  <button
-                    key="btn-stage-complete-audit"
-                    type="button"
-                    onClick={() => handleCompleteWizard(true)}
-                    disabled={saving}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '8px',
-                      padding: '10px 24px',
-                      borderRadius: '8px',
-                      fontSize: '13px',
-                      fontWeight: 800,
-                      cursor: 'pointer',
-                      background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                      color: '#ffffff',
-                      border: 'none',
-                      boxShadow: '0 4px 16px rgba(16, 185, 129, 0.3)',
-                      opacity: saving ? 0.7 : 1
-                    }}
-                  >
-                    {saving ? <Loader2 size={16} className="webcare-spin" /> : <Sparkles size={16} />}
-                    Launch Security Audit 🚀
-                  </button>
-                )}
               </div>
             </div>
           </main>
@@ -2165,13 +1619,12 @@ export const SetupWizard = () => {
         )}
       </div>
 
-      {/* 1-Click Agency Blueprint Modal */}
-      <BlueprintModal
+      {isBlueprintModalOpen && <BlueprintModal
         isOpen={isBlueprintModalOpen}
         onClose={() => setIsBlueprintModalOpen(false)}
         currentConfig={currentBlueprintConfig}
         onImportConfig={handleImportBlueprint}
-      />
+      />}
     </div>
   );
 };

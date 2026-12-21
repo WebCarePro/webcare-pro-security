@@ -1,3 +1,4 @@
+import { navigateToRoute } from './utils/routeRegistry';
 import { readWafExport } from './utils/wafLogExport';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { generateStandardLogFilename } from './exportUtils';
@@ -176,7 +177,7 @@ function analyzeIncidentForensics(log: WafIncident) {
 
     const isTheme = desc.includes('theme') || uri.includes('/themes/') || payload.includes('twentytwenty');
     const compType = isTheme ? 'theme' : 'plugin';
-    
+
     // Extract component slug if possible
     let compSlug = '';
     const match = uri.match(/\/(?:themes|plugins)\/([a-zA-Z0-9_-]+)/i) || payload.match(/(?:theme|plugin)["']?\s*[:=]?\s*["']?([a-zA-Z0-9_-]+)/i);
@@ -554,20 +555,7 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
   const [activeLogTab, setActiveLogTab] = useState<'local' | 'cloudflare' | 'rules'>(getInitialLogTab);
 
   const switchLogTab = (tab: 'local' | 'cloudflare' | 'rules') => {
-    setActiveLogTab(tab);
-    try {
-      const url = new URL(window.location.href);
-      if (tab === 'cloudflare') {
-        url.searchParams.set('tab', 'cloudflare-waf-logs');
-      } else if (tab === 'rules') {
-        url.searchParams.set('tab', 'bans-allow-lists');
-      } else {
-        url.searchParams.delete('tab');
-      }
-      url.searchParams.delete('subtab');
-      url.searchParams.delete('section');
-      window.history.pushState({ tab }, '', url.toString());
-    } catch (e) {}
+    navigateToRoute('webcare-pro-logs', tab === 'cloudflare' ? 'cloudflare-waf-logs' : tab === 'rules' ? 'bans-allow-lists' : 'firewall');
   };
 
   useEffect(() => {
@@ -575,7 +563,11 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
       setActiveLogTab(getInitialLogTab());
     };
     window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
+    window.addEventListener('webcare:route-change', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      window.removeEventListener('webcare:route-change', handlePopState);
+    };
   }, []);
 
   // Modals
@@ -2927,7 +2919,7 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
                   const isExpanded = expandedLogId === log.id;
                   const isSelected = selectedLogIds.includes(log.id);
                   const statusCode = log.http_status_code || (log.action_taken === 'detected' ? 200 : (log.rule_category === '404 Scanner Rate Limit' ? 404 : 403));
-                  
+
                   // Count total active columns for colSpan calculation
                   const visibleColCount = 1 + Object.values(visibleColumns).filter(Boolean).length;
 
@@ -5411,13 +5403,13 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
 
             {/* Modal Body */}
             <div style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '18px', maxHeight: '75vh', overflowY: 'auto' }}>
-              
+
               {/* Trigger Info Card */}
               <div style={{ padding: '12px 14px', borderRadius: '8px', background: 'var(--webcare-bg-elevated, #f8fafc)', border: '1px solid var(--webcare-border, #e2e8f0)', fontSize: '12px' }}>
                 <div style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '6px 12px' }}>
                   <strong style={{ color: 'var(--webcare-text-muted, #64748b)' }}>Client IP:</strong>
                   <code style={{ color: '#0284c7', fontWeight: 600 }}>{allowlistModal.ip}</code>
-                  
+
                   {allowlistModal.ruleId && (
                     <>
                       <strong style={{ color: 'var(--webcare-text-muted, #64748b)' }}>Triggered Rule:</strong>
@@ -5438,9 +5430,9 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
                 <label style={{ display: 'block', fontSize: '13px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)', marginBottom: '8px' }}>
                   Select Allowlist Scope:
                 </label>
-                
+
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                  
+
                   {/* Option A: Specific Rule */}
                   {allowlistModal.ruleId && (
                     <label

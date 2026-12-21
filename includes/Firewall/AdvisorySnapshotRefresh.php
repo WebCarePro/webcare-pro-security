@@ -79,7 +79,7 @@ final class AdvisorySnapshotRefresh {
             return ['success' => false, 'error' => __('The advisory response is empty or exceeds this request’s memory allowance.', 'webcare-pro-security')];
         }
 
-        $import_res = AdvisorySnapshotStore::import_snapshot_json($body, require_newer: true);
+        $import_res = AdvisorySnapshotStore::import_snapshot_json($body);
         if (!empty($import_res['success']) && class_exists(FastLocalStore::class)) {
             $new_validators = [];
             if (is_string($etag) && $etag !== '') {

@@ -1,3 +1,6 @@
+import { __ } from '@wordpress/i18n';
+import { useWebCareRoute } from './hooks/useWebCareRoute';
+import { navigateToRoute } from './utils/routeRegistry';
 import CloudflareTokenGenerator from './components/CloudflareTokenGenerator';
 import type { FirewallSettings, LockedIpItem, WhitelistedIpItem, FirewallRuleCatalogItem } from './components/firewall/types';
 import { Fragment, useState, useEffect, useRef, useMemo } from '@wordpress/element';
@@ -180,12 +183,10 @@ export interface FirewallStatus {
     has_solid: boolean;
     has_coexisting_waf: boolean;
   };
-  total_blocks: number;
-  blocks_24h: number;
-  blocks_today?: number;
+  revision: number;
+  blocks_today?: number | null;
   today_date?: string;
-  today_date_full?: string;
-  unique_attack_ips?: number;
+  unique_attack_ips?: number | null;
   top_rules: Array<{ rule_category: string; count: number }>;
   client_ip: string;
   threat_intel?: ThreatIntelStatus;
@@ -266,6 +267,8 @@ export const FirewallPage = ({
   const { isSimpleMode, setMode } = useWorkspaceMode();
   const [status, setStatus] = useState<FirewallStatus | null>(null);
   const [logs, setLogs] = useState<FirewallLog[]>([]);
+  const [incidentTotal, setIncidentTotal] = useState<number | null>(null);
+  const [changingFirewall, setChangingFirewall] = useState(false);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [savingRules, setSavingRules] = useState<boolean>(false);
@@ -333,22 +336,9 @@ export const FirewallPage = ({
     return tabMap[tab] || null;
   };
 
-  // Initialize active tab from URL query param ?tab= if valid, else fallback to initialSubTab
-  const getStartingTab = (): 'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'crawlers' | 'form_quarantine' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules' => {
-    if (initialSubTab) {
-      const normalized = normalizeFirewallTab(initialSubTab);
-      if (normalized) return normalized;
-    }
-    try {
-      const urlParams = new URLSearchParams(window.location.search);
-      const tabParam = urlParams.get('tab');
-      const normalized = normalizeFirewallTab(tabParam);
-      if (normalized) return normalized;
-    } catch (e) {}
-    return 'stream';
-  };
-
-  const [activeTab, setActiveTab] = useState<'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'crawlers' | 'form_quarantine' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules'>(getStartingTab);
+  const route = useWebCareRoute();
+  const activeTab = normalizeFirewallTab(route.page === 'webcare-pro-firewall' ? route.tab : initialSubTab) || 'rules';
+  const childView = route.activeSection?.view || route.section || undefined;
   const [copiedIp, setCopiedIp] = useState<string | null>(null);
   const [showDevTelemetry, setShowDevTelemetry] = useState<boolean>(false);
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState<boolean>(false);
@@ -631,55 +621,6 @@ export const FirewallPage = ({
     });
   };
 
-  useEffect(() => {
-    if (initialSubTab) {
-      const normalized = normalizeFirewallTab(initialSubTab);
-      if (normalized && normalized !== activeTab) {
-        setActiveTab(normalized);
-      }
-    }
-  }, [initialSubTab]);
-
-  // Synchronize browser back/forward history navigation and same-pillar custom route-change event
-  useEffect(() => {
-    const handleSync = () => {
-      try {
-        const urlParams = new URLSearchParams(window.location.search);
-        const tabParam = urlParams.get('tab');
-        const normalized = normalizeFirewallTab(tabParam);
-        if (normalized) {
-          setActiveTab(normalized);
-        } else if (!tabParam) {
-          setActiveTab('rules');
-        }
-      } catch (e) {}
-    };
-    window.addEventListener('popstate', handleSync);
-    window.addEventListener('webcare:route-change', handleSync);
-    return () => {
-      window.removeEventListener('popstate', handleSync);
-      window.removeEventListener('webcare:route-change', handleSync);
-    };
-  }, []);
-
-  // Auto-switch to Developer Mode on explicit deep link to an engineer tab, or fallback to 'stream' if switched manually to Simple Mode
-  useEffect(() => {
-    const engineerTabs = ['caf', 'cloudflare', 'drill', 'supply_chain', 'behavioral', 'server_sec', 'intel', 'vpatch', 'ai_defense', 'custom_rules'];
-    if (isSimpleMode && engineerTabs.includes(activeTab)) {
-      try {
-        const urlParams = new URLSearchParams(window.location.search);
-        const requestedTab = urlParams.get('tab');
-        const normalizedRequested = requestedTab ? normalizeFirewallTab(requestedTab) : null;
-        if (normalizedRequested && engineerTabs.includes(normalizedRequested)) {
-          setMode('developer');
-          toast.info(`Switched to Developer Mode for ${normalizedRequested.replace('_', ' ')}.`);
-          return;
-        }
-      } catch (e) {}
-      handleSwitchTab('stream');
-    }
-  }, [isSimpleMode, activeTab]);
-
   const handleSwitchTab = (tab: 'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'crawlers' | 'form_quarantine' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules') => {
     if (tab === activeTab) return;
     if (isRulesDirty && activeTab === 'rules') {
@@ -699,98 +640,11 @@ export const FirewallPage = ({
   };
 
   const doSwitchTab = (tab: 'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'crawlers' | 'form_quarantine' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules', sectionParam?: string) => {
-    setActiveTab(tab);
-    const canonicalTabParam = tab === 'rules' ? 'rules' : tab === 'custom_rules' ? 'custom-rules' : tab === 'behavioral' ? 'bots' : tab === 'crawlers' ? 'crawlers' : tab === 'form_quarantine' ? 'form-quarantine' : tab === 'caf' ? 'adaptive' : tab === 'vpatch' ? 'virtual-patches' : tab === 'ai_defense' ? 'ai-defense' : tab === 'supply_chain' ? 'supply-chain' : tab === 'server_sec' ? 'server' : tab === 'stream' ? 'traffic' : tab;
-    if (onSubTabChange) {
-      onSubTabChange(canonicalTabParam as any, sectionParam);
-      return;
-    }
-    try {
-      const url = new URL(window.location.href);
-      url.searchParams.set('tab', canonicalTabParam);
-      if (sectionParam) {
-        url.searchParams.set('section', sectionParam);
-      } else {
-        url.searchParams.delete('section');
-      }
-      url.searchParams.delete('subtab');
-      window.history.pushState({ tab: canonicalTabParam, section: sectionParam }, '', url.toString());
-      window.dispatchEvent(new CustomEvent('webcare:route-change', {
-        detail: { page: 'webcare-pro-firewall', tab: canonicalTabParam, section: sectionParam || '' },
-      }));
-    } catch (e) {}
+    navigateToRoute('webcare-pro-firewall', tab, sectionParam);
   };
 
   // Safe Mode (15-Minute Test Mode) State & Handlers
-  const [safeModePaused, setSafeModePaused] = useState<boolean>(false);
-  const [safeModeSecondsLeft, setSafeModeSecondsLeft] = useState<number>(0);
-  const [safeModeLoading, setSafeModeLoading] = useState<boolean>(false);
   const [applyingPreset, setApplyingPreset] = useState<string | null>(null);
-
-  const fetchSafeModeStatus = async () => {
-    try {
-      const res = await apiRequest({ path: '/rescue/status?minutes=15', method: 'GET' });
-      if (res?.success) {
-        setSafeModePaused(Boolean(res?.pause_status?.paused));
-        setSafeModeSecondsLeft(Number(res?.pause_status?.seconds_remaining || 0));
-      }
-    } catch (_) {}
-  };
-
-  useEffect(() => {
-    fetchSafeModeStatus();
-    const interval = setInterval(() => {
-      if (!document.hidden) {
-        fetchSafeModeStatus();
-      }
-    }, 10000);
-    return () => clearInterval(interval);
-  }, []);
-
-  useEffect(() => {
-    if (!safeModePaused || safeModeSecondsLeft <= 0) return;
-    const ticker = setInterval(() => {
-      setSafeModeSecondsLeft(prev => {
-        if (prev <= 1) {
-          clearInterval(ticker);
-          fetchSafeModeStatus();
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => clearInterval(ticker);
-  }, [safeModePaused, safeModeSecondsLeft]);
-
-  const handleToggleSafeMode = async () => {
-    setSafeModeLoading(true);
-    try {
-      if (safeModePaused) {
-        const res = await apiRequest({ path: '/rescue/resume', method: 'POST' });
-        if (res?.success) {
-          setSafeModePaused(false);
-          setSafeModeSecondsLeft(0);
-          showFirewallNotice('success', res.message || 'Strict firewall protection resumed.');
-        } else {
-          showFirewallNotice('error', res?.message || 'Failed to resume strict firewall.');
-        }
-      } else {
-        const res = await apiRequest({ path: '/rescue/pause-15m', method: 'POST' });
-        if (res?.success) {
-          setSafeModePaused(true);
-          setSafeModeSecondsLeft(res.seconds_remaining || 900);
-          showFirewallNotice('success', res.message || 'Safe Mode activated for 15 minutes.');
-        } else {
-          showFirewallNotice('error', res?.message || 'Failed to activate Safe Mode.');
-        }
-      }
-    } catch (err: any) {
-      showFirewallNotice('error', err?.message || 'Error updating Safe Mode.');
-    } finally {
-      setSafeModeLoading(false);
-    }
-  };
-
   const handleApplyPresetProfile = async (profileId: 'balanced' | 'ecommerce_hardened' | 'high_security_paranoid') => {
     setApplyingPreset(profileId);
     try {
@@ -1403,10 +1257,6 @@ export const FirewallPage = ({
       if (res && res.waf_blocked_ips !== undefined) {
         setWafSettings(prev => ({ ...prev, waf_blocked_ips: res.waf_blocked_ips }));
       }
-      // Also refresh Cloudflare edge banned IPs list in background so toggle states stay synchronized
-      if (typeof loadBannedIps === 'function') {
-        loadBannedIps();
-      }
     } catch (e) {
       // ignore
     } finally {
@@ -1862,7 +1712,7 @@ export const FirewallPage = ({
 
       const [statusRes, logsRes, settingsRes] = await Promise.all([
         apiRequest({ path: '/firewall/status', method: 'GET' }),
-        apiRequest({ path: '/firewall/logs?limit=50', method: 'GET' }),
+        apiRequest({ path: '/firewall/logs?range=today&limit=50', method: 'GET' }).catch(() => null),
         apiRequest({ path: '/settings', method: 'GET' }),
       ]);
 
@@ -1872,9 +1722,10 @@ export const FirewallPage = ({
           setAvailableRoles(statusRes.available_roles);
         }
       }
-      if (logsRes && logsRes.logs) {
-        setLogs(logsRes.logs);
-      }
+      const hasLogPage = logsRes?.complete === true && Array.isArray(logsRes.logs)
+        && Number.isSafeInteger(logsRes.total) && logsRes.total >= logsRes.logs.length;
+      setIncidentTotal(hasLogPage ? logsRes.total : null);
+      setLogs(hasLogPage ? logsRes.logs : []);
       if (settingsRes && settingsRes.settings) {
         const s = settingsRes.settings;
         const loadedWafSettings = {
@@ -1999,8 +1850,10 @@ export const FirewallPage = ({
         setWafSettings(loadedWafSettings);
         setInitialWafSettingsSnapshot(JSON.stringify(loadedWafSettings));
       }
-    } catch (err) {
-      console.error('Failed to load firewall data', err);
+    } catch {
+      showFirewallNotice('error', __('Could not refresh the firewall. The last available settings are still shown.', 'webcare-pro-security'));
+      setStatus(null);
+      setIncidentTotal(null);
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -2399,39 +2252,44 @@ export const FirewallPage = ({
 
   useEffect(() => {
     loadFirewallData();
-    loadCloudflareData();
-    loadBannedIps();
-    fetchBlocklistData();
-    fetchWhitelistData();
   }, []);
 
   useEffect(() => {
     if (activeTab === 'intel' && cves.length === 0) {
       loadCves();
     }
-    if (activeTab === 'cloudflare') {
-      loadCloudflareData();
+    if (activeTab === 'cloudflare' || activeTab === 'rules' || activeTab === 'stream') {
+      void loadCloudflareData();
+      void loadBannedIps();
+    }
+    if (activeTab === 'rules') {
+      void fetchBlocklistData();
+      void fetchWhitelistData();
     }
   }, [activeTab]);
 
   const handleToggleFirewall = async (enable: boolean) => {
+    if (changingFirewall || !status || !Number.isSafeInteger(status.revision)) return;
+    setChangingFirewall(true);
     try {
       const res = await apiRequest({
         path: '/firewall/toggle',
         method: 'POST',
-        data: { enabled: enable },
+        data: { enabled: enable, expected_revision: status.revision },
       });
-      if (res && res.success) {
-        setWafSettings(prev => ({
-          ...prev,
-          waf_enabled: enable,
-          waf_mode: enable ? (prev.waf_mode === 'disabled' ? 'enabled' : prev.waf_mode) : 'disabled'
-        }));
-        setStatus(res.status);
-        showFirewallNotice('success', `Firewall ${enable ? 'activated' : 'disabled'} successfully.`);
+      if (res?.success !== true || res.status?.enabled !== enable || res.status?.revision !== status.revision + 1) {
+        throw new Error(__('Refresh to confirm the current firewall status.', 'webcare-pro-security'));
       }
+      const patch = { waf_enabled: enable, waf_mode: res.status.mode, waf_learning_until: 0 };
+      setWafSettings(prev => ({ ...prev, ...patch }));
+      setInitialWafSettingsSnapshot(prev => prev && JSON.stringify({ ...JSON.parse(prev), ...patch }));
+      setStatus(res.status);
+      showFirewallNotice('success', enable ? __('Firewall enabled.', 'webcare-pro-security') : __('Firewall disabled.', 'webcare-pro-security'));
     } catch (err: any) {
-      showFirewallNotice('error', 'Failed to toggle firewall: ' + (err?.message || 'Error'));
+      setStatus(null);
+      showFirewallNotice('error', err?.message || __('Refresh to confirm the current firewall status.', 'webcare-pro-security'));
+    } finally {
+      setChangingFirewall(false);
     }
   };
 
@@ -2449,25 +2307,9 @@ export const FirewallPage = ({
             return;
           }
           setLogs([]);
-          if (res.status) {
-            setStatus({
-              ...res.status,
-              total_blocks: 0,
-              blocks_24h: 0,
-              blocks_today: 0,
-              unique_attack_ips: 0,
-              top_rules: []
-            });
-          } else {
-            setStatus(prev => prev ? {
-              ...prev,
-              total_blocks: 0,
-              blocks_24h: 0,
-              blocks_today: 0,
-              unique_attack_ips: 0,
-              top_rules: []
-            } : prev);
-          }
+          setIncidentTotal(null);
+          setStatus(res.status ?? null);
+          void loadFirewallData(true);
           showFirewallNotice('success', 'Firewall incident logs cleared successfully.');
         } catch (err: any) {
           showFirewallNotice('error', 'Failed to clear logs: ' + (err?.message || 'Error'));
@@ -2843,155 +2685,110 @@ export const FirewallPage = ({
       <div className="webcare-firewall-kpi-grid">
         {/* Status Card */}
         {(() => {
-          const isFirewallActive = wafSettings.waf_enabled && status?.enabled !== false && wafSettings.waf_mode !== 'disabled';
-          const isLearning = isFirewallActive && (wafSettings.waf_mode === 'learning' || status?.active_mode === 'learning');
-          const isComplementary = isFirewallActive && (status?.active_mode === 'complementary');
-
-          let statusBadgeColor = '#ef4444';
-          let statusText = 'Disabled';
-          if (isFirewallActive) {
-            if (isLearning) {
-              statusBadgeColor = '#f59e0b';
-              statusText = 'Learning Mode';
-            } else if (isComplementary) {
-              statusBadgeColor = '#10b981';
-              statusText = 'Active & Shielding (Complementary)';
-            } else {
-              statusBadgeColor = '#10b981';
-              statusText = 'Active & Shielding';
-            }
-          }
+          const known = typeof status?.enabled === 'boolean' && Number.isSafeInteger(status?.revision);
+          const isFirewallActive = known && status?.enabled === true;
+          const statusText = !known ? __('Status unavailable', 'webcare-pro-security')
+            : !isFirewallActive ? __('Off', 'webcare-pro-security')
+            : status.active_mode === 'learning' ? __('Learning', 'webcare-pro-security')
+            : status.active_mode === 'complementary' ? __('Complementary mode', 'webcare-pro-security')
+            : __('Enabled', 'webcare-pro-security');
+          const buttonText = !known ? __('Refresh to check the firewall', 'webcare-pro-security')
+            : isFirewallActive ? __('Turn off the firewall', 'webcare-pro-security')
+            : __('Turn on the firewall', 'webcare-pro-security');
 
           return (
             <div className="webcare-firewall-kpi-card">
               <div className="webcare-firewall-kpi-label">
-                <span>Firewall Status</span>
-                <div style={{
-                  width: '10px',
-                  height: '10px',
-                  borderRadius: '50%',
-                  background: statusBadgeColor
-                }} />
+                <span>{__('Firewall setting', 'webcare-pro-security')}</span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', marginTop: '4px' }}>
                 <div className="webcare-firewall-kpi-val" style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '20px' }}>
                   {statusText}
                 </div>
-                {/* On / Off Toggle Switch Button (Green when ON, Red when OFF) */}
                 <button
                   type="button"
-                  onClick={() => handleToggleFirewall(!isFirewallActive)}
-                  title={isFirewallActive ? 'Firewall is ON. Click to turn OFF.' : 'Firewall is OFF. Click to turn ON.'}
+                  onClick={() => isFirewallActive ? requestFirewallConfirm({
+                    title: __('Turn off the firewall?', 'webcare-pro-security'),
+                    message: __('This disables local firewall checks. Turn the firewall back on here when testing is complete. Safe Mode offers a temporary pause instead.', 'webcare-pro-security'),
+                    variant: 'danger',
+                    confirmLabel: __('Turn off the firewall', 'webcare-pro-security'),
+                    onConfirm: () => handleToggleFirewall(false),
+                  }) : void handleToggleFirewall(true)}
+                  disabled={!known || changingFirewall || refreshing || savingRules}
+                  aria-label={buttonText}
+                  title={buttonText}
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: '6px',
                     padding: '4px 10px 4px 6px',
                     borderRadius: '999px',
-                    border: isFirewallActive ? '1px solid rgba(16, 185, 129, 0.4)' : '1px solid rgba(239, 68, 68, 0.4)',
-                    background: isFirewallActive ? 'rgba(16, 185, 129, 0.14)' : 'rgba(239, 68, 68, 0.14)',
-                    cursor: 'pointer',
+                    border: '1px solid var(--webcare-border)',
+                    background: 'var(--webcare-bg-panel)',
+                    cursor: known && !changingFirewall ? 'pointer' : 'default',
                     userSelect: 'none',
                     transition: 'all 0.2s ease',
-                    color: isFirewallActive ? '#10b981' : '#ef4444',
+                    color: 'var(--webcare-text-primary)',
                     fontWeight: 700,
                     fontSize: '11px',
                     textTransform: 'uppercase',
                     letterSpacing: '0.04em'
                   }}
                 >
-                  <div
-                    style={{
-                      width: '36px',
-                      height: '20px',
-                      borderRadius: '10px',
-                      background: isFirewallActive ? '#10b981' : '#ef4444',
-                      position: 'relative',
-                      transition: 'background 0.2s ease',
-                      boxShadow: isFirewallActive
-                        ? '0 0 8px rgba(16, 185, 129, 0.4), inset 0 1px 2px rgba(0,0,0,0.1)'
-                        : '0 0 8px rgba(239, 68, 68, 0.4), inset 0 1px 2px rgba(0,0,0,0.1)'
-                    }}
-                  >
-                    <div
-                      style={{
-                        width: '16px',
-                        height: '16px',
-                        borderRadius: '50%',
-                        background: '#ffffff',
-                        position: 'absolute',
-                        top: '2px',
-                        left: isFirewallActive ? '18px' : '2px',
-                        transition: 'left 0.2s cubic-bezier(0.16, 1, 0.3, 1)',
-                        boxShadow: '0 1px 3px rgba(0,0,0,0.3)'
-                      }}
-                    />
-                  </div>
-                  <span>{isFirewallActive ? 'ON' : 'OFF'}</span>
+                  <span>{changingFirewall ? __('Saving…', 'webcare-pro-security') : !known ? '—'
+                    : isFirewallActive ? __('On', 'webcare-pro-security') : __('Off', 'webcare-pro-security')}</span>
                 </button>
               </div>
             </div>
           );
         })()}
 
-        {/* Blocked Attacks Today */}
         <div className="webcare-firewall-kpi-card">
           <div className="webcare-firewall-kpi-label">
-            <span>Blocked Attacks Today</span>
+            <span>{__('Blocks today (UTC)', 'webcare-pro-security')}</span>
           </div>
-          <div className="webcare-firewall-kpi-val" style={{ color: '#dc2626' }}>
-            {(() => {
-              const fromStatus = status?.blocks_today ?? status?.blocks_24h ?? 0;
-              const fromLogs = logs.filter(l => l.action_taken === 'blocked').length;
-              return Math.max(fromStatus, fromLogs).toLocaleString();
-            })()}
+          <div className="webcare-firewall-kpi-val">
+            {typeof status?.blocks_today === 'number' && Number.isSafeInteger(status.blocks_today) && status.blocks_today >= 0
+              ? status.blocks_today.toLocaleString() : '—'}
           </div>
           <span className="webcare-firewall-kpi-sub">
-            {status?.total_blocks
-              ? `${status.total_blocks.toLocaleString()} all-time incidents prevented`
-              : `Active Shield (${status?.today_date || 'Today'})`}
+            {status?.blocks_today == null ? __('Log count unavailable', 'webcare-pro-security')
+              : __('Recorded by the local firewall', 'webcare-pro-security')}
           </span>
         </div>
 
-        {/* Today's Active Date */}
         <div className="webcare-firewall-kpi-card">
           <div className="webcare-firewall-kpi-label">
-            <span>Today's Date</span>
+            <span>{__('Addresses in the log', 'webcare-pro-security')}</span>
           </div>
-          <div
-            className="webcare-firewall-kpi-val"
-            style={{
-              color: '#0284c7',
-              fontSize: '18px',
-              fontWeight: 700,
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis'
-            }}
-          >
-            {status?.today_date_full || status?.today_date || new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+          <div className="webcare-firewall-kpi-val">
+            {typeof status?.unique_attack_ips === 'number' && Number.isSafeInteger(status.unique_attack_ips) && status.unique_attack_ips >= 0
+              ? status.unique_attack_ips.toLocaleString() : '—'}
           </div>
           <span className="webcare-firewall-kpi-sub">
-            {status?.unique_attack_ips && status.unique_attack_ips > 0
-              ? `${status.unique_attack_ips.toLocaleString()} unique threat IPs filtered`
-              : 'Zero malicious IPs detected today'}
+            {status?.today_date ? <bdi>{status.today_date} UTC</bdi> : __('Date unavailable', 'webcare-pro-security')}
           </span>
         </div>
-
         {/* Whitelist IP Quick Action */}
         <div className="webcare-firewall-kpi-card">
           <div className="webcare-firewall-kpi-label">
-            <span>Your IP Safety</span>
+            <span>{__('Your address', 'webcare-pro-security')}</span>
           </div>
           <div className="webcare-firewall-kpi-val" style={{ fontSize: '15px', fontFamily: 'monospace' }}>
-            {status?.client_ip || '127.0.0.1'}
+            <bdi>{status?.client_ip || '—'}</bdi>
           </div>
           <button
             type="button"
             className="webcare-btn"
             style={{ marginTop: '10px', fontSize: '12px', padding: '4px 10px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-            onClick={handleWhitelistCurrentIp}
-            disabled={whitelistingCurrentIp}
+            onClick={() => requestFirewallConfirm({
+              title: __('Allow this address?', 'webcare-pro-security'),
+              message: __('Others may share this address and benefit from the same exception. Remove it from the allowlist to undo.', 'webcare-pro-security') + ' ' + (status?.client_ip ?? ''),
+              confirmLabel: __('Add to allowlist', 'webcare-pro-security'),
+              variant: 'warning',
+              onConfirm: handleWhitelistCurrentIp,
+            })}
+            disabled={whitelistingCurrentIp || !status?.client_ip}
           >
             {whitelistingCurrentIp ? (
               <>
@@ -2999,7 +2796,7 @@ export const FirewallPage = ({
                 <span>Whitelisting...</span>
               </>
             ) : (
-              <span>+ Whitelist My Current IP</span>
+              <span>{__('Allow my address', 'webcare-pro-security')}</span>
             )}
           </button>
         </div>
@@ -3025,42 +2822,16 @@ export const FirewallPage = ({
                   Site Owner Security Center
                 </h3>
                 <p style={{ margin: '3px 0 0', fontSize: '12.5px', color: 'var(--webcare-text-muted, #64748b)' }}>
-                  Essential protection profiles, AI crawler policies, and 1-click rescue tools.
+                    {__('Review protection profiles, crawler policies and temporary troubleshooting options.', 'webcare-pro-security')}
                 </p>
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <button
-                  type="button"
-                  onClick={handleToggleSafeMode}
-                  disabled={safeModeLoading}
-                  className="webcare-btn"
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    padding: '7px 14px',
-                    fontSize: '12.5px',
-                    fontWeight: 600,
-                    borderRadius: '6px',
-                    cursor: 'pointer',
-                    background: safeModePaused ? '#d97706' : 'var(--webcare-bg-panel, #ffffff)',
-                    color: safeModePaused ? '#ffffff' : 'var(--webcare-text-primary, #0f172a)',
-                    border: `1px solid ${safeModePaused ? '#b45309' : 'var(--webcare-border-default, #cbd5e1)'}`,
-                  }}
-                  title="Pause strict heuristic blocking for 15 minutes to test plugin compatibility or fix lockouts."
-                >
-                  {safeModeLoading ? (
-                    <Loader2 size={14} className="webcare-spin-icon" />
-                  ) : (
-                    <Clock size={14} color={safeModePaused ? '#ffffff' : '#d97706'} />
-                  )}
-                  <span>
-                    {safeModePaused
-                      ? `Safe Mode Active (${Math.floor(safeModeSecondsLeft / 60)}m ${safeModeSecondsLeft % 60}s) — Click to Resume`
-                      : '15-Min Safe Mode'}
-                  </span>
-                </button>
+                  <button type="button" className="webcare-owner-button"
+                    onClick={() => window.dispatchEvent(new Event('webcare:open-rescue'))}>
+                    <Clock size={14} aria-hidden="true"/>
+                    {__('Review Safe Mode', 'webcare-pro-security')}
+                  </button>
 
                 <button
                   type="button"
@@ -3333,7 +3104,7 @@ export const FirewallPage = ({
             className={`webcare-tab-link ${activeTab === 'stream' ? 'is-active' : ''}`}
             onClick={() => { setIsMoreMenuOpen(false); handleSwitchTab('stream'); }}
           >
-            <Activity size={16} /> Live Traffic ({logs.length})
+            <Activity size={16} /> {__('Live Traffic', 'webcare-pro-security')} ({incidentTotal?.toLocaleString() ?? '—'})
           </button>
 
           <button
@@ -3705,16 +3476,16 @@ export const FirewallPage = ({
         <>
           <TabDocsBanner
             slug="live-waf-traffic-stream"
-            title="Understanding Live WAF Traffic & Quick Inspection"
-            description="Watch real-time requests intercepted by the firewall before WordPress boots, verify customer lockouts, and allowlist legitimate requests with one click."
+            title={__('Review local firewall events', 'webcare-pro-security')}
+            description={__('Check the reason and request time before allowing an address. Open Activity for earlier dates.', 'webcare-pro-security')}
           />
           <CustomerLockoutCard apiRequest={apiRequest} />
           <div className="webcare-firewall-card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '12px' }}>
             <div>
-              <h3 className="webcare-firewall-section-title">Recent Blocked Threats & Security Logs</h3>
+              <h3 className="webcare-firewall-section-title">{__('Recent firewall events', 'webcare-pro-security')}</h3>
               <p className="webcare-firewall-section-desc">
-                Real-time log of malicious HTTP probes intercepted before reaching WordPress core.
+                {incidentTotal !== null && <>{__('Displayed today (UTC)', 'webcare-pro-security')} · {logs.length.toLocaleString()} / {incidentTotal.toLocaleString()}</>}
               </p>
             </div>
 
@@ -3759,13 +3530,12 @@ export const FirewallPage = ({
             </div>
           </div>
 
-          {logs.length === 0 ? (
+          {incidentTotal === null ? (
+            <p role="status">{__('Events unavailable. Refresh to retry or check access to local logs.', 'webcare-pro-security')}</p>
+          ) : logs.length === 0 ? (
             <div className="webcare-empty-state-clean" style={{ margin: 0 }}>
-              <div className="webcare-empty-state-icon-wrap">
-                <ShieldCheck size={34} />
-              </div>
-              <h4 className="webcare-empty-state-title">Perimeter Secure · Zero Blocked Incidents</h4>
-              <p className="webcare-empty-state-desc">Your real-time WAF rules and edge botnet shields are armed and monitoring incoming web traffic.</p>
+              <h4 className="webcare-empty-state-title">{__('No events in today’s log (UTC)', 'webcare-pro-security')}</h4>
+              <p className="webcare-empty-state-desc">{__('See Activity to check other dates.', 'webcare-pro-security')}</p>
             </div>
           ) : (
             <div style={{ overflowX: 'auto' }}>
@@ -3931,12 +3701,8 @@ export const FirewallPage = ({
           />
           <SbomSupplyChainCard
               apiRequest={apiRequest}
-              initialSubTab={initialSupplyChainSubTab}
-              onSubTabChange={(childTab) => {
-                if (onSubTabChange) {
-                  onSubTabChange('supply_chain', childTab);
-                }
-              }}
+              initialSubTab={(childView as typeof initialSupplyChainSubTab) || initialSupplyChainSubTab}
+              onSubTabChange={childTab => navigateToRoute('webcare-pro-firewall', 'supply-chain', childTab)}
             />
         </div>
       )}
@@ -3954,12 +3720,8 @@ export const FirewallPage = ({
 
           <BehavioralWafCard
             apiRequest={apiRequest}
-            initialSubTab={initialBehavioralSubTab}
-            onSubTabChange={(childTab) => {
-              if (onSubTabChange) {
-                onSubTabChange('behavioral', childTab);
-              }
-            }}
+              initialSubTab={(childView as typeof initialBehavioralSubTab) || initialBehavioralSubTab}
+              onSubTabChange={childTab => navigateToRoute('webcare-pro-firewall', 'bots', childTab)}
           />
         </div>
       )}
@@ -4005,12 +3767,8 @@ export const FirewallPage = ({
           />
           <AiDefenseCard
             apiRequest={apiRequest}
-            initialSubTab={initialAiDefenseSubTab}
-            onSubTabChange={(childTab) => {
-              if (onSubTabChange) {
-                onSubTabChange('ai_defense', childTab);
-              }
-            }}
+              initialSubTab={(childView as typeof initialAiDefenseSubTab) || initialAiDefenseSubTab}
+              onSubTabChange={childTab => navigateToRoute('webcare-pro-firewall', 'ai-defense', childTab)}
           />
         </div>
       )}
@@ -5445,7 +5203,7 @@ export const FirewallPage = ({
           />
           <VirtualPatchCard
             apiRequest={apiRequest}
-            onNavigateToSettings={() => setActiveTab('cloudflare')}
+            onNavigateToSettings={() => handleSwitchTab('cloudflare')}
           />
         </div>
       )}

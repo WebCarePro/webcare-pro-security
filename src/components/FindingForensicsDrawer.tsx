@@ -1,4 +1,4 @@
-import type { RowRemediation, UserRemediation } from '../App';
+import type { UserRemediation } from '../App';
 import React, { useState, useEffect, Fragment } from 'react';
 import { __ } from '@wordpress/i18n';
 import { copyToClipboard } from '../utils/clipboard';
@@ -39,9 +39,8 @@ export interface FindingForensicsDrawerProps {
   onOpenChangelog?: (issue: any) => void;
   onOpenPostViewer?: (issue: any) => void;
   onOpenDbInspector?: (issue: any) => void;
-  onRemediateDbRow?: (issue: any, action: RowRemediation) => void;
   onDeleteCronHook?: (issue: any) => void;
-  onRemediateUser?: (issue: any, action: UserRemediation, role?: string, targetAdminId?: number) => void;
+  onRemediateUser?: (issue: any, action: UserRemediation, targetAdminId?: number) => void;
   onDisableWpDebug?: (issue: any) => void;
   onCopyPath?: (path: string) => void;
   copiedPath?: string | null;
@@ -53,7 +52,6 @@ export const FindingForensicsDrawer: React.FC<FindingForensicsDrawerProps> = ({
   onOpenChangelog,
   onOpenPostViewer,
   onOpenDbInspector,
-  onRemediateDbRow,
   onDeleteCronHook,
   onRemediateUser,
   onDisableWpDebug,
@@ -154,8 +152,7 @@ export const FindingForensicsDrawer: React.FC<FindingForensicsDrawerProps> = ({
   const isDbTable = !isUser && Boolean(
     issue.is_db_table ||
     issue.engine === 'database-table' ||
-    isDbOption ||
-    (issue.file_path && !issue.file_path.includes('/') && !issue.file_path.includes('\\') && (issue.file_path.includes('.') || issue.file_path.includes(' [ID:')))
+    isDbOption
   );
 
   const isDbRecord = !isUser && Boolean(
@@ -431,7 +428,7 @@ export const FindingForensicsDrawer: React.FC<FindingForensicsDrawerProps> = ({
                 title="Open posts authored by this deleted user in WP-Admin"
               >
                 <FileText size={12} />
-                <span>View &amp; Reassign Posts</span>
+                <span>{__('Review posts in WordPress', 'webcare-pro-security')}</span>
                 <ArrowUpRight size={11} />
               </a>
             ) : isUser ? (
@@ -495,7 +492,7 @@ export const FindingForensicsDrawer: React.FC<FindingForensicsDrawerProps> = ({
                 <ArrowUpRight size={11} />
               </a>
             ) : (isDbTable || isDbRecord) ? (
-              onOpenDbInspector && (
+              issue.db_primary_key && onOpenDbInspector && (
                 <button
                   type="button"
                   className="webcare-btn"
@@ -513,10 +510,10 @@ export const FindingForensicsDrawer: React.FC<FindingForensicsDrawerProps> = ({
                     cursor: 'pointer'
                   }}
                   onClick={() => onOpenDbInspector(issue)}
-                  title="Inspect complete database row data and columns"
+                  title="Review the selected content field"
                 >
                   <Database size={12} />
-                  <span>Inspect DB Row</span>
+                  <span>Review content field</span>
                 </button>
               )
             ) : null}
@@ -776,7 +773,7 @@ export const FindingForensicsDrawer: React.FC<FindingForensicsDrawerProps> = ({
                       Deleted User Account — Orphaned Posts Detected
                     </div>
                     <div style={{ fontSize: '12px', color: 'var(--webcare-text-secondary, #475569)', marginTop: '2px', lineHeight: 1.45 }}>
-                      The author account for these posts no longer exists in WordPress. Reassign attribution to an active administrator or editor to restore editorial integrity.
+                      {__('Review up to 25 editable posts and pages at a time. Choose an administrator to receive them. Other content types stay unchanged.', 'webcare-pro-security')}
                     </div>
                   </div>
                 </div>
@@ -813,13 +810,13 @@ export const FindingForensicsDrawer: React.FC<FindingForensicsDrawerProps> = ({
                     disabled={selectedTargetAdminId === null || !onRemediateUser}
                     onClick={() => {
                       if (selectedTargetAdminId !== null) {
-                        onRemediateUser?.(issue, 'reassign_orphaned_posts', undefined, selectedTargetAdminId);
+                        onRemediateUser?.(issue, 'reassign_orphaned_posts', selectedTargetAdminId);
                       }
                     }}
                     title={__('Reassign orphaned posts to the selected administrator', 'webcare-pro-security')}
                   >
                     <RotateCcw size={12} />
-                    <span>{__('Reassign Posts', 'webcare-pro-security')}</span>
+                    <span>{__('Review reassignment', 'webcare-pro-security')}</span>
                   </button>
                 </div>
 
@@ -1274,24 +1271,14 @@ export const FindingForensicsDrawer: React.FC<FindingForensicsDrawerProps> = ({
               </div>
 
               <div style={{ display: 'flex', gap: '8px' }}>
-                {onOpenDbInspector && (
+                {issue.db_primary_key && onOpenDbInspector && (
                   <button
                     type="button"
                     className="webcare-btn"
                     style={{ fontSize: '12px', fontWeight: 600 }}
                     onClick={() => onOpenDbInspector(issue)}
                   >
-                    <Database size={13} /> Inspect Row
-                  </button>
-                )}
-                {onRemediateDbRow && (
-                  <button
-                    type="button"
-                    className="webcare-btn"
-                    style={{ background: '#fef2f2', color: '#dc2626', border: '1px solid #fecaca', fontSize: '12px', fontWeight: 600 }}
-                    onClick={() => onRemediateDbRow(issue, 'delete_row')}
-                  >
-                    <Trash2 size={13} /> Delete Row (Auto-Backup)
+                    <Database size={13} /> Review content field
                   </button>
                 )}
               </div>

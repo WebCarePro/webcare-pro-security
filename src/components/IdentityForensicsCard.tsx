@@ -61,17 +61,7 @@ export const IdentityForensicsCard = ({ apiRequest, initialSubTab = 'sessions', 
 
   const handleSubTabSwitch = (sub: 'sessions' | 'breach') => {
     setActiveSubTab(sub);
-    const sectionName = sub === 'sessions' ? 'live-sessions' : 'password-leaks';
-    if (onSubTabChange) {
-      onSubTabChange(sub);
-    } else {
-      try {
-        const url = new URL(window.location.href);
-        url.searchParams.set('section', sectionName);
-        url.searchParams.delete('subtab');
-        window.history.pushState({ section: sectionName }, '', url.toString());
-      } catch (e) {}
-    }
+    onSubTabChange?.(sub);
   };
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);

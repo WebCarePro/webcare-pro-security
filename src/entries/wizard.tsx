@@ -1,5 +1,4 @@
 import { Component, createRoot, render } from '@wordpress/element';
-import '../utils/domPatch';
 import { SetupWizard } from '../components/SetupWizard';
 import { ConfirmModalHost } from '../components/ui/ConfirmModal';
 import { AlertCircle, RefreshCw } from 'lucide-react';

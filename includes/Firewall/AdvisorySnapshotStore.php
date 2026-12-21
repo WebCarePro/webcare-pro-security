@@ -52,24 +52,19 @@ final class AdvisorySnapshotStore {
         if (self::$testing_dir_override !== null) {
             return rtrim(self::$testing_dir_override, '/\\');
         }
-        if (defined('WEBCARE_WAF_STORAGE_DIR') && is_string(WEBCARE_WAF_STORAGE_DIR) && WEBCARE_WAF_STORAGE_DIR !== '') {
-            return rtrim(self::$testing_dir_override ?? WEBCARE_WAF_STORAGE_DIR, '/\\');
-        }
-        if (class_exists(\WebCareProScanner\Vault\VaultLocator::class)) {
-            $intelDir = \WebCareProScanner\Vault\VaultLocator::getIntelligenceDir();
-            if ($intelDir !== '') {
-                return rtrim($intelDir, '/\\');
-            }
-        }
-        $wp_content = WP_CONTENT_DIR;
-        return rtrim($wp_content, '/\\') . DIRECTORY_SEPARATOR . 'webcare-waf';
+        return \WebCareProScanner\Vault\VaultLocator::getIntelligenceDir();
     }
 
     /**
      * Resolve the absolute path to the stored advisory snapshot file.
      */
     public static function get_snapshot_path(): string {
-        return self::get_storage_dir() . DIRECTORY_SEPARATOR . self::SNAPSHOT_FILENAME;
+        $meta = get_option(self::OPTION_META, []);
+        return self::slot_path(is_array($meta) && ($meta['slot'] ?? 0) === 1 ? 1 : 0);
+    }
+
+    private static function slot_path(int $slot): string {
+        return self::get_storage_dir() . DIRECTORY_SEPARATOR . ($slot === 0 ? self::SNAPSHOT_FILENAME : 'advisory-snapshot-b.json');
     }
 
     /**
@@ -214,10 +209,9 @@ final class AdvisorySnapshotStore {
      * Fails closed on invalid schema, revoked key, unknown key, or signature mismatch.
      *
      * @param array<string, mixed> $snapshot
-     * @param bool $allow_unsigned Only allow unsigned snapshots when explicitly authorized for offline local testing
      * @return array{valid: bool, error: string, key_id: string, verified_signature: bool}
      */
-    public static function verify_snapshot(array $snapshot, bool $allow_unsigned = false): array {
+    public static function verify_snapshot(array $snapshot): array {
         $schema_ver = (int) ($snapshot['schema_version'] ?? 0);
         if ($schema_ver !== self::SCHEMA_VERSION) {
             return [
@@ -251,14 +245,6 @@ final class AdvisorySnapshotStore {
         $sig_b64   = trim((string) ($snapshot['signature'] ?? ''));
 
         if ($sig_b64 === '' || $key_id === '') {
-            if ($allow_unsigned) {
-                return [
-                    'valid'              => true,
-                    'error'              => '',
-                    'key_id'             => 'unsigned_local',
-                    'verified_signature' => false,
-                ];
-            }
             return [
                 'valid'              => false,
                 'error'              => 'Advisory snapshot signature or key_id is missing.',
@@ -365,10 +351,9 @@ final class AdvisorySnapshotStore {
      * On any validation, signature, or write failure, the last known-good snapshot is preserved.
      *
      * @param string $raw_json
-     * @param bool $allow_unsigned
      * @return array{success: bool, error?: string, meta?: array<string, mixed>}
      */
-    public static function import_snapshot_json(string $raw_json, bool $allow_unsigned = false, bool $require_newer = false): array {
+    public static function import_snapshot_json(string $raw_json): array {
         $bytes = strlen($raw_json);
         if ($bytes === 0 || $bytes > self::MAX_SNAPSHOT_BYTES) {
             return [
@@ -395,7 +380,7 @@ final class AdvisorySnapshotStore {
             ];
         }
 
-        $verification = self::verify_snapshot($decoded, $allow_unsigned && !$require_newer);
+        $verification = self::verify_snapshot($decoded);
         if (!$verification['valid']) {
             return [
                 'success' => false,
@@ -403,7 +388,11 @@ final class AdvisorySnapshotStore {
             ];
         }
 
-        $storage_dir = self::get_storage_dir();
+        try {
+            $storage_dir = self::get_storage_dir();
+        } catch (\RuntimeException $error) {
+            return ['success' => false, 'error' => 'Private storage is unavailable. Check the vault directory and retry.'];
+        }
         if (!is_dir($storage_dir) && !wp_mkdir_p($storage_dir)) {
             return [
                 'success' => false,
@@ -420,33 +409,42 @@ final class AdvisorySnapshotStore {
             if (!@flock($lock, LOCK_EX | LOCK_NB)) {
                 return ['success' => false, 'error' => 'Another advisory import is in progress.'];
             }
-            return self::commit_snapshot($raw_json, $decoded, $verification, $require_newer);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Private advisory transaction lock.
+            if (!@chmod($storage_dir . DIRECTORY_SEPARATOR . '.advisory-snapshot.lock', 0600)) {
+                return ['success' => false, 'error' => 'Could not restrict the advisory import lock.'];
+            }
+            return self::commit_snapshot($raw_json, $decoded, $verification);
         } finally {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Closing releases the import lock.
             fclose($lock);
         }
     }
 
-    private static function commit_snapshot(string $raw_json, array $decoded, array $verification, bool $require_newer): array {
-        $target_path = self::get_snapshot_path();
+    private static function commit_snapshot(string $raw_json, array $decoded, array $verification): array {
         $digest = hash('sha256', $raw_json);
-        if ($require_newer) {
-            $published_at = (int) $decoded['generated_at'];
-            if ($published_at > time() + 300) {
-                return ['success' => false, 'error' => 'The advisory timestamp is ahead of the server clock.'];
-            }
-            $previous = get_option(self::OPTION_META, []);
-            if (is_file($target_path) && is_array($previous) && !empty($previous['verified_signature'])) {
-                if (($previous['sha256'] ?? '') === $digest) {
-                    if (@hash_file('sha256', $target_path) === $digest) {
-                        return ['success' => true, 'meta' => $previous, 'unchanged' => true];
-                    }
-                } elseif ($published_at <= (int) ($previous['generated_at'] ?? 0)) {
-                    return ['success' => false, 'error' => 'The downloaded snapshot is older than or conflicts with the local snapshot.'];
+        $published_at = (int) $decoded['generated_at'];
+        if ($published_at > time() + 300) {
+            return ['success' => false, 'error' => 'The advisory timestamp is ahead of the server clock.'];
+        }
+        // Re-read inside the import lock. Offline imports follow the same generation rules as downloads.
+        wp_cache_delete(self::OPTION_META, 'options');
+        $previous = get_option(self::OPTION_META, []);
+        if (!is_array($previous)) {
+            return ['success' => false, 'error' => 'Could not read the current advisory metadata.'];
+        }
+        if (!empty($previous['verified_signature'])) {
+            if (($previous['sha256'] ?? '') === $digest) {
+                if (@hash_file('sha256', self::get_snapshot_path()) === $digest) {
+                    return ['success' => true, 'meta' => $previous, 'unchanged' => true];
                 }
+            } elseif ($published_at <= (int) ($previous['generated_at'] ?? 0)) {
+                return ['success' => false, 'error' => 'The snapshot is older than or conflicts with the local snapshot.'];
             }
         }
 
+        // Only write the inactive file. Readers keep their verified generation until the pointer is durable.
+        $slot = ($previous['slot'] ?? 1) === 0 ? 1 : 0;
+        $target_path = self::slot_path($slot);
         $storage_dir = self::get_storage_dir();
         $tmp_path    = $storage_dir . DIRECTORY_SEPARATOR . '.advisory-snapshot-' . bin2hex(random_bytes(8)) . '.tmp';
 
@@ -464,7 +462,10 @@ final class AdvisorySnapshotStore {
 
         // Restrict permissions to owner-only (0600)
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-        @chmod($tmp_path, 0600);
+        if (!@chmod($tmp_path, 0600) || @hash_file('sha256', $tmp_path) !== $digest) {
+            wp_delete_file($tmp_path);
+            return ['success' => false, 'error' => 'Could not verify private advisory storage.'];
+        }
 
         // Atomic same-directory replacement
         // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
@@ -492,10 +493,17 @@ final class AdvisorySnapshotStore {
             'key_id'             => $verification['key_id'],
             'verified_signature' => $verification['verified_signature'],
             'sha256'             => $digest,
+            'slot'               => $slot,
             'sources'            => $sources,
         ];
 
-        update_option(self::OPTION_META, $meta, false);
+        if (@hash_file('sha256', $target_path) !== $digest || !update_option(self::OPTION_META, $meta, false)) {
+            return ['success' => false, 'error' => 'Could not publish the new advisory generation. The previous selection was kept.'];
+        }
+        wp_cache_delete(self::OPTION_META, 'options');
+        if (get_option(self::OPTION_META) !== $meta) {
+            return ['success' => false, 'error' => 'The advisory generation could not be confirmed. Check private storage.'];
+        }
         self::reset_memory_cache();
         \WebCareProScanner\Scanner\AdvisoryMatcher::resetCache();
 
@@ -511,7 +519,11 @@ final class AdvisorySnapshotStore {
      * @return array<string, mixed>|null
      */
     public static function load_snapshot(): ?array {
-        $path = self::get_snapshot_path();
+        try {
+            $path = self::get_snapshot_path();
+        } catch (\RuntimeException $unavailable) {
+            return null;
+        }
         if (!is_file($path) || !is_readable($path)) {
             return null;
         }
@@ -561,8 +573,12 @@ final class AdvisorySnapshotStore {
      */
     public static function get_status(int $stale_ttl_seconds = self::DEFAULT_STALE_TTL): array {
         $meta = get_option(self::OPTION_META, []);
-        $path = self::get_snapshot_path();
-        $has_file = is_file($path) && is_readable($path);
+        try {
+            $path = self::get_snapshot_path();
+            $has_file = is_file($path) && is_readable($path);
+        } catch (\RuntimeException $unavailable) {
+            $has_file = false;
+        }
 
         if (!$has_file || !is_array($meta) || empty($meta['generated_at'])) {
             return [
@@ -580,7 +596,7 @@ final class AdvisorySnapshotStore {
         }
 
         $generated_at = (int) $meta['generated_at'];
-        $stale = ($generated_at <= 0) || ((time() - $generated_at) > $stale_ttl_seconds);
+        $stale = $generated_at <= 0 || $generated_at > time() || (time() - $generated_at) > $stale_ttl_seconds;
         $key_id = (string) ($meta['key_id'] ?? '');
         $trusted = !empty($meta['verified_signature']) && isset(self::get_trusted_public_keys()[$key_id])
             && !in_array($key_id, self::get_revoked_key_ids(), true);
@@ -727,7 +743,7 @@ final class AdvisorySnapshotStore {
      * Batch-evaluate a complete local WordPress inventory (core, plugins, themes) against the
      * memoized local advisory snapshot with zero outbound HTTP requests.
      *
-     * @param array<int, array{type: string, slug: string, version: string}> $components
+     * @param array<int, mixed> $components Local inventory rows validated before matching.
      * @return array{
      *     coverage_status: string,
      *     total_components: int,
@@ -756,7 +772,7 @@ final class AdvisorySnapshotStore {
             }
 
             $match = self::match_component($type, $slug, $version);
-            $st    = (string) ($match['status'] ?? 'unknown');
+            $st = $match['status'];
             if ($st === 'affected') {
                 $affected++;
             } elseif ($st === 'unaffected') {
@@ -770,9 +786,9 @@ final class AdvisorySnapshotStore {
                 'slug'            => $slug,
                 'version'         => $version,
                 'status'          => $st,
-                'coverage_status' => (string) ($match['coverage_status'] ?? 'unknown'),
-                'advisories'      => $match['advisories'] ?? [],
-                'withdrawn_count' => (int) ($match['withdrawn_count'] ?? 0),
+                'coverage_status' => $match['coverage_status'],
+                'advisories'      => $match['advisories'],
+                'withdrawn_count' => $match['withdrawn_count'],
             ];
         }
 

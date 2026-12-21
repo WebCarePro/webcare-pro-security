@@ -320,7 +320,7 @@ class CronRegistry {
                 'id'                  => 'weekly_digest_report',
                 'hook'                => 'webcareproscan_weekly_digest_event',
                 'title'               => did_action('init') ? __('Weekly Security Digest Report', 'webcare-pro-security') : 'Weekly Security Digest Report',
-                'description'         => did_action('init') ? __('Compiles and dispatches Monday morning peace-of-mind email and webhook security summaries.', 'webcare-pro-security') : 'Compiles and dispatches Monday morning peace-of-mind email and webhook security summaries.',
+                'description'         => did_action('init') ? __('Sends a weekly email summary or queues a webhook event through enabled notification channels.', 'webcare-pro-security') : 'Sends a weekly email summary or queues a webhook event through enabled notification channels.',
                 'category'            => 'notifications_maintenance',
                 'kind'                => 'recurring',
                 'default_recurrence'  => 'weekly',

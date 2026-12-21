@@ -1,21 +1,19 @@
+import { __ } from '@wordpress/i18n';
 import { useState, useEffect } from '@wordpress/element';
 import { copyToClipboard } from '../utils/clipboard';
 import {
   Stethoscope,
   ShieldAlert,
-  ShieldCheck,
   AlertTriangle,
   CheckCircle2,
   XCircle,
   Download,
-  Play,
   RotateCw,
   Clock,
   Cpu,
   Layers,
   FileKey,
   Server,
-  Zap,
   Loader2,
   ExternalLink,
   Database,
@@ -74,7 +72,6 @@ export const DoctorRescueCenter = ({ apiRequest }: DoctorRescueCenterProps) => {
   const [recheckingId, setRecheckingId] = useState<string | null>(null);
   const [copiedSnippetId, setCopiedSnippetId] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-  const [safeModeSeconds, setSafeModeSeconds] = useState<number>(0);
 
   const fetchDoctorData = async () => {
     setLoading(true);
@@ -83,11 +80,6 @@ export const DoctorRescueCenter = ({ apiRequest }: DoctorRescueCenterProps) => {
       const res = await apiRequest({ path: '/system/doctor', method: 'GET' });
       if (res?.success && res?.report) {
         setReport(res.report);
-        if (res.report.safe_mode?.paused) {
-          setSafeModeSeconds(res.report.safe_mode.seconds_remaining || 900);
-        } else {
-          setSafeModeSeconds(0);
-        }
       } else {
         setError(res?.message || 'Failed to load Doctor diagnostic report.');
       }
@@ -101,54 +93,6 @@ export const DoctorRescueCenter = ({ apiRequest }: DoctorRescueCenterProps) => {
   useEffect(() => {
     fetchDoctorData();
   }, []);
-
-  // Safe mode countdown ticker
-  useEffect(() => {
-    if (safeModeSeconds <= 0) return;
-    const timer = setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      setSafeModeSeconds((prev) => {
-        if (prev <= 1) {
-          clearInterval(timer);
-          fetchDoctorData();
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [safeModeSeconds]);
-
-  const handleToggleSafeMode = async (action: 'pause' | 'resume') => {
-    setBusyAction(`safe_mode_${action}`);
-    setActionNotice(null);
-    try {
-      const res = await apiRequest({
-        path: '/system/safe-mode',
-        method: 'POST',
-        data: { action },
-      });
-      if (res?.success) {
-        setActionNotice({
-          type: 'success',
-          text: res.message || (action === 'pause' ? 'Safe Mode activated for 15 minutes.' : 'Strict Firewall resumed cleanly.'),
-        });
-        if (action === 'pause') {
-          setSafeModeSeconds(res.seconds_remaining || 900);
-        } else {
-          setSafeModeSeconds(0);
-        }
-        await fetchDoctorData();
-      } else {
-        setActionNotice({ type: 'error', text: res?.message || 'Failed to update Safe Mode state.' });
-      }
-    } catch (err: any) {
-      setActionNotice({ type: 'error', text: err?.message || 'Failed to toggle Safe Mode.' });
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
   const handleExportDiagnostics = async () => {
     setBusyAction('export_diagnostic');
     setActionNotice(null);
@@ -266,14 +210,6 @@ export const DoctorRescueCenter = ({ apiRequest }: DoctorRescueCenterProps) => {
     setTimeout(() => setCopiedSnippetId((prev) => (prev === checkId ? null : prev)), 2500);
   };
 
-  const formatSeconds = (sec: number) => {
-    const m = Math.floor(sec / 60);
-    const s = sec % 60;
-    return `${m}:${s < 10 ? '0' : ''}${s}`;
-  };
-
-  const isSafeModeActive = safeModeSeconds > 0;
-
   return (
     <div className="webcare-doctor-rescue-wrap" style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
       {/* Top Banner & Header */}
@@ -309,13 +245,13 @@ export const DoctorRescueCenter = ({ apiRequest }: DoctorRescueCenterProps) => {
                 Doctor &amp; Rescue Center
               </h2>
               <p style={{ margin: '3px 0 0', fontSize: '13px', color: 'var(--webcare-text-secondary)' }}>
-                Deep runtime diagnosis, 1-click 15-minute Safe Mode for plugin conflict testing, and DLP-redacted telemetry export.
+                {__('Review local diagnostics, troubleshoot a blocked task or prepare a private support report.', 'webcare-pro-security')}
               </p>
             </div>
           </div>
 
           {/* Action Buttons */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <div className="webcare-rescue-actions">
             <button
               type="button"
               className="webcare-btn"
@@ -392,116 +328,16 @@ export const DoctorRescueCenter = ({ apiRequest }: DoctorRescueCenterProps) => {
             </button>
           </div>
         )}
-
-        {/* 1-Click Safe Mode Banner */}
-        <div
-          style={{
-            padding: '16px 20px',
-            borderRadius: '10px',
-            background: isSafeModeActive ? 'rgba(245, 158, 11, 0.08)' : 'var(--webcare-bg-surface)',
-            border: `1px solid ${isSafeModeActive ? 'rgba(245, 158, 11, 0.35)' : 'var(--webcare-border-standard)'}`,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: '14px',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <div
-              style={{
-                width: '38px',
-                height: '38px',
-                borderRadius: '8px',
-                background: isSafeModeActive ? 'rgba(245, 158, 11, 0.2)' : 'rgba(79, 70, 229, 0.1)',
-                color: isSafeModeActive ? '#d97706' : '#4f46e5',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              {isSafeModeActive ? <Clock size={20} /> : <Zap size={20} />}
-            </div>
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <span style={{ fontSize: '14px', fontWeight: 800, color: 'var(--webcare-text-title)' }}>
-                  1-Click Safe Mode (15-Minute Observe-Only Pause)
-                </span>
-                <span
-                  style={{
-                    fontSize: '11px',
-                    fontWeight: 700,
-                    padding: '2px 8px',
-                    borderRadius: '9999px',
-                    background: isSafeModeActive ? 'var(--webcare-status-warn-soft)' : 'var(--webcare-status-clean-soft)',
-                    color: isSafeModeActive ? 'var(--webcare-status-warn)' : 'var(--webcare-status-clean)',
-                    border: `1px solid ${isSafeModeActive ? 'var(--webcare-status-warn-border)' : 'var(--webcare-status-clean-border)'}`,
-                  }}
-                >
-                  {isSafeModeActive ? `Active · ${formatSeconds(safeModeSeconds)} Remaining` : 'Strict Protection Active'}
-                </span>
-              </div>
-              <p style={{ margin: '3px 0 0', fontSize: '12px', color: 'var(--webcare-text-secondary)' }}>
-                {isSafeModeActive
-                  ? 'Firewall blocks are temporarily held in Monitor Mode. Requests are logged but not blocked. Re-arms automatically when timer expires.'
-                  : 'Need to test a checkout conflict or plugin update? Pause blocking for 15 minutes without deactivating the plugin.'}
-              </p>
-            </div>
-          </div>
-
-          <div>
-            {isSafeModeActive ? (
-              <button
-                type="button"
-                className="webcare-btn"
-                onClick={() => handleToggleSafeMode('resume')}
-                disabled={busyAction === 'safe_mode_resume'}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  padding: '9px 18px',
-                  borderRadius: '8px',
-                  fontSize: '13px',
-                  fontWeight: 700,
-                  background: '#10b981',
-                  color: '#ffffff',
-                  border: 'none',
-                  cursor: 'pointer',
-                  boxShadow: '0 2px 6px rgba(16, 185, 129, 0.3)',
-                }}
-              >
-                {busyAction === 'safe_mode_resume' ? <Loader2 size={15} className="webcare-spin" /> : <ShieldCheck size={15} />}
-                <span>Resume Strict Protection Now</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="webcare-btn"
-                onClick={() => handleToggleSafeMode('pause')}
-                disabled={busyAction === 'safe_mode_pause'}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  padding: '9px 18px',
-                  borderRadius: '8px',
-                  fontSize: '13px',
-                  fontWeight: 700,
-                  background: 'rgba(245, 158, 11, 0.12)',
-                  color: '#d97706',
-                  border: '1px solid rgba(245, 158, 11, 0.4)',
-                  cursor: 'pointer',
-                }}
-              >
-                {busyAction === 'safe_mode_pause' ? <Loader2 size={15} className="webcare-spin" /> : <Play size={15} />}
-                <span>Activate 15m Safe Mode</span>
-              </button>
-            )}
-          </div>
-        </div>
       </div>
 
+      <section className="webcare-card webcare-hardening-preview">
+        <h3>{__('Troubleshoot a blocked task', 'webcare-pro-security')}</h3>
+        <p>{__('Review recent local events, check possible overlaps or confirm a temporary pause. Opening this review leaves protection unchanged.', 'webcare-pro-security')}</p>
+        <button className="webcare-owner-button" type="button"
+          onClick={() => window.dispatchEvent(new Event('webcare:open-rescue'))}>
+          <Clock size={14} aria-hidden="true"/>{__('Review Safe Mode', 'webcare-pro-security')}
+        </button>
+      </section>
       {/* Main Diagnostic Findings Card */}
       <div
         className="webcare-firewall-rule-card"

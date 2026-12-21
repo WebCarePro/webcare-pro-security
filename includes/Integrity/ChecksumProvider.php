@@ -597,11 +597,6 @@ class ChecksumProvider {
             return false;
         }
 
-        // 1. Check custom uploads verified file hash JSON registry (uploads-whitelisted-hashes.json)
-        if (class_exists('\WebCareProScanner\Findings\WhitelistManager') && \WebCareProScanner\Findings\WhitelistManager::is_uploads_hash_whitelisted($file_path)) {
-            return true;
-        }
-
         // Never auto-exempt server-side executable scripts dropped into /wp-content/uploads/ or /wp-content/mu-plugins/
         // via KnownVendorManifest or CleanEcosystemFilter (only non-executable SCORM/JS/CSS assets may match there).
         $norm_path = strtolower(str_replace('\\', '/', $file_path));

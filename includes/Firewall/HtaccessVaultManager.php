@@ -1,9 +1,10 @@
 <?php
+declare(strict_types=1);
 /**
  * HtaccessVaultManager
  *
  * 5-Version Rolling Dual-Medium Vault & Break-Glass Recovery Engine for .htaccess Armor.
- * Stores encrypted snapshots both on disk (.vault/) and mirrored in the database (wp_options).
+ * Stores encrypted snapshots both in private storage and mirrored in the database (wp_options).
  * Provides atomic restoration, read-only chmod locks, and automated full-page cache purging.
  *
  * @package WebCareProScanner\Firewall
@@ -25,7 +26,7 @@ final class HtaccessVaultManager {
 
     public const OPTION_DB_MIRROR     = 'webcareproscan_htaccess_vault_snapshots';
     public const OPTION_READONLY_LOCK = 'webcareproscan_htaccess_readonly_lock';
-    public const VAULT_SUBDIR         = 'webcare-pro-security/.vault';
+    public const VAULT_SUBDIR         = 'server-snapshots';
     public const EMERGENCY_FILE_NAME  = '.htaccess.emergency-clean';
     public const MAX_SNAPSHOTS        = 5;
     public const string ARCHIVE_HEADER = "WEBCAREPROSCAN-CONFIG\n";
@@ -36,10 +37,7 @@ final class HtaccessVaultManager {
      * @return string
      */
     public static function get_vault_dir(): string {
-        $upload_dir = wp_upload_dir();
-        $vault_dir  = untrailingslashit($upload_dir['basedir']) . '/' . self::VAULT_SUBDIR;
-        self::ensure_vault_secured($vault_dir);
-        return $vault_dir;
+        return \WebCareProScanner\Firewall\Core\WafVaultManager::require_private_subdir(self::VAULT_SUBDIR) ?? '';
     }
 
     /**
@@ -145,6 +143,9 @@ final class HtaccessVaultManager {
         }
 
         $vault_dir = self::get_vault_dir();
+        if ($vault_dir === '') {
+            return ['success' => false, 'message' => __('Private configuration storage is unavailable.', 'webcare-pro-security')];
+        }
 
         // 3. Rolling shift on disk: 4->5, 3->4, 2->3, 1->2
         for ($i = self::MAX_SNAPSHOTS - 1; $i >= 1; $i--) {
@@ -174,10 +175,7 @@ final class HtaccessVaultManager {
 
         $written = PathValidator::safe_atomic_write($dest_file, $disk_file_content, $vault_dir, 0600);
         if (!$written) {
-            // Fallback direct write
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-            @file_put_contents($dest_file, $disk_file_content);
-            self::safe_chmod($dest_file, 0600);
+            return ['success' => false, 'message' => __('The private snapshot could not be saved. Check storage and retry.', 'webcare-pro-security')];
         }
 
         // 5. Update Emergency Clean Copy (used by Preload Micro-WAF watchdog with zero WP bootstrap overhead)
@@ -242,6 +240,9 @@ final class HtaccessVaultManager {
      */
     public static function list_snapshots(): array {
         $vault_dir = self::get_vault_dir();
+        if ($vault_dir === '') {
+            return [];
+        }
         $snapshots = [];
 
         for ($i = 1; $i <= self::MAX_SNAPSHOTS; $i++) {
@@ -308,7 +309,10 @@ final class HtaccessVaultManager {
             ];
         }
 
-        $vault_dir     = self::get_vault_dir();
+        $vault_dir = self::get_vault_dir();
+        if ($vault_dir === '') {
+            return ['success' => false, 'message' => __('The private configuration snapshot is unavailable.', 'webcare-pro-security')];
+        }
         $target_file   = $vault_dir . '/.htaccess.vault.' . $version . '.enc';
         $clean_content = '';
         $source        = 'disk';
@@ -503,8 +507,8 @@ final class HtaccessVaultManager {
         }
 
         // 7. Autoptimize
-        if (class_exists('\\autoptimizeCache') && method_exists('\\autoptimizeCache', 'clearall')) {
-            \autoptimizeCache::clearall();
+        if (is_callable(['autoptimizeCache', 'clearall'])) {
+            call_user_func(['autoptimizeCache', 'clearall']);
         }
 
         // 8. Core WordPress Object Cache
@@ -645,7 +649,6 @@ class HtaccessCliCommand {
         $htaccess = ABSPATH . '.htaccess';
         if (!file_exists($htaccess)) {
             \WP_CLI::error('Root .htaccess does not exist.');
-            return;
         }
 
         $content  = (string) @file_get_contents($htaccess);

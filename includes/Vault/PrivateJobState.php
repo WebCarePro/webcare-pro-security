@@ -14,6 +14,7 @@ final readonly class PrivateJobState {
     public const string EDGE = 'edge-journal';
     public const string EDGE_REQUEST = 'edge-request';
     public const string ALERTS = 'webhook-outbox';
+    public const string FINDINGS = 'finding-exceptions';
     public const string PRIVACY = 'privacy-ledger';
     private const int MAX_BYTES = 196608;
 
@@ -21,7 +22,7 @@ final readonly class PrivateJobState {
 
     /** Null indicates unavailable storage, contention or an unreadable checkpoint. */
     public static function locked(string $name, callable $operation): mixed {
-        if (!in_array($name, [self::EDGE, self::EDGE_REQUEST, self::ALERTS, self::PRIVACY], true)) {
+        if (!in_array($name, [self::EDGE, self::EDGE_REQUEST, self::ALERTS, self::PRIVACY, self::FINDINGS], true)) {
             return null;
         }
         try {
@@ -102,7 +103,7 @@ final readonly class PrivateJobState {
         try {
             $ok = @chmod($tmp, 0600) && @fwrite($file, $bytes) === strlen($bytes) && @fsync($file);
             fclose($file);
-            return $ok && @rename($tmp, $this->path);
+            return $ok && @file_get_contents($tmp, false, null, 0, self::MAX_BYTES + 1) === $bytes && @rename($tmp, $this->path);
         } finally {
             if (is_file($tmp)) {
                 wp_delete_file($tmp);

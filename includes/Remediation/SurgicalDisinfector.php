@@ -605,35 +605,14 @@ final readonly class SurgicalDisinfector {
             }
         }
         $head = implode("\n", array_slice(explode("\n", ltrim($cleaned)), 0, 12));
-        if ($head !== '') {
-            $lines[] = '';
-            $lines[] = '+++ Resulting Clean Header Preview +++';
-            $lines[] = $head;
-        }
+        $lines[] = '';
+        $lines[] = '+++ Resulting Clean Header Preview +++';
+        $lines[] = $head;
         return implode("\n", $lines);
     }
 
     private static function get_snapshot_dir(): ?string {
-        $private_dir = class_exists(WafVaultManager::class) ? WafVaultManager::require_private_subdir('surgical-snapshots') : null;
-        if (is_string($private_dir) && $private_dir !== '') {
-            return $private_dir;
-        }
-        $root = PrivacyGate::resolve_storage_root();
-        if ($root === '') {
-            return null;
-        }
-        $dir = $root . '/surgical-snapshots';
-        if (!is_dir($dir)) {
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
-            @mkdir($dir, 0750, true);
-        }
-        if (!is_dir($dir) || is_link($dir)) {
-            return null;
-        }
-        if (class_exists(WafVaultManager::class)) {
-            WafVaultManager::ensure_subdir_secured($dir);
-        }
-        return $dir;
+        return WafVaultManager::require_private_subdir('surgical-snapshots');
     }
 
     /**

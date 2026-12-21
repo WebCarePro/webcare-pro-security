@@ -5,13 +5,20 @@ export interface RescuePause {
   seconds_remaining: number;
 }
 
-export interface RescueStatus {
-  pause_status: RescuePause;
-  daily_story: Record<string, unknown>;
-  recent_blocks: unknown[];
-  trusted_actions: unknown[];
+export interface RescueDecision {
+  occurred_at: string;
+  task: 'login' | 'checkout' | 'editor' | 'forms' | 'other';
+  route_family: 'ajax' | 'rest' | 'login' | 'web';
+  action_taken: 'blocked' | 'challenged' | 'rate_limited';
+  request_method: string;
+  rule_id: string;
 }
 
+export interface RescueStatus {
+  pause_status: RescuePause;
+  recent_blocks: RescueDecision[];
+  trusted_count: number;
+}
 export interface ApiResult {
   success: boolean;
   message?: string;

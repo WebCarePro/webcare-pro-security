@@ -1,3 +1,5 @@
+import { useWebCareRoute } from '../hooks/useWebCareRoute';
+import { navigateToRoute } from '../utils/routeRegistry';
 import type * as React from 'react';
 import { useState, useEffect, useMemo } from '@wordpress/element';
 import {
@@ -146,71 +148,10 @@ interface TrustSummary {
 
 type ModularWafTab = 'rules' | 'dossier' | 'builder' | 'nextgen';
 
-const resolveModularWafTabFromUrl = (): ModularWafTab => {
-  try {
-    const qs = new URLSearchParams(window.location.search);
-    const sec = qs.get('section') || qs.get('subtab');
-    if (sec === 'builder' || sec === 'simulator') return 'builder';
-    if (sec === 'packs' || sec === 'nextgen') return 'nextgen';
-    if (sec === 'list' || sec === 'rules') return 'rules';
-    if (sec === 'dossier') return 'dossier';
-
-    const t = qs.get('tab');
-    if (t === 'builder' || t === 'custom') return 'builder';
-    if (t === 'nextgen' || t === 'modules') return 'nextgen';
-    if (t === 'dossier') return 'dossier';
-  } catch {}
-  return 'rules';
-};
-
 export const CustomRulesStudio: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<ModularWafTab>(() => resolveModularWafTabFromUrl());
-
-  const syncTabUrl = (tab: ModularWafTab, replace = false) => {
-    try {
-      const url = new URL(window.location.href);
-      const currentPage = url.searchParams.get('page') || '';
-      if (currentPage === 'webcare-pro-firewall') {
-        url.searchParams.set('tab', 'custom-rules');
-        const sectionMap: Record<ModularWafTab, string> = {
-          rules: 'list',
-          builder: 'builder',
-          nextgen: 'packs',
-          dossier: 'dossier',
-        };
-        url.searchParams.set('section', sectionMap[tab]);
-        url.searchParams.delete('subtab');
-      } else {
-        url.searchParams.set('tab', tab);
-      }
-      if (replace) {
-        window.history.replaceState({ tab }, '', url.toString());
-      } else {
-        window.history.pushState({ tab }, '', url.toString());
-      }
-    } catch {}
-  };
-
-  const switchTab = (tab: ModularWafTab) => {
-    setActiveTab(tab);
-    syncTabUrl(tab, false);
-  };
-
-  useEffect(() => {
-    try {
-      const qs = new URLSearchParams(window.location.search);
-      const currentParam = qs.get('tab');
-      if (currentParam !== activeTab) {
-        syncTabUrl(activeTab, true);
-      }
-    } catch {}
-
-    const handlePopState = () => {
-      setActiveTab(resolveModularWafTabFromUrl());
-    };
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
-  }, []);
+  const route = useWebCareRoute();
+  const activeTab = (route.activeSection?.view || route.section || 'rules') as ModularWafTab;
+  const switchTab = (tab: ModularWafTab) => navigateToRoute('webcare-pro-firewall', 'custom-rules', tab);
   const [visualRuleDraft, setVisualRuleDraft] = useState<VisualRuleDraft | null>(() => {
     try {
       const raw = sessionStorage.getItem('webcare_visual_rule_draft');

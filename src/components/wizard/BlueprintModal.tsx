@@ -43,11 +43,6 @@ export const BlueprintModal: React.FC<BlueprintModalProps> = ({
     egress_settings: currentConfig.egress_settings,
     advanced_settings: currentConfig.advanced_settings,
     targeted_rules: currentConfig.targeted_rules,
-    alerts: {
-      notify_critical: currentConfig.alerts?.notify_critical,
-      notify_logins: currentConfig.alerts?.notify_logins,
-      notify_panic: currentConfig.alerts?.notify_panic,
-    },
   };
 
   const jsonString = JSON.stringify(exportPayload, null, 2);

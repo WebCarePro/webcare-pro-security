@@ -13,7 +13,6 @@ class FileScanner {
     
     private $symlink_scanner;
     private $permission_scanner;
-    private $hasher;
     private $heuristic_engine;
     private $js_scanner;
     private $url_scanner;
@@ -41,7 +40,6 @@ class FileScanner {
     public function __construct() {
         $this->symlink_scanner    = class_exists(SymlinkScanner::class) ? new SymlinkScanner() : null;
         $this->permission_scanner = class_exists(PermissionScanner::class) ? new PermissionScanner() : null;
-        $this->hasher             = class_exists(FileHasher::class) ? new FileHasher() : null;
         $this->heuristic_engine   = class_exists(HeuristicEngine::class) ? new HeuristicEngine() : null;
         $this->js_scanner         = class_exists(\WebCareProScanner\Malware\JavaScriptSecurityScanner::class) ? new \WebCareProScanner\Malware\JavaScriptSecurityScanner() : null;
         $this->url_scanner        = class_exists(\WebCareProScanner\Content\URLScanner::class) ? new \WebCareProScanner\Content\URLScanner() : null;
@@ -128,16 +126,6 @@ class FileScanner {
             $this->last_scan_coverage['status'] = 'skipped_by_policy';
             $this->last_scan_coverage['reason'] = 'user_excluded';
             return $findings;
-        }
-
-        // Uploads Cryptographic Hash Whitelist Check (0 database queries via local JSON registry):
-        // If file resides in wp-content/uploads/ and matches an authentic verified file hash, skip heuristics and threat scans.
-        if (strpos($norm_path, '/wp-content/uploads/') !== false) {
-            if (class_exists('\\WebCareProScanner\\Findings\\WhitelistManager') && \WebCareProScanner\Findings\WhitelistManager::is_uploads_hash_whitelisted($file_path)) {
-                $this->last_scan_coverage['status'] = 'skipped_by_policy';
-                $this->last_scan_coverage['reason'] = 'uploads_hash_whitelisted';
-                return $findings;
-            }
         }
 
         // 2. Symlink check (runs even on dangling links before metadata stat)
@@ -245,14 +233,14 @@ class FileScanner {
                                 $wf_root = rtrim(str_replace('\\', '/', (string) ABSPATH), '/') . '/wordfence-waf.php';
                                 $allowed_preload_paths[] = $wf_root;
                                 $wf_real = realpath($wf_root);
-                                if (is_string($wf_real) && $wf_real !== '') {
+                                if (is_string($wf_real)) {
                                     $allowed_preload_paths[] = str_replace('\\', '/', $wf_real);
                                 }
                             }
                             $allowed_preload_paths = array_values(array_unique($allowed_preload_paths));
 
                             foreach ($im as $directive_match) {
-                                $target_prep = trim((string) ($directive_match[1] ?? ''), " \t\"'");
+                                $target_prep = trim($directive_match[1], " \t\"'");
                                 if ($target_prep === '' || strtolower($target_prep) === 'none') {
                                     continue;
                                 }
@@ -293,7 +281,7 @@ class FileScanner {
                 'source' => 'official_checksum',
             ];
         $skip_deep_malware_heuristics = !empty($clean_check['clean']);
-        $is_verified_authentic        = $skip_deep_malware_heuristics && (($clean_check['source'] ?? '') === 'official_checksum' || ($clean_check['source'] ?? '') === 'stack_manifest_verified');
+        $is_verified_authentic = $skip_deep_malware_heuristics && in_array($clean_check['source'], ['official_checksum', 'stack_manifest_verified'], true);
 
         // 4. PHP Heuristic Malware Scan (Single-Pass ParsedFileContext for <= 512 KB files)
         $this->last_scan_coverage = [
@@ -380,7 +368,7 @@ class FileScanner {
                                     $file_path,
                                     function (string $chunk) use (&$findings, &$seen_stream_urls, $file_path, $scan_id, $do_urls, $is_plugin_or_theme_php): bool {
                                         if ($this->js_scanner !== null && stripos($chunk, '<script') !== false) {
-                                            if (preg_match_all('/<script\b[^>]*>([\s\S]*?)<\/script>/i', $chunk, $sm) && !empty($sm[1])) {
+                                            if (preg_match_all('/<script\b[^>]*>([\s\S]*?)<\/script>/i', $chunk, $sm)) {
                                                 foreach ($sm[1] as $script_block) {
                                                     $script_block = trim($script_block);
                                                     if ($script_block === '') {
@@ -427,7 +415,7 @@ class FileScanner {
                                     $raw_markup = '';
                                 }
                                 if ($this->js_scanner !== null && $raw_markup !== '' && stripos($raw_markup, '<script') !== false) {
-                                    if (preg_match_all('/<script\b[^>]*>([\s\S]*?)<\/script>/i', $raw_markup, $sm) && !empty($sm[1])) {
+                                    if (preg_match_all('/<script\b[^>]*>([\s\S]*?)<\/script>/i', $raw_markup, $sm)) {
                                         foreach ($sm[1] as $script_block) {
                                             $script_block = trim($script_block);
                                             if ($script_block === '') {
@@ -655,7 +643,7 @@ class FileScanner {
                     'description' => "Plugin file differs from official WordPress.org checksum: {$plugin_check['slug']}/{$plugin_check['rel_file']}",
                     'evidence'    => "Expected: {$plugin_check['expected']}, Actual: {$plugin_check['actual']}"
                 ]);
-            } elseif ($plugin_check['status'] === 'unknown' && ($run_all || $do_unbundled || $do_plugins)) {
+            } elseif ($plugin_check['status'] === 'unknown') {
                 $ext = strtolower(pathinfo($file_path, PATHINFO_EXTENSION));
                 $is_executable = in_array($ext, ['php', 'phtml', 'php5', 'php7', 'phar', 'inc', 'cgi', 'sh', 'pl'], true);
                 $findings[] = new Finding([
@@ -683,7 +671,7 @@ class FileScanner {
                     'description' => "Theme file differs from official WordPress.org checksum: {$theme_check['slug']}/{$theme_check['rel_file']}",
                     'evidence'    => "Expected: {$theme_check['expected']}, Actual: {$theme_check['actual']}"
                 ]);
-            } elseif ($theme_check['status'] === 'unknown' && ($run_all || $do_unbundled || $do_themes)) {
+            } elseif ($theme_check['status'] === 'unknown') {
                 $ext = strtolower(pathinfo($file_path, PATHINFO_EXTENSION));
                 $is_executable = in_array($ext, ['php', 'phtml', 'php5', 'php7', 'phar', 'inc', 'cgi', 'sh', 'pl'], true);
                 $findings[] = new Finding([

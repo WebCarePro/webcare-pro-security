@@ -136,6 +136,7 @@ final class RouteRegistry {
                             $validated_sections[] = [
                                 'id'    => $sec_id,
                                 'label' => sanitize_text_field($sec['label'] ?? $sec_id),
+                                'view'  => sanitize_key($sec['view'] ?? ''),
                                 'mode'  => ($sec['mode'] ?? 'all') === 'developer' ? 'developer' : 'all',
                             ];
                         }
@@ -147,21 +148,26 @@ final class RouteRegistry {
                         'mode'            => ($tab['mode'] ?? 'all') === 'developer' ? 'developer' : 'all',
                         'group'           => sanitize_text_field($tab['group'] ?? ''),
                         'description'     => sanitize_text_field($tab['description'] ?? ''),
-                        'default_section' => sanitize_key($tab['default_section'] ?? ''),
+                        'default_section' => isset($seen_sections[$tab['default_section'] ?? ''])
+                            ? $tab['default_section'] : ($validated_sections[0]['id'] ?? ''),
                         'sections'        => $validated_sections,
                     ];
                 }
             }
 
             $default_tab = sanitize_key($pillar['default_tab'] ?? '');
-            if ($default_tab !== '' && !empty($validated_tabs) && !in_array($default_tab, $seen_tabs, true)) {
-                // If declared default_tab does not exist in validated tabs, discard it or default to first tab
-                if (!isset($seen_tabs[$default_tab])) {
-                    $default_tab = $validated_tabs[0]['id'] ?? '';
-                }
+            if (!empty($validated_tabs) && !isset($seen_tabs[$default_tab])) {
+                $default_tab = $validated_tabs[0]['id'];
             }
 
+            $aliases = [];
+            foreach ((array) ($pillar['aliases'] ?? []) as $alias => $tab_id) {
+                if (is_string($alias) && is_string($tab_id) && isset($seen_tabs[$tab_id]) && !isset($seen_tabs[$alias])) {
+                    $aliases[sanitize_key($alias)] = $tab_id;
+                }
+            }
             $clean_pillar = [
+                'aliases'     => $aliases,
                 'id'          => $pillar_id,
                 'title'       => sanitize_text_field($pillar['title'] ?? $pillar_id),
                 'menu_title'  => sanitize_text_field($pillar['menu_title'] ?? $pillar_id),
@@ -287,47 +293,65 @@ final class RouteRegistry {
      * @return string Safe canonical admin URL
      */
     public static function url(string $pillar_id, string $tab_id = '', string $section_id = '', array $extra_args = []): string {
-        $pillar = self::get_pillar($pillar_id);
-        $canonical_page = $pillar !== null ? $pillar['id'] : $pillar_id;
-
-        $query = ['page' => $canonical_page];
-
-        // Strict Schema Rule: &section= can only exist when a valid &tab= is present
-        if ($tab_id === '') {
+        $pillar = self::get_pillar($pillar_id) ?? self::get_pillar('webcare-pro-security');
+        $page = $pillar['id'] ?? 'webcare-pro-security';
+        $query = ['page' => $page];
+        $tab_id = $pillar['aliases'][$tab_id] ?? $tab_id;
+        if ($page === 'webcare-pro-firewall' && $tab_id === 'server' && in_array($section_id, ['attack-test', 'threat-feeds'], true)) {
+            $tab_id = $section_id === 'attack-test' ? 'drill' : 'intel';
             $section_id = '';
-        } else {
-            // Validate (pillar, tab, section) against schema
-            if (!self::is_valid_route($canonical_page, $tab_id, '')) {
-                // Discard invalid tab
-                $tab_id = '';
-                $section_id = '';
-            } elseif ($section_id !== '' && !self::is_valid_route($canonical_page, $tab_id, $section_id)) {
-                // Discard invalid section
+        }
+        $tabs = array_column($pillar['tabs'] ?? [], null, 'id');
+        if (!isset($tabs[$tab_id])) {
+            if ($tab_id !== '') {
                 $section_id = '';
             }
+            $tab_id = $pillar['default_tab'] ?? '';
         }
-
-        // Only include tab if non-empty and not the default tab (unless section or extra_args is present)
-        $default_tab = $pillar['default_tab'] ?? '';
-        if ($tab_id !== '' && ($tab_id !== $default_tab || $section_id !== '' || !empty($extra_args))) {
+        if ($tab_id !== '') {
             $query['tab'] = $tab_id;
-        }
-
-        if ($section_id !== '') {
-            $query['section'] = $section_id;
-        }
-
-        if (!empty($extra_args)) {
-            $reserved_keys = ['page', 'tab', 'section'];
-            foreach ($extra_args as $k => $v) {
-                $k_clean = sanitize_key((string)$k);
-                if (in_array($k_clean, $reserved_keys, true) || $k_clean === '') {
-                    continue;
+            $tab = $tabs[$tab_id] ?? [];
+            $child = $tab['default_section'] ?? '';
+            foreach ($tab['sections'] ?? [] as $section) {
+                if ($section_id !== '' && ($section_id === $section['id'] || $section_id === ($section['view'] ?? ''))) {
+                    $child = $section['id'];
+                    break;
                 }
-                $query[$k_clean] = sanitize_text_field((string)$v);
+            }
+            if ($child !== '') {
+                $query['subtab'] = $child;
             }
         }
 
+        $id_key = match (true) {
+            $page === 'webcare-pro-logs' && $tab_id === 'scans' => 'scanresults',
+            $page === 'webcare-pro-scanner' && in_array($tab_id, ['malware', 'targeted'], true) => 'scan_id',
+            default => '',
+        };
+        $id = $extra_args[$id_key] ?? null;
+        if ($id_key !== '' && (is_int($id) || is_string($id)) && preg_match('/^[1-9][0-9]{0,15}$/D', (string) $id) && (int) $id <= 9007199254740991) {
+            $query[$id_key] = (string) $id;
+            $finding = $extra_args['finding'] ?? null;
+            if ($id_key === 'scan_id' && $tab_id === 'malware' && ($query['subtab'] ?? '') === 'issues'
+                && (is_int($finding) || is_string($finding)) && preg_match('/^[1-9][0-9]{0,15}$/D', (string) $finding)
+                && (int) $finding <= 9007199254740991) {
+                $query['finding'] = (string) $finding;
+            }
+        }
+        $flags = $page === 'webcare-pro-login' && $tab_id === '2fa' ? ['setup', 'forced'] : ($page === 'webcare-pro-security' ? ['rescue'] : []);
+        foreach ($flags as $flag) {
+            if (in_array($extra_args[$flag] ?? null, [1, '1'], true)) {
+                $query[$flag] = '1';
+            }
+        }
+        if ($page === 'webcare-pro-setup' && (isset($extra_args['mode']) || isset($extra_args['step']))) {
+            $limits = \WebCareProScanner\System\WizardProgress::LIMITS;
+            $mode = $extra_args['mode'] ?? '';
+            $query['mode'] = is_string($mode) && isset($limits[$mode]) ? $mode : 'calm';
+            $step = $extra_args['step'] ?? null;
+            $query['step'] = (is_int($step) || is_string($step)) && preg_match('/^[1-9][0-9]?$/D', (string) $step)
+                && (int) $step <= $limits[$query['mode']] ? (string) $step : '1';
+        }
         return add_query_arg($query, admin_url('admin.php'));
     }
 

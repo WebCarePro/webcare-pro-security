@@ -119,336 +119,115 @@ class CorrelationEngine {
         return $correlated_findings;
     }
 
-    /**
-     * Generate the 5-Tier Telemetry Hierarchy across Filesystem, Database, WAF, Identity, and Network.
-     *
-     * 1. Facts: Concrete observed events with exact timestamps and target entities.
-     * 2. Indicators: Contextualized telemetry signals (e.g., unauthenticated access, writable drops).
-     * 3. Correlations: Multi-signal clusters grouped by temporal proximity, IP address, user, or file.
-     * 4. Hypotheses: Attack kill-chain synthesis (e.g., Exploit -> Backdoor -> Rogue Admin -> Exfiltration).
-     * 5. Confirmed Outcomes: Actionable containment roadmap and 1-click remediation items.
-     *
-     * @return array Structured 5-Tier Telemetry report
-     */
+    /** Bounded local observations for human review. No recommendation contains an executable request. */
     public static function generate_telemetry_hierarchy(): array {
-        global $wpdb;
-
         $facts = [];
-        $indicators = [];
-        $correlations = [];
-        $hypotheses = [];
-        $outcomes = [];
+        $keys = [];
+        $sources = ['scanner' => 'unavailable', 'firewall' => 'unavailable', 'watchdog' => 'unavailable'];
+        $scan_id = null;
+        $open = null;
+        $add = static function (string $source, string $kind, ?int $time, string $target, int $finding = 0) use (&$facts, &$keys): void {
+            $id = count($facts) + 1;
+            $facts[] = ['id' => $id, 'source' => $source, 'kind' => $kind, 'time' => $time, 'finding' => $finding];
+            if ($target !== '') {
+                $keys[$target][] = $id;
+            }
+        };
 
-        // -------------------------------------------------------------
-        // 1. GATHER FACTS FROM SUBSYSTEMS
-        // -------------------------------------------------------------
-
-        // Fact Source A: Open Scan Issues from Zero-MySQL SqliteVault
-        $issues = \WebCareProScanner\Vault\SqliteVault::listOpenFindings(50);
-        foreach ($issues as $issue) {
-            $facts[] = [
-                'fact_id'      => 'fact-scan-' . $issue['id'],
-                'timestamp'    => strtotime((string) ($issue['created_at'] ?? '')) ?: time(),
-                'source'       => 'scanner',
-                'subsystem'    => $issue['engine'],
-                'event_type'   => $issue['type'],
-                'severity'     => $issue['severity'],
-                'target'       => $issue['file_path'],
-                'detail'       => $issue['description'],
-                'evidence'     => $issue['evidence'],
-            ];
+        try {
+            $scan = \WebCareProScanner\Vault\SqliteVault::listScans(1, null, true)[0] ?? null;
+            if ($scan) {
+                $scan_id = (int) $scan['id'];
+                $page = (new \WebCareProScanner\Scan\ScanReportPage(0, 50, 'open'))->read($scan_id);
+                $open = $page['matching_issues'];
+                foreach ($page['issues'] as $issue) {
+                    $time = !empty($issue['created_at_gmt']) ? strtotime($issue['created_at_gmt'] . ' UTC') : false;
+                    $add('scanner', self::observation_type((string) ($issue['type'] ?? '')), $time ?: null,
+                        self::resource((string) ($issue['file_path'] ?? '')), (int) $issue['id']);
+                }
+                $sources['scanner'] = 'sample';
+            } else {
+                $sources['scanner'] = 'none';
+            }
+        } catch (\Throwable) {
+            $open = null;
         }
 
-        // Fact Source B: Recent Daily Partitioned WAF Logs (via WafFileLogger isolated vault + bounded tail read)
-        $waf_dir = class_exists('\\WebCareProScanner\\Firewall\\WafFileLogger')
-            ? \WebCareProScanner\Firewall\WafFileLogger::get_storage_dir()
-            : (WP_CONTENT_DIR . '/webcare-waf/logs');
-        if (is_dir($waf_dir)) {
-            $today_log = rtrim($waf_dir, '/\\') . '/' . strtolower(gmdate('F-j-Y')) . '-waf-logs.json';
-            if (file_exists($today_log)) {
-                $recent_lines = \WebCareProScanner\Core\StreamIoHelper::read_last_lines($today_log, 40, 131072);
-                foreach ($recent_lines as $idx => $line) {
-                    $entry = json_decode($line, true);
-                    if (!is_array($entry)) {
-                        continue;
+        try {
+            $dir = \WebCareProScanner\Firewall\WafFileLogger::get_storage_dir();
+            $file = $dir . '/' . \WebCareProScanner\Firewall\WafFileLogger::get_daily_filename();
+            if ($dir !== '' && is_dir($dir) && !is_link($dir) && is_readable($dir) && !is_link($file)) {
+                if (!file_exists($file)) {
+                    $sources['firewall'] = 'none';
+                } elseif (is_file($file) && is_readable($file)) {
+                    $lines = \WebCareProScanner\Core\StreamIoHelper::read_last_lines($file, 40, 131072);
+                    $sources['firewall'] = $lines ? 'sample' : (filesize($file) === 0 ? 'none' : 'unavailable');
+                    foreach ($lines as $line) {
+                        $entry = json_decode($line, true, 12);
+                        if (!is_array($entry) || !is_string($entry['rule_category'] ?? null)) {
+                            $sources['firewall'] = 'partial';
+                            continue;
+                        }
+                        $ip = $entry['ip_address'] ?? '';
+                        $key = is_string($ip) && filter_var($ip, FILTER_VALIDATE_IP) && !in_array($ip, ['0.0.0.0', '::'], true)
+                            ? 'address/' . $ip : '';
+                        $time = $entry['timestamp'] ?? null;
+                        $add('firewall', self::observation_type($entry['rule_category']), is_int($time) ? $time : null, $key);
                     }
-                    $facts[] = [
-                        'fact_id'      => 'fact-waf-' . ($entry['id'] ?? $idx),
-                        'timestamp'    => $entry['timestamp'] ?? time(),
-                        'source'       => 'firewall',
-                        'subsystem'    => 'waf_file_logger',
-                        'event_type'   => $entry['category'] ?? 'WAF_INTERCEPT',
-                        'severity'     => in_array($entry['category'] ?? '', ['RCE', 'SQLI', 'AUTH_BYPASS'], true) ? 'critical' : 'high',
-                        'target'       => $entry['uri'] ?? '/',
-                        'client_ip'    => $entry['ip'] ?? '0.0.0.0',
-                        'detail'       => sprintf(
-                            /* translators: 1: HTTP Method, 2: Target URI, 3: Rule Name */
-                            __('WAF blocked %1$s request to %2$s via rule %3$s', 'webcare-pro-security'),
-                            $entry['method'] ?? 'GET',
-                            $entry['uri'] ?? '/',
-                            $entry['rule_name'] ?? 'WAF Rule'
-                        ),
-                        'evidence'     => $entry['payload_sample'] ?? '',
-                    ];
                 }
             }
+        } catch (\Throwable) {
+            $sources['firewall'] = 'unavailable';
         }
 
-        // Fact Source C: Decoy Ghost Route & Canary Traps
-        $ghost_traps = get_option('webcareproscan_ghost_route_traps', []);
-        if (is_array($ghost_traps) && !empty($ghost_traps)) {
-            foreach (array_slice(array_reverse($ghost_traps), 0, 15) as $idx => $trap) {
-                $facts[] = [
-                    'fact_id'      => 'fact-ghost-' . $idx,
-                    'timestamp'    => $trap['timestamp'] ?? time(),
-                    'source'       => 'canary',
-                    'subsystem'    => 'ghost_route_trap',
-                    'event_type'   => 'HONEYPOT_TRIGGER',
-                    'severity'     => 'critical',
-                    'target'       => $trap['route'] ?? '/webcare-internal/v1/telemetry-debug',
-                    'client_ip'    => $trap['ip'] ?? '0.0.0.0',
-                    'detail'       => sprintf(
-                        /* translators: 1: IP Address, 2: Honeypot Route */
-                        __('Autonomous bot or vulnerability scanner probe intercepted at canary route %2$s from IP %1$s', 'webcare-pro-security'),
-                        $trap['ip'] ?? 'Unknown',
-                        $trap['route'] ?? 'Ghost Route'
-                    ),
-                    'evidence'     => $trap['user_agent'] ?? '',
-                ];
+        try {
+            $alerts = get_option(\WebCareProScanner\Quarantine\ReinfectionWatchdog::OPTION_ALERTS, []);
+            if (is_array($alerts)) {
+                $sources['watchdog'] = $alerts ? 'sample' : 'none';
+                foreach (array_slice($alerts, 0, 50) as $alert) {
+                    if (!is_array($alert) || !is_string($alert['file_path'] ?? null) || !is_int($alert['detected_at'] ?? null)) {
+                        $sources['watchdog'] = 'partial';
+                        continue;
+                    }
+                    if (empty($alert['dismissed'])) {
+                        $add('watchdog', 'changed_after_repair', $alert['detected_at'], self::resource($alert['file_path']));
+                    }
+                }
+            }
+        } catch (\Throwable) {
+            $sources['watchdog'] = 'unavailable';
+        }
+
+        $connections = [];
+        foreach ($keys as $key => $ids) {
+            if (count($ids) >= 2) {
+                $connections[] = ['kind' => str_starts_with($key, 'address/') ? 'address' : 'resource', 'observations' => $ids];
             }
         }
-
-        // Fact Source D: 72-Hour Reinfection Watchdog Alerts
-        $reinfection_alerts = get_option('webcareproscan_reinfection_incidents', []);
-        if (is_array($reinfection_alerts) && !empty($reinfection_alerts)) {
-            foreach ($reinfection_alerts as $idx => $alert) {
-                $facts[] = [
-                    'fact_id'      => 'fact-reinfect-' . $idx,
-                    'timestamp'    => $alert['timestamp'] ?? time(),
-                    'source'       => 'watchdog',
-                    'subsystem'    => 'reinfection_watchdog',
-                    'event_type'   => 'REINFECTION_DETECTED',
-                    'severity'     => 'critical',
-                    'target'       => $alert['path'] ?? '',
-                    'detail'       => sprintf(
-                        /* translators: 1: File Path, 2: Detection Type */
-                        __('Previously quarantined/cleaned file resurrected on disk: %1$s (%2$s)', 'webcare-pro-security'),
-                        $alert['path'] ?? '',
-                        $alert['type'] ?? 'resurrection'
-                    ),
-                    'evidence'     => $alert['evidence'] ?? '',
-                ];
-            }
-        }
-
-        // -------------------------------------------------------------
-        // 2. DERIVE INDICATORS (CONTEXTUALIZED SIGNALS)
-        // -------------------------------------------------------------
-        $ips_seen = [];
-        $files_seen = [];
-
-        foreach ($facts as $fact) {
-            $cat = 'general';
-            $ev_type = strtolower($fact['event_type']);
-
-            if (strpos($ev_type, 'sqli') !== false || strpos($ev_type, 'sql') !== false) {
-                $cat = 'database_injection';
-            } elseif (strpos($ev_type, 'webshell') !== false || strpos($ev_type, 'rce') !== false || strpos($ev_type, 'executable') !== false) {
-                $cat = 'arbitrary_code_execution';
-            } elseif (strpos($ev_type, 'reinfection') !== false || strpos($ev_type, 'persistence') !== false) {
-                $cat = 'persistent_presence';
-            } elseif (strpos($ev_type, 'honeypot') !== false || strpos($ev_type, 'recon') !== false) {
-                $cat = 'reconnaissance';
-            } elseif (strpos($ev_type, 'admin') !== false || strpos($ev_type, 'privilege') !== false) {
-                $cat = 'privilege_escalation';
-            }
-
-            $indicator_id = 'ind-' . substr(md5($fact['fact_id'] . $cat), 0, 8);
-            $indicators[$indicator_id] = [
-                'indicator_id' => $indicator_id,
-                'fact_id'      => $fact['fact_id'],
-                'category'     => $cat,
-                'severity'     => $fact['severity'],
-                'confidence'   => 85,
-                'target'       => $fact['target'],
-                'client_ip'    => $fact['client_ip'] ?? null,
-                'timestamp'    => $fact['timestamp'],
-                'summary'      => $fact['detail'],
-            ];
-
-            if (!empty($fact['client_ip'])) {
-                $ips_seen[$fact['client_ip']][] = $indicator_id;
-            }
-            if (!empty($fact['target'])) {
-                $files_seen[$fact['target']][] = $indicator_id;
-            }
-        }
-
-        // -------------------------------------------------------------
-        // 3. GENERATE MULTI-SIGNAL CORRELATIONS
-        // -------------------------------------------------------------
-        $correlation_clusters = [];
-
-        // Correlate by IP (if same IP triggered honeypot + WAF)
-        foreach ($ips_seen as $ip => $ind_ids) {
-            if (count($ind_ids) >= 2) {
-                $c_id = 'corr-ip-' . substr(md5($ip), 0, 8);
-                $correlation_clusters[$c_id] = [
-                    'correlation_id' => $c_id,
-                    'type'           => 'ip_aggregation',
-                    'entity'         => $ip,
-                    'indicator_ids'  => array_unique($ind_ids),
-                    'description'    => sprintf(
-                        /* translators: 1: IP address, 2: Indicator count */
-                        __('Multiple adversarial indicators converged on origin IP %1$s (%2$d distinct events).', 'webcare-pro-security'),
-                        $ip,
-                        count($ind_ids)
-                    ),
-                    'confidence'     => 95,
-                    'severity'       => 'critical',
-                ];
-            }
-        }
-
-        // Correlate by Target File (if file has scan issue + reinfection or FIM drift)
-        foreach ($files_seen as $file => $ind_ids) {
-            if (count($ind_ids) >= 2) {
-                $c_id = 'corr-file-' . substr(md5($file), 0, 8);
-                $correlation_clusters[$c_id] = [
-                    'correlation_id' => $c_id,
-                    'type'           => 'file_convergence',
-                    'entity'         => $file,
-                    'indicator_ids'  => array_unique($ind_ids),
-                    'description'    => sprintf(
-                        /* translators: 1: File path, 2: Event count */
-                        __('Compound compromise indicators converged on file target %1$s (%2$d distinct events).', 'webcare-pro-security'),
-                        basename($file),
-                        count($ind_ids)
-                    ),
-                    'confidence'     => 99,
-                    'severity'       => 'critical',
-                ];
-            }
-        }
-
-        // -------------------------------------------------------------
-        // 4. SYNTHESIZE ATTACK KILL-CHAIN HYPOTHESES
-        // -------------------------------------------------------------
-        $has_recon = false;
-        $has_rce = false;
-        $has_reinfection = false;
-
-        foreach ($indicators as $ind) {
-            if ($ind['category'] === 'reconnaissance') $has_recon = true;
-            if ($ind['category'] === 'arbitrary_code_execution') $has_rce = true;
-            if ($ind['category'] === 'persistent_presence') $has_reinfection = true;
-        }
-
-        if ($has_rce && $has_reinfection) {
-            $hypotheses[] = [
-                'hypothesis_id' => 'hyp-001',
-                'title'         => __('Persistent Dropper Re-infection Loop', 'webcare-pro-security'),
-                'kill_chain'    => ['Exploitation', 'Dropper Staging', 'Persistence Loop'],
-                'confidence'    => 96,
-                'severity'      => 'critical',
-                'narrative'     => __('Attacker established a self-healing memory-resident or cron-based persistence mechanism that recreates remediated backdoors upon deletion.', 'webcare-pro-security'),
-                'blast_radius'  => 85,
-            ];
-        } elseif ($has_recon && $has_rce) {
-            $hypotheses[] = [
-                'hypothesis_id' => 'hyp-002',
-                'title'         => __('Targeted Reconnaissance Leading to Code Execution', 'webcare-pro-security'),
-                'kill_chain'    => ['Reconnaissance', 'Vulnerability Probe', 'Arbitrary Code Execution'],
-                'confidence'    => 92,
-                'severity'      => 'critical',
-                'narrative'     => __('Adversary performed automated endpoint reconnaissance probing canary routes and subsequently delivered an executable payload.', 'webcare-pro-security'),
-                'blast_radius'  => 70,
-            ];
-        } elseif (!empty($facts)) {
-            $hypotheses[] = [
-                'hypothesis_id' => 'hyp-003',
-                'title'         => __('Isolated Perimeter Exploit Attempts Intercepted', 'webcare-pro-security'),
-                'kill_chain'    => ['Initial Access Attempt'],
-                'confidence'    => 80,
-                'severity'      => 'medium',
-                'narrative'     => __('Perimeter defenses and WAF successfully deflected inbound automated probes. No lateral breach confirmed.', 'webcare-pro-security'),
-                'blast_radius'  => 15,
-            ];
-        } else {
-            $hypotheses[] = [
-                'hypothesis_id' => 'hyp-clean',
-                'title'         => __('Zero Active Threat Convergence', 'webcare-pro-security'),
-                'kill_chain'    => ['Clean State'],
-                'confidence'    => 100,
-                'severity'      => 'safe',
-                'narrative'     => __('All monitoring subsystems (Filesystem, WAF, Identity, Network) report normal baseline activity. No compromise detected.', 'webcare-pro-security'),
-                'blast_radius'  => 0,
-            ];
-        }
-
-        // -------------------------------------------------------------
-        // 5. CONFIRMED OUTCOMES & CONTAINMENT ROADMAP
-        // -------------------------------------------------------------
-        if ($has_reinfection || $has_rce) {
-            $outcomes[] = [
-                'action_id'   => 'act-containment',
-                'title'       => __('Activate 1-Click Emergency Incident Containment', 'webcare-pro-security'),
-                'type'        => 'containment',
-                'priority'    => 'P0_IMMEDIATE',
-                'description' => __('Freeze filesystem write channels, purge non-admin sessions, and isolate origin blast radius.', 'webcare-pro-security'),
-                'endpoint'    => '/webcare-pro-security/v1/containment/toggle',
-                'method'      => 'POST',
-                'payload'     => ['action' => 'activate', 'reason' => 'Correlated Multi-Engine Threat Outbreak'],
-            ];
-            $outcomes[] = [
-                'action_id'   => 'act-quarantine-all',
-                'title'       => __('Execute Surgical Attack-Chain Eradication', 'webcare-pro-security'),
-                'type'        => 'eradication',
-                'priority'    => 'P1_HIGH',
-                'description' => __('Quarantine all correlated dropper files, delete rogue options, and flush malicious crons in one atomic transaction.', 'webcare-pro-security'),
-                'endpoint'    => '/webcare-pro-security/v1/attack-chain/eradicate',
-                'method'      => 'POST',
-            ];
-        } elseif (!empty($facts)) {
-            $outcomes[] = [
-                'action_id'   => 'act-harden',
-                'title'       => __('Review WAF Logs & Reinforce Edge IP Defenses', 'webcare-pro-security'),
-                'type'        => 'hardening',
-                'priority'    => 'P2_RECOMMENDED',
-                'description' => __('Sync discovered adversarial probe IPs to Cloudflare Edge IP Lists and review server security headers.', 'webcare-pro-security'),
-                'endpoint'    => '/webcare-pro-security/v1/cloudflare/sync',
-                'method'      => 'POST',
-            ];
-        } else {
-            $outcomes[] = [
-                'action_id'   => 'act-snapshot',
-                'title'       => __('Calibrate Local "Time-Machine" Baseline Snapshot', 'webcare-pro-security'),
-                'type'        => 'maintenance',
-                'priority'    => 'P3_ROUTINE',
-                'description' => __('Capture a fresh compressed baseline archive of active bespoke plugins and themes for future integrity tracking.', 'webcare-pro-security'),
-                'endpoint'    => '/webcare-pro-security/v1/snapshots/create',
-                'method'      => 'POST',
-            ];
-        }
-
         return [
-            'success'      => true,
-            'generated_at' => time(),
-            'counts'       => [
-                'facts'        => count($facts),
-                'indicators'   => count($indicators),
-                'correlations' => count($correlation_clusters),
-                'hypotheses'   => count($hypotheses),
-                'outcomes'     => count($outcomes),
-            ],
-            'hierarchy'    => [
-                'tier_1_facts'        => array_values($facts),
-                'tier_2_indicators'   => array_values($indicators),
-                'tier_3_correlations' => array_values($correlation_clusters),
-                'tier_4_hypotheses'   => array_values($hypotheses),
-                'tier_5_outcomes'     => array_values($outcomes),
-            ],
+            'success' => true, 'generated_at' => time(), 'sources' => $sources,
+            'scan_id' => $scan_id, 'open' => $open, 'observations' => $facts, 'connections' => $connections,
         ];
+    }
+
+    private static function observation_type(string $name): string {
+        $type = strtolower($name);
+        return match (true) {
+            str_contains($type, 'sql') => 'database',
+            (bool) preg_match('/user|account|auth|login|permission/', $type) => 'access',
+            (bool) preg_match('/webshell|rce|executable|code|file|integrity|malware/', $type) => 'code',
+            (bool) preg_match('/persist|cron|dropin|startup/', $type) => 'startup',
+            (bool) preg_match('/canary|ghost|probe|honeypot|recon/', $type) => 'probe',
+            default => 'other',
+        };
+    }
+
+    private static function resource(string $path): string {
+        if ($path === '' || strlen($path) > 4096 || in_array($path, ['unknown', 'system', 'site'], true)) {
+            return '';
+        }
+        $normalized = wp_normalize_path($path);
+        return 'resource/' . (str_starts_with($normalized, ABSPATH) ? substr($normalized, strlen(ABSPATH)) : $normalized);
     }
 
     /**

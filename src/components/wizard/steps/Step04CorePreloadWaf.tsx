@@ -187,15 +187,16 @@ export const Step04CorePreloadWaf: React.FC<Step04Props> = ({
             <input
               type="checkbox"
               checked={wafAdvanced.waf_learning_mode}
+              disabled={wafAdvanced.waf_enabled === false}
               onChange={(e) => setWafAdvanced((prev: any) => ({ ...prev, waf_learning_mode: e.target.checked }))}
               style={{ marginTop: '2px', accentColor: 'var(--webcare-primary, #4f46e5)' }}
             />
             <div>
               <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--webcare-text-title, #0f172a)' }}>
-                24-Hour Monitor-Only Learning Mode (<code>waf_learning_mode</code>)
+                Learning mode for up to 24 hours
               </div>
               <div style={{ fontSize: '12px', color: 'var(--webcare-text-secondary, #475569)', marginTop: '2px' }}>
-                Logs suspicious traffic and attacks without blocking client requests. Ideal for testing new e-commerce stores before full enforcement.
+                {wafAdvanced.waf_enabled === false ? 'The firewall is off. Enable it in Firewall first.' : 'Review local traffic before changing rules. Some protections remain active. Saving again does not restart an active learning period.'}
               </div>
             </div>
           </label>

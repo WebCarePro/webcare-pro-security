@@ -158,14 +158,14 @@ class MCPExtendedTools {
             ],
             [
                 'name'        => 'webcareproscan_export_security_report',
-                'description' => 'Compile an executive JSON security incident & posture report using IncidentReportEngine.',
+                'description' => 'Return saved scan coverage, totals and a sample of up to 50 findings without paths or raw evidence.',
                 'category'    => 'read',
                 'tier'        => 1,
                 'isMutating'  => false,
                 'inputSchema' => [
                     'type'       => 'object',
                     'properties' => [
-                        'client_name' => ['type' => 'string', 'description' => 'Optional label for report header.'],
+                        'scan_id' => ['type' => 'integer', 'minimum' => 1, 'description' => 'Saved scan number. Defaults to the latest run.'],
                     ],
                 ],
             ],
@@ -341,13 +341,15 @@ class MCPExtendedTools {
                 return self::handle_manage_exclusions($args);
 
             case 'webcareproscan_export_security_report':
-                $opts = [];
-                if (!empty($args['client_name'])) {
-                    $opts['client_name'] = sanitize_text_field((string) $args['client_name']);
+                if (array_diff_key($args, ['scan_id' => true])
+                    || (array_key_exists('scan_id', $args) && (!is_int($args['scan_id']) || $args['scan_id'] < 1))) {
+                    return self::envelope(['success' => false, 'error' => 'invalid_request']);
                 }
-                $report = IncidentReportEngine::generate_report($opts);
-                $report = PromptInjectionGuard::sanitize_mcp_telemetry($report);
-                return self::envelope(array_merge(['success' => true], $report));
+                $report = IncidentReportEngine::generate_report($args['scan_id'] ?? null);
+                if (is_wp_error($report)) {
+                    return self::envelope(['success' => false, 'error' => $report->get_error_code()]);
+                }
+                return self::envelope(PromptInjectionGuard::sanitize_mcp_telemetry($report));
 
             case 'webcareproscan_list_quarantine_items':
                 $qm   = new QuarantineManager();
@@ -547,7 +549,7 @@ class MCPExtendedTools {
         } else {
             $res = $rm->restore_official_core_file($file_path, $issue_id);
         }
-        return self::envelope(is_array($res) ? $res : ['success' => false]);
+        return self::envelope($res);
     }
 
     /** @param array<string, mixed> $args */

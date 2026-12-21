@@ -1,4 +1,5 @@
 import React from 'react';
+import { __ } from '@wordpress/i18n';
 import { BookOpen, ArrowUpRight } from 'lucide-react';
 import { getDocsEntry, getDocsUrl } from '../../utils/docsCatalog';
 
@@ -23,9 +24,9 @@ export const TabDocsBanner: React.FC<TabDocsBannerProps> = ({
   slug,
   page = '',
   tab,
-  title = 'New to this feature? Read the Plain-English Guide',
+  title = __('New to this feature? Read the guide', 'webcare-pro-security'),
   description,
-  buttonText = 'Read Guide',
+  buttonText = __('Read Guide', 'webcare-pro-security'),
   marginBottom = '18px',
 }) => {
   const entry = slug ? { slug, label: buttonText } : getDocsEntry(page, tab);
@@ -56,12 +57,12 @@ export const TabDocsBanner: React.FC<TabDocsBannerProps> = ({
         target="_blank"
         rel="noopener noreferrer"
         className="webcare-tab-docs-cta"
-        aria-label={`${ctaLabel} (opens documentation in a new tab)`}
         title={href}
       >
         <BookOpen size={15} aria-hidden="true" />
-        <span className="webcare-tab-docs-tag">DOCS</span>
+        <span className="webcare-tab-docs-tag">{__('DOCS', 'webcare-pro-security')}</span>
         <span>{ctaLabel}</span>
+        <span className="webcare-sr-only">{__('(opens in a new tab)', 'webcare-pro-security')}</span>
         <ArrowUpRight size={15} aria-hidden="true" />
       </a>
     </div>

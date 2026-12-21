@@ -5,6 +5,8 @@ namespace WebCareProScanner\Api\Controllers;
 
 use WebCareProScanner\Quarantine\CoreRepairManager;
 use WebCareProScanner\Quarantine\QuarantineManager;
+use WebCareProScanner\Quarantine\RestoreReview;
+use WebCareProScanner\Vault\SqliteVault;
 use WebCareProScanner\Api\ScannerRoutes;
 
 if (!defined('ABSPATH')) {
@@ -32,6 +34,24 @@ final class RemediationController extends AbstractApiController {
         register_rest_route($namespace, '/quarantine', [
             'methods'             => 'POST',
             'callback'            => [self::class, 'quarantine_file'],
+            'permission_callback' => $permission,
+        ]);
+
+        register_rest_route($namespace, '/quarantine/preview', [
+            'methods'             => 'POST',
+            'callback'            => [self::class, 'preview_isolation'],
+            'permission_callback' => $permission,
+        ]);
+
+        register_rest_route($namespace, '/quarantine/(?P<id>\d+)/preview', [
+            'methods'             => 'GET',
+            'callback'            => [self::class, 'preview_quarantine'],
+            'permission_callback' => $permission,
+        ]);
+
+        register_rest_route($namespace, '/quarantine/search', [
+            'methods'             => 'POST',
+            'callback'            => [self::class, 'list_quarantine'],
             'permission_callback' => $permission,
         ]);
 
@@ -149,12 +169,6 @@ final class RemediationController extends AbstractApiController {
             'permission_callback' => $permission,
         ]);
 
-        register_rest_route($namespace, '/attack-chain/eradicate', [
-            'methods'             => 'POST',
-            'callback'            => [self::class, 'attack_chain_eradicate'],
-            'permission_callback' => $permission,
-        ]);
-
         register_rest_route($namespace, '/remediation/backups', [
             'methods'             => 'GET',
             'callback'            => [self::class, 'get_remediation_backups'],
@@ -180,14 +194,14 @@ final class RemediationController extends AbstractApiController {
         ]);
 
         register_rest_route($namespace, '/database/row', [
-            'methods'             => 'GET',
+            'methods'             => 'POST',
             'callback'            => [self::class, 'get_database_row'],
             'permission_callback' => $permission,
         ]);
 
-        register_rest_route($namespace, '/database/restore', [
+        register_rest_route($namespace, '/user/review', [
             'methods'             => 'POST',
-            'callback'            => [self::class, 'restore_database_row'],
+            'callback'            => [self::class, 'review_user'],
             'permission_callback' => $permission,
         ]);
 
@@ -206,12 +220,6 @@ final class RemediationController extends AbstractApiController {
         register_rest_route($namespace, '/users/restore', [
             'methods'             => 'POST',
             'callback'            => [self::class, 'restore_user_account'],
-            'permission_callback' => $permission,
-        ]);
-
-        register_rest_route($namespace, '/users/backups/dismiss', [
-            'methods'             => 'POST',
-            'callback'            => [self::class, 'dismiss_user_backup'],
             'permission_callback' => $permission,
         ]);
 
@@ -265,63 +273,141 @@ final class RemediationController extends AbstractApiController {
 
     }
 
+    public static function preview_isolation(\WP_REST_Request $request) {
+        return self::isolate_finding($request, true);
+    }
+
     public static function quarantine_file(\WP_REST_Request $request) {
-        if (is_multisite() && !current_user_can('manage_network')) {
-            return new \WP_Error('rest_forbidden', __('Multisite network administrator privileges required.', 'webcare-pro-security'), ['status' => 403]);
+        return self::isolate_finding($request, false);
+    }
+
+    private static function isolate_finding(\WP_REST_Request $request, bool $preview) {
+        if (is_multisite() || !current_user_can('manage_options') || !current_user_can('upload_files')) {
+            return new \WP_Error('rest_forbidden', __('Managing quarantined files requires administrator and media permissions.', 'webcare-pro-security'), ['status' => 403]);
         }
-        $file_path = sanitize_text_field($request->get_param('file_path'));
-        $issue_id = $request->get_param('issue_id') ? (int) $request->get_param('issue_id') : null;
-        $scan_id = $request->get_param('scan_id') ? (int) $request->get_param('scan_id') : null;
+        $issue_id = $request->get_param('issue_id');
+        $scan_id = $request->get_param('scan_id');
+        if (!is_int($issue_id) || $issue_id < 1 || !is_int($scan_id) || $scan_id < 1) {
+            return new \WP_Error('invalid_finding', __('Choose a saved scan finding.', 'webcare-pro-security'), ['status' => 400]);
+        }
+        $finding = SqliteVault::getFinding($issue_id);
+        $scan = SqliteVault::getScan($scan_id);
+        if (!$finding || !$scan || $finding['scan_id'] !== $scan_id || $finding['status'] !== 'open'
+            || in_array($scan['status'], ['running', 'aborted', 'failed'], true)) {
+            return new \WP_Error('stale_finding', __('Review an open finding from a finished scan before isolating a file.', 'webcare-pro-security'), ['status' => 409]);
+        }
+        $path = (string) ($finding['file_path'] ?? '');
+        if (!\WebCareProScanner\Filesystem\PathValidator::is_absolute_path($path)) {
+            $path = ABSPATH . ltrim($path, '/');
+        }
+        $real = self::resolve_contained_abspath_file($path);
+        if (!$real || !\WebCareProScanner\Filesystem\PathValidator::allows_direct_remediation($real)
+            || !\WebCareProScanner\Filesystem\PathValidator::is_inside_root($real, ABSPATH, true)) {
+            return new \WP_Error('unavailable_file', __('This file cannot be moved and restored here. Review managed or executable files with WordPress or your host.', 'webcare-pro-security'), ['status' => 409]);
+        }
+        if ($preview) {
+            $digest = @hash_file('sha256', $real);
+            $size = @filesize($real);
+            if (!$digest || $size === false) {
+                return new \WP_Error('file_unreadable', __('The original file could not be verified.', 'webcare-pro-security'), ['status' => 409]);
+            }
+            return rest_ensure_response([
+                'success' => true, 'file' => RestoreReview::display_path($real), 'file_size' => $size,
+                'sha256' => $digest, 'issue_id' => $issue_id, 'scan_id' => $scan_id,
+            ]);
+        }
+        $expected = $request->get_param('sha256');
+        if (!is_string($expected) || !preg_match('/^[a-f0-9]{64}$/D', $expected)) {
+            return new \WP_Error('preview_required', __('Preview the current file before moving it.', 'webcare-pro-security'), ['status' => 400]);
+        }
+        return rest_ensure_response((new QuarantineManager())->quarantine_file($real, $scan_id, $issue_id, $expected));
+    }
 
-        $qm = new QuarantineManager();
-        $result = $qm->quarantine_file($file_path, $scan_id, $issue_id);
+    private static function quarantine_target(\WP_REST_Request $request): int|\WP_Error {
+        if (is_multisite() || !current_user_can('manage_options') || !current_user_can('upload_files')) {
+            return new \WP_Error('rest_forbidden', __('Managing quarantined files requires administrator and media permissions.', 'webcare-pro-security'), ['status' => 403]);
+        }
+        $raw = $request->get_url_params()['id'] ?? '';
+        $id = (int) $raw;
+        $supplied = $request->get_param('id');
+        if ($id < 1 || (!is_string($supplied) && !is_int($supplied)) || (string) $id !== (string) $raw || (string) $supplied !== (string) $raw) {
+            return new \WP_Error('invalid_record', __('Select a single file in the current vault list.', 'webcare-pro-security'), ['status' => 400]);
+        }
+        return $id;
+    }
 
-        return rest_ensure_response($result);
+    public static function preview_quarantine(\WP_REST_Request $request) {
+        $id = self::quarantine_target($request);
+        if ($id instanceof \WP_Error) {
+            return $id;
+        }
+        return rest_ensure_response((new QuarantineManager())->preview_restore($id));
     }
 
     public static function restore_quarantine(\WP_REST_Request $request) {
-        if (is_multisite() && !current_user_can('manage_network')) {
-            return new \WP_Error('rest_forbidden', __('Multisite network administrator privileges required.', 'webcare-pro-security'), ['status' => 403]);
+        $id = self::quarantine_target($request);
+        if ($id instanceof \WP_Error) {
+            return $id;
         }
-        $quarantine_id = (int) $request->get_param('id');
-        $overwrite     = !empty($request->get_param('overwrite'));
-        $allow_legacy  = !empty($request->get_param('allow_legacy'));
-
-        $qm = new QuarantineManager();
-        $result = $qm->restore_file($quarantine_id, $overwrite, $allow_legacy);
-
+        $revision = $request->get_param('revision');
+        if (!is_string($revision) || !preg_match('/^[a-f0-9]{64}$/D', $revision)
+            || $request->get_param('overwrite') !== null || $request->get_param('allow_legacy') !== null) {
+            return new \WP_Error('preview_required', __('Preview the current file before restoring it to a vacant location.', 'webcare-pro-security'), ['status' => 400]);
+        }
+        $result = (new QuarantineManager())->restore_file($id, false, $revision);
+        if (empty($result['success'])) {
+            $result['verification'] = !empty($result['rollback_ok']) ? 'rolled_back' : 'incomplete';
+            $result['checked_at'] = gmdate('c');
+        }
         return rest_ensure_response($result);
     }
 
     public static function delete_quarantine(\WP_REST_Request $request) {
-        if (is_multisite() && !current_user_can('manage_network')) {
-            return new \WP_Error('rest_forbidden', __('Multisite network administrator privileges required.', 'webcare-pro-security'), ['status' => 403]);
+        $id = self::quarantine_target($request);
+        if ($id instanceof \WP_Error) {
+            return $id;
         }
-        $quarantine_id = (int) $request->get_param('id');
-        $qm = new QuarantineManager();
-        $result = $qm->delete_record($quarantine_id);
-
-        return rest_ensure_response($result);
+        $status = $request->get_param('status');
+        $digest = $request->get_param('sha256');
+        if (!in_array($status, ['quarantined', 'restored'], true) || !is_string($digest) || !preg_match('/^[a-f0-9]{64}$/D', $digest)) {
+            return new \WP_Error('invalid_record', __('Refresh the file details before removing this record.', 'webcare-pro-security'), ['status' => 400]);
+        }
+        return rest_ensure_response((new QuarantineManager())->delete_record($id, $status, $digest));
     }
 
     public static function clear_restored_quarantine(\WP_REST_Request $request) {
-        if (is_multisite() && !current_user_can('manage_network')) {
-            return new \WP_Error('rest_forbidden', __('Multisite network administrator privileges required.', 'webcare-pro-security'), ['status' => 403]);
+        if (is_multisite() || !current_user_can('manage_options') || !current_user_can('upload_files')) {
+            return new \WP_Error('rest_forbidden', __('Managing quarantined files requires administrator and media permissions.', 'webcare-pro-security'), ['status' => 403]);
         }
-        $qm = new QuarantineManager();
-        $result = $qm->clear_restored_records();
-
-        return rest_ensure_response($result);
+        $ids = $request->get_param('ids');
+        if (!is_array($ids) || !array_is_list($ids) || !$ids || count($ids) > 25
+            || array_filter($ids, static fn($id): bool => !is_int($id) || $id < 1)
+            || count(array_unique($ids)) !== count($ids)) {
+            return new \WP_Error('invalid_records', __('Review the restored entries on this page before removing them.', 'webcare-pro-security'), ['status' => 400]);
+        }
+        return rest_ensure_response((new QuarantineManager())->clear_restored_records($ids));
     }
 
     public static function list_quarantine(\WP_REST_Request $request) {
-        $qm = new QuarantineManager();
-        $records = $qm->list_records();
-
-        return rest_ensure_response([
-            'success' => true,
-            'records' => $records,
-        ]);
+        $page = $request->get_param('page') ?? 1;
+        $status = $request->get_param('status') ?? 'all';
+        $search = $request->get_method() === 'POST' ? ($request->get_param('search') ?? '') : '';
+        if ((!is_int($page) && !is_string($page)) || !preg_match('/^[1-9][0-9]{0,8}$/D', (string) $page)
+            || !in_array($status, ['all', 'restored', 'quarantined'], true) || !is_string($search) || strlen($search) > 512) {
+            return new \WP_Error('invalid_filters', __('Check the file search, status and page number.', 'webcare-pro-security'), ['status' => 400]);
+        }
+        try {
+            $result = SqliteVault::quarantinePage($status, sanitize_text_field($search), (int) $page);
+            $result['records'] = array_map(static function (array $row): array {
+                $row['original_path'] = RestoreReview::display_path((string) $row['original_path']);
+                return array_intersect_key($row, array_flip([
+                    'id', 'original_path', 'sha256', 'status', 'file_size', 'quarantined_at', 'restored_at',
+                ]));
+            }, $result['records']);
+            return rest_ensure_response(['success' => true, 'checked_at' => gmdate('c')] + $result);
+        } catch (\Throwable $error) {
+            return new \WP_Error('vault_unavailable', __('Quarantine records unavailable. Retry when private storage is ready.', 'webcare-pro-security'), ['status' => 503]);
+        }
     }
 
     /**
@@ -530,23 +616,24 @@ final class RemediationController extends AbstractApiController {
     }
 
     public static function attack_chain_audit(\WP_REST_Request $request) {
-        $engine = new \WebCareProScanner\Forensics\AttackChainEngine();
-        $result = $engine->audit_attack_chains();
-        return rest_ensure_response($result);
-    }
-
-    public static function attack_chain_eradicate(\WP_REST_Request $request) {
-        $params = $request->get_json_params() ?: [];
-        $chain_id = sanitize_text_field(wp_unslash($params['chain_id'] ?? ''));
-        $plan = is_array($params['plan'] ?? null) ? $params['plan'] : [];
-
-        if (empty($chain_id)) {
-            return new \WP_Error('missing_chain_id', __('Chain ID is required.', 'webcare-pro-security'), ['status' => 400]);
+        if (is_multisite() || !current_user_can('manage_options')) {
+            return new \WP_Error('rest_forbidden', __('Administrator permission is required.', 'webcare-pro-security'), ['status' => 403]);
         }
-
-        $engine = new \WebCareProScanner\Forensics\AttackChainEngine();
-        $result = $engine->eradicate_chain($chain_id, $plan);
-        return rest_ensure_response($result);
+        $id = $request->get_param('scan_id');
+        $offset = $request->get_param('offset') ?? 0;
+        $snapshot = $request->get_param('snapshot') ?? '';
+        if (($id !== null && ((!is_string($id) && !is_int($id)) || !preg_match('/^[1-9][0-9]{0,15}$/D', (string) $id)))
+            || (!is_string($offset) && !is_int($offset)) || !preg_match('/^[0-9]{1,9}$/D', (string) $offset)
+            || (int) $offset % \WebCareProScanner\Forensics\AttackChainEngine::LIMIT !== 0 || !is_string($snapshot)
+            || ($snapshot !== '' && !preg_match('/^[a-f0-9]{64}$/D', $snapshot)) || ((int) $offset > 0 && ($id === null || !$snapshot))) {
+            return new \WP_Error('invalid_page', __('Choose a saved scan and a valid page.', 'webcare-pro-security'), ['status' => 400]);
+        }
+        try {
+            $engine = new \WebCareProScanner\Forensics\AttackChainEngine();
+            return rest_ensure_response($engine->audit_attack_chains($id === null ? null : (int) $id, (int) $offset, $snapshot));
+        } catch (\Throwable) {
+            return new \WP_Error('chain_unavailable', __('The scan changed or could not be read. Reload the first page.', 'webcare-pro-security'), ['status' => 409]);
+        }
     }
 
     public static function get_remediation_backups() {
@@ -619,270 +706,101 @@ final class RemediationController extends AbstractApiController {
         ]);
     }
 
-    /**
-     * Database Row Remediation (Delete row or cleanse field with auto-backup snapshot)
-     */
-    public static function remediate_database_row(\WP_REST_Request $request) {
-        $params = $request->get_json_params() ?: [];
-        $table = !empty($params['table']) ? sanitize_text_field($params['table']) : '';
-        $column = !empty($params['column']) ? sanitize_text_field($params['column']) : '';
-        $row_id = !empty($params['row_id']) ? sanitize_text_field($params['row_id']) : '';
-        $action = !empty($params['action']) ? sanitize_key($params['action']) : 'delete_row';
-        $issue_id = !empty($params['issue_id']) ? (int) $params['issue_id'] : null;
-
-        if (empty($table) || empty($row_id)) {
-            return new \WP_Error('missing_params', __('Table name and Row ID are required.', 'webcare-pro-security'), ['status' => 400]);
-        }
-
-        $mgr = new \WebCareProScanner\Database\DatabaseRemediationManager();
-
-        if ($action === 'delete_row') {
-            $result = $mgr->delete_row_with_backup($table, $row_id, $column, $issue_id);
-        } elseif ($action === 'cleanse_field') {
-            if (empty($column)) {
-                return new \WP_Error('missing_column', __('Column name is required for field cleansing.', 'webcare-pro-security'), ['status' => 400]);
-            }
-            $result = $mgr->cleanse_field_with_backup($table, $column, $row_id, $issue_id);
-        } else {
-            return new \WP_Error('invalid_action', __('Invalid database remediation action.', 'webcare-pro-security'), ['status' => 400]);
-        }
-
-        if (!$result['success']) {
-            return new \WP_Error('db_remediation_failed', $result['message'], ['status' => 500]);
-        }
-
-        return rest_ensure_response($result);
-    }
-
-    /**
-     * Get Database Row Data for Live Forensic Inspection
-     */
     public static function get_database_row(\WP_REST_Request $request) {
-        $table = sanitize_text_field($request->get_param('table') ?: '');
-        $row_id = sanitize_text_field($request->get_param('row_id') ?: '');
-
-        if (empty($table) || empty($row_id)) {
-            return new \WP_Error('missing_params', __('Table and Row ID are required.', 'webcare-pro-security'), ['status' => 400]);
-        }
-
-        $mgr = new \WebCareProScanner\Database\DatabaseRemediationManager();
-        $pk = $mgr->get_primary_key($table);
-        $row = $mgr->get_row($table, $row_id);
-
-        if (!$row) {
-            return new \WP_Error('row_not_found', __('Database record not found or already deleted.', 'webcare-pro-security'), ['status' => 404]);
-        }
-
-        $is_log_table = (bool) preg_match('/(log|logs|redirection|audit|history|stat|stats|traffic|404)/i', $table);
-
-        return rest_ensure_response([
-            'success'      => true,
-            'table'        => $table,
-            'row_id'       => $row_id,
-            'primary_key'  => $pk,
-            'is_log_table' => $is_log_table,
-            'row'          => $row,
-            'data'         => [
-                'table'        => $table,
-                'row_id'       => $row_id,
-                'primary_key'  => $pk,
-                'is_log_table' => $is_log_table,
-                'row'          => $row,
-            ],
-        ]);
+        return self::content_request($request, false);
     }
 
-    /**
-     * Restore Database Row from Auto-Backup Snapshot
-     */
-    public static function restore_database_row(\WP_REST_Request $request) {
-        $params = $request->get_json_params() ?: [];
-        $backup_id = !empty($params['backup_id']) ? sanitize_text_field($params['backup_id']) : '';
-
-        if (empty($backup_id)) {
-            return new \WP_Error('missing_backup_id', __('Backup ID is required.', 'webcare-pro-security'), ['status' => 400]);
-        }
-
-        $mgr = new \WebCareProScanner\Database\DatabaseRemediationManager();
-        $result = $mgr->restore_backup($backup_id);
-
-        if (!$result['success']) {
-            return new \WP_Error('db_restore_failed', $result['message'], ['status' => 500]);
-        }
-
-        return rest_ensure_response($result);
+    public static function remediate_database_row(\WP_REST_Request $request) {
+        return self::content_request($request, true);
     }
 
-    /**
-     * Remediate User Account / Capabilities Anomaly
-     *
-     * Actions:
-     * - 'assign_default_role': Assigns default role (subscriber) to user missing capabilities.
-     * - 'strip_capabilities': Strips unauthorized/trojan capabilities from non-admin accounts.
-     * - 'delete_user': Safely deletes anomalous/ghost account with mandatory pre-action snapshot.
-     */
+    private static function content_request(\WP_REST_Request $request, bool $commit) {
+        if (is_multisite() || !current_user_can('manage_options')) {
+            return new \WP_Error('rest_forbidden', __('Administrator permission is required.', 'webcare-pro-security'), ['status' => 403]);
+        }
+        $params = $request->get_json_params();
+        $keys = $commit ? ['issue_id', 'revision'] : ['issue_id'];
+        if (!is_array($params) || array_diff(array_keys($params), $keys)
+            || !is_int($params['issue_id'] ?? null) || $params['issue_id'] < 1
+            || ($commit && (!is_string($params['revision'] ?? null) || !preg_match('/^[a-f0-9]{64}$/D', $params['revision'])))) {
+            return new \WP_Error('invalid_request', __('Review a current content finding first.', 'webcare-pro-security'), ['status' => 400]);
+        }
+        try {
+            $service = new \WebCareProScanner\Database\DatabaseRemediationManager();
+            $result = $commit ? $service->clear_field($params['issue_id'], $params['revision']) : $service->review($params['issue_id']);
+        } catch (\Throwable) {
+            return new \WP_Error('content_unverified', __('Could not confirm the result. Check Recovery and the live content before retrying.', 'webcare-pro-security'), ['status' => 503]);
+        }
+        if (empty($result['success'])) {
+            return new \WP_Error('content_unavailable', $result['message'], ['status' => 409]);
+        }
+        $response = new \WP_REST_Response($result, 200);
+        $response->header('Cache-Control', 'private, no-store');
+        return $response;
+    }
+
+    public static function review_user(\WP_REST_Request $request) {
+        return self::account_request($request, false);
+    }
+
     public static function remediate_user(\WP_REST_Request $request) {
-        if (is_multisite() && !current_user_can('manage_network')) {
-            return new \WP_Error('rest_forbidden', __('Multisite network administrator privileges required.', 'webcare-pro-security'), ['status' => 403]);
-        }
-        global $wpdb;
-
-        $params = $request->get_json_params() ?: [];
-        $user_id = !empty($params['user_id']) ? (int) $params['user_id'] : 0;
-        $action = !empty($params['action']) ? sanitize_key($params['action']) : '';
-        $role = !empty($params['role']) ? sanitize_key($params['role']) : null;
-        $reassign_to = !empty($params['reassign_to']) ? (int) $params['reassign_to'] : null;
-        $issue_id = !empty($params['issue_id']) ? (int) $params['issue_id'] : null;
-
-        if ($user_id <= 0) {
-            return new \WP_Error('invalid_user_id', __('Valid User ID is required.', 'webcare-pro-security'), ['status' => 400]);
-        }
-
-        $mgr = new \WebCareProScanner\WordPress\UserRemediationManager();
-
-        if ($action === 'assign_default_role') {
-            $result = $mgr->assign_default_role($user_id, $role);
-        } elseif ($action === 'strip_capabilities') {
-            $result = $mgr->strip_injected_capabilities($user_id);
-        } elseif ($action === 'delete_user') {
-            $result = $mgr->delete_user($user_id, $reassign_to);
-        } elseif ($action === 'restore_user') {
-            $result = $mgr->restore_user_by_id($user_id);
-        } elseif ($action === 'reassign_orphaned_posts') {
-            $result = $mgr->reassign_orphaned_posts($user_id, $reassign_to);
-        } else {
-            return new \WP_Error('invalid_action', __('Invalid user remediation action.', 'webcare-pro-security'), ['status' => 400]);
-        }
-
-        if (empty($result['success'])) {
-            $error_code = $result['error_code'] ?? 'remediation_failed';
-            $error_status = in_array($error_code, ['invalid_target_user_id', 'target_user_not_found', 'target_user_not_admin'], true)
-                ? 400
-                : 500;
-            return new \WP_Error($error_code, $result['error'] ?? __('User remediation failed.', 'webcare-pro-security'), ['status' => $error_status]);
-        }
-
-        // Mark associated scan issue as repaired if issue_id is provided
-        if ($issue_id > 0) {
-            \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $issue_id, ['status' => 'repaired']);
-        }
-
-        // Also mark open issues for this user account or author as repaired
-        \WebCareProScanner\Vault\SqliteVault::updateFindingsWhere([
-            'status'     => 'open',
-            'path_likes' => [
-                "user:{$user_id}%",
-                "%_users:user_id_{$user_id}%",
-                "%users.ID = {$user_id}%",
-                "author:{$user_id}",
-            ],
-        ], ['status' => 'repaired']);
-
-        return rest_ensure_response($result);
+        return self::account_request($request, true);
     }
 
-    /**
-     * Get all quarantined or backed-up user accounts.
-     */
+    private static function account_request(\WP_REST_Request $request, bool $commit) {
+        $data = $request->get_json_params();
+        if (!is_array($data) || is_multisite() || !current_user_can('manage_options')) {
+            return new \WP_Error('rest_forbidden', __('Administrator permission is required.', 'webcare-pro-security'), ['status' => 403]);
+        }
+        try {
+            $result = \WebCareProScanner\WordPress\AccountAction::handle($data, $commit);
+        } catch (\Throwable) {
+            return new \WP_Error('account_check', __('Check WordPress Users and Recovery before trying again. The result could not be confirmed.', 'webcare-pro-security'), ['status' => 503]);
+        }
+        if (empty($result['success'])) {
+            return new \WP_Error('account_changed', $result['error'] ?? __('Refresh and check the selection again.', 'webcare-pro-security'), ['status' => 409]);
+        }
+        $response = new \WP_REST_Response($result, 200);
+        $response->header('Cache-Control', 'private, no-store');
+        return $response;
+    }
+
+    /** Return only the account fields needed for individual review. */
     public static function get_user_backups(\WP_REST_Request $request) {
-        $mgr = new \WebCareProScanner\WordPress\UserRemediationManager();
-        $backups = $mgr->list_user_backups();
-        return rest_ensure_response([
-            'success' => true,
-            'backups' => $backups,
-            'count'   => count($backups),
-        ]);
+        try {
+            $backups = (new \WebCareProScanner\WordPress\UserRemediationManager())->list_user_backups();
+        } catch (\Throwable) {
+            return new \WP_Error('account_read', __('Could not verify all saved account copies. Check private storage and try again.', 'webcare-pro-security'), ['status' => 503]);
+        }
+        return rest_ensure_response(['success' => true, 'backups' => $backups, 'count' => count($backups)]);
     }
 
-    /**
-     * 1-Click Restore a deleted or quarantined user account.
-     */
     public static function restore_user_account(\WP_REST_Request $request) {
-        if (is_multisite() && !current_user_can('manage_network')) {
-            return new \WP_Error('rest_forbidden', __('Multisite network administrator privileges required.', 'webcare-pro-security'), ['status' => 403]);
-        }
-        $params = $request->get_json_params() ?: $request->get_params();
-        $backup_file = !empty($params['backup_file']) ? sanitize_text_field($params['backup_file']) : '';
-        $user_id = !empty($params['user_id']) ? (int) $params['user_id'] : 0;
-        $restore_all = !empty($params['all']);
-
-        $mgr = new \WebCareProScanner\WordPress\UserRemediationManager();
-
-        if ($restore_all) {
-            $result = $mgr->restore_all_user_backups();
-            return rest_ensure_response($result);
-        }
-
-        if (!empty($backup_file)) {
-            $result = $mgr->restore_user($backup_file);
-        } elseif ($user_id > 0) {
-            $result = $mgr->restore_user_by_id($user_id);
-        } else {
-            return new \WP_Error('missing_param', __('Specify backup_file or user_id or all.', 'webcare-pro-security'), ['status' => 400]);
-        }
-
-        if (empty($result['success'])) {
-            return new \WP_Error('restore_failed', $result['error'] ?? __('Failed to restore user account.', 'webcare-pro-security'), ['status' => 500]);
-        }
-
-        return rest_ensure_response($result);
+        return self::account_copy($request, false);
     }
 
-    /**
-     * Dismiss / Acknowledge user backup snapshot(s) so they no longer prompt restoration alerts.
-     */
-    public static function dismiss_user_backup(\WP_REST_Request $request) {
-        $params = $request->get_json_params() ?: $request->get_params();
-        $backup_file = !empty($params['backup_file']) ? sanitize_text_field($params['backup_file']) : '';
-        $user_login = !empty($params['user_login']) ? sanitize_text_field($params['user_login']) : '';
-        $user_id = !empty($params['user_id']) ? (int) $params['user_id'] : 0;
-        $dismiss_all = !empty($params['all']);
-
-        $mgr = new \WebCareProScanner\WordPress\UserRemediationManager();
-
-        if ($dismiss_all) {
-            $count = $mgr->dismiss_all_missing_backups();
-            return rest_ensure_response([
-                'success' => true,
-                /* translators: %d: count */
-                'message' => sprintf(__('Dismissed %d missing user backup notifications.', 'webcare-pro-security'), $count),
-            ]);
-        }
-
-        if (!empty($backup_file)) {
-            $mgr->dismiss_user_backup($backup_file);
-        }
-        if (!empty($user_login)) {
-            $mgr->dismiss_user_backup($user_login);
-        }
-        if ($user_id > 0) {
-            $mgr->dismiss_user_backups_for_id($user_id);
-        }
-
-        return rest_ensure_response([
-            'success' => true,
-            'message' => __('User backup alert dismissed successfully.', 'webcare-pro-security'),
-        ]);
-    }
-
-    /**
-     * Permanently delete a user backup snapshot file from disk.
-     */
     public static function delete_user_backup(\WP_REST_Request $request) {
-        $params = $request->get_json_params() ?: $request->get_params();
-        $backup_file = !empty($params['backup_file']) ? sanitize_text_field($params['backup_file']) : '';
+        return self::account_copy($request, true);
+    }
 
-        if (empty($backup_file)) {
-            return new \WP_Error('missing_param', __('Specify backup_file to delete.', 'webcare-pro-security'), ['status' => 400]);
+    private static function account_copy(\WP_REST_Request $request, bool $delete) {
+        $body = $request->get_json_params();
+        $name = $body['backup_file'] ?? null;
+        $revision = $body['revision'] ?? null;
+        if (!is_array($body) || count($body) !== 2 || !is_string($name) || !is_string($revision)
+            || !preg_match('/^[a-f0-9]{64}$/D', $revision)
+            || \WebCareProScanner\Security\RotationInventory::format('remediation-backups/' . $name) !== 'account') {
+            return new \WP_Error('account_copy', __('Review an individual saved copy first.', 'webcare-pro-security'), ['status' => 400]);
         }
-
-        $mgr = new \WebCareProScanner\WordPress\UserRemediationManager();
-        $result = $mgr->delete_backup_file($backup_file);
-
+        try {
+            $manager = new \WebCareProScanner\WordPress\UserRemediationManager();
+            $result = $delete ? $manager->delete_backup_file($name, $revision) : $manager->restore_user($name, $revision);
+        } catch (\Throwable) {
+            return new \WP_Error('account_unavailable', __('Could not verify this change. Refresh and check the saved account.', 'webcare-pro-security'), ['status' => 503]);
+        }
         if (empty($result['success'])) {
-            return new \WP_Error('delete_failed', $result['error'] ?? __('Failed to delete user backup file.', 'webcare-pro-security'), ['status' => 500]);
+            return new \WP_Error('account_changed', $result['error'], ['status' => 409]);
         }
-
         return rest_ensure_response($result);
     }
 
@@ -898,24 +816,34 @@ final class RemediationController extends AbstractApiController {
     }
 
     public static function get_remediation_transactions(\WP_REST_Request $request) {
-        $limit = max(1, min(100, intval($request->get_param('limit') ?: 30)));
-        $list  = \WebCareProScanner\Remediation\TransactionalRemediation::list_transactions($limit);
-        return rest_ensure_response([
-            'success'      => true,
-            'transactions' => $list,
-        ]);
+        try {
+            $list = \WebCareProScanner\Remediation\TransactionalRemediation::list_transactions();
+        } catch (\Throwable) {
+            return new \WP_Error('repair_read', __('Could not verify all repair records. Check private storage and refresh.', 'webcare-pro-security'), ['status' => 503]);
+        }
+        return rest_ensure_response(['success' => true, 'transactions' => $list, 'count' => count($list)]);
     }
 
     public static function rollback_remediation_transaction(\WP_REST_Request $request) {
-        $params = $request->get_json_params() ?: $request->get_params();
-        $tx_id  = sanitize_text_field($params['tx_id'] ?? '');
-
-        if (empty($tx_id)) {
-            return new \WP_Error('missing_param', __('Transaction ID (tx_id) is required.', 'webcare-pro-security'), ['status' => 400]);
+        $params = $request->get_json_params();
+        $tx_id = $params['tx_id'] ?? '';
+        $revision = $params['revision'] ?? '';
+        if (!is_array($params) || count($params) !== 2 || !is_string($tx_id) || !is_string($revision)
+            || !preg_match('/^[a-f0-9]{64}$/D', $revision) || !\WebCareProScanner\Remediation\TransactionalRemediation::sanitize_tx_id($tx_id)) {
+            return new \WP_Error('invalid_tx', __('Review the repair record first.', 'webcare-pro-security'), ['status' => 400]);
         }
-
-        $result = \WebCareProScanner\Remediation\TransactionalRemediation::rollback_transaction($tx_id);
-        return rest_ensure_response($result);
+        try {
+            $result = \WebCareProScanner\Remediation\TransactionalRemediation::rollback_transaction($tx_id, $revision);
+        } catch (\Throwable) {
+            return new \WP_Error('repair_unavailable', __('Check the repair record before retrying. The change could not be confirmed.', 'webcare-pro-security'), ['status' => 503]);
+        }
+        if (empty($result['success'])) {
+            return new \WP_Error('repair_changed', $result['message'], ['status' => 409]);
+        }
+        return rest_ensure_response([
+            'success' => true, 'tx_id' => $tx_id, 'verification' => 'verified',
+            'message' => __('Rollback verified. Check the affected pages and scan again.', 'webcare-pro-security'),
+        ]);
     }
 
     public static function get_reinfection_watchdog_status() {

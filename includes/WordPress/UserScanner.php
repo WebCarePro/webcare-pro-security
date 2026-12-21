@@ -1,4 +1,5 @@
 <?php
+declare(strict_types=1);
 namespace WebCareProScanner\WordPress;
 
 use WebCareProScanner\Findings\Finding;
@@ -12,7 +13,7 @@ if (!defined('ABSPATH')) {
  *
  * Comprehensive WordPress User Accounts, Roles & Capability Auditor:
  * 1. Audits administrator accounts for generic/predictable usernames.
- * 2. Checks password strength against high-frequency attack dictionaries.
+ * 2. Reviews public display names on privileged accounts.
  * 3. Detects username enumeration vulnerabilities on privileged accounts.
  * 4. Uncovers "Trojan Customer" attacks & Stealth Privilege Escalation:
  *    - Users displaying as Customer / Subscriber but holding upload_files, edit_files, or admin capabilities.
@@ -25,6 +26,14 @@ if (!defined('ABSPATH')) {
  * Senior Linux SysAdmin & WordPress Security Engineer
  */
 class UserScanner {
+    /** Publish progress only while the same worker still owns this scan. */
+    private static function progress(int $id, string $lease, string $message): void {
+        if (!\WebCareProScanner\Scan\ScanLock::heartbeat($id, $lease)) {
+            throw new \WebCareProScanner\Scan\ScanLeaseLostException(esc_html__('Active scan lease lost or superseded during user audit.', 'webcare-pro-security'));
+        }
+        set_transient("webcareproscan_active_scan_file_{$id}", $message, 120);
+    }
+
 
     /**
      * Dangerous administrative capabilities that should NEVER belong to non-administrators.
@@ -92,15 +101,14 @@ class UserScanner {
     }
 
     /**
-     * Inspect users, administrator accounts, capabilities, password strength, and detect orphaned authors.
+     * Inspect administrator accounts, capabilities, public names and orphaned authors.
      *
      * @param string $scan_id
      * @param bool   $admins_only
      * @param string $lease_token Mandatory cryptographic lease token to refresh ScanLock heartbeat.
-     * @param bool   $check_passwords Whether to run dictionary password checks (false when scan_password_strength is disabled).
      * @return Finding[]
      */
-    public function scan($scan_id, $admins_only = false, string $lease_token = '', bool $check_passwords = true) {
+    public function scan($scan_id, $admins_only = false, string $lease_token = '') {
         global $wpdb;
         $findings = [];
 
@@ -122,15 +130,8 @@ class UserScanner {
             $total_users_count = (int) $wpdb->get_var("SELECT COUNT(*) FROM `{$wpdb->users}`");
         }
 
-        // Common weak passwords to audit against hashes
-        $common_passwords = [
-            'password', '123456', '12345678', '123456789', 'admin', 'admin123', 
-            'root', 'welcome', 'qwerty', 'login', 'pass123', 'wordpress', 'master'
-        ];
-
         // 1. Scan administrator accounts for predictable usernames
         $admins = get_users(['role' => 'administrator']);
-        $total_admins = count($admins);
         $scanned_users_count = 0;
 
         if (!empty($scan_id)) {
@@ -140,10 +141,7 @@ class UserScanner {
                 number_format(1),
                 number_format(max(1, $total_users_count))
             );
-            set_transient("webcareproscan_active_scan_file_{$scan_id}", $status_msg, 120);
-            if (!\WebCareProScanner\Scan\ScanLock::heartbeat((int) $scan_id, $lease_token)) {
-                throw new \WebCareProScanner\Scan\ScanLeaseLostException(esc_html__('Active scan lease lost or superseded during user audit.', 'webcare-pro-security'));
-            }
+            self::progress((int) $scan_id, $lease_token, $status_msg);
         }
 
         foreach ($admins as $admin) {
@@ -162,8 +160,8 @@ class UserScanner {
             }
         }
 
-        // 2. Audit Password Strength & Credentials
-        $users_to_audit = !$check_passwords ? [] : ($admins_only ? $admins : get_users(['number' => 300]));
+        // Routine profile checks must never try passwords against stored credentials.
+        $users_to_audit = $admins_only ? $admins : get_users(['number' => 300]);
         $total_to_audit = count($users_to_audit);
         $audit_idx = 0;
 
@@ -178,78 +176,7 @@ class UserScanner {
                     number_format($scanned_users_count),
                     number_format(max($scanned_users_count, $total_users_count))
                 );
-                set_transient("webcareproscan_active_scan_file_{$scan_id}", $status_msg, 120);
-                if (!\WebCareProScanner\Scan\ScanLock::heartbeat((int) $scan_id, $lease_token)) {
-                    throw new \WebCareProScanner\Scan\ScanLeaseLostException(esc_html__('Active scan lease lost or superseded during user audit.', 'webcare-pro-security'));
-                }
-            }
-
-            $test_passwords = array_merge($common_passwords, [
-                $user->user_login,
-                strtolower($user->user_login),
-                $user->user_email,
-                explode('@', $user->user_email)[0]
-            ]);
-
-            foreach ($test_passwords as $weak_pwd) {
-                if (empty($weak_pwd) || strlen($weak_pwd) < 3) continue;
-
-                if (wp_check_password($weak_pwd, $user->user_pass, $user->ID)) {
-                    $user_roles = (array) $user->roles;
-                    $role_label = !empty($user_roles) ? implode(', ', $user_roles) : 'no role';
-                    $is_admin   = in_array('administrator', $user_roles, true) || $user->has_cap('manage_options');
-                    $is_staff   = $is_admin || in_array('editor', $user_roles, true) || in_array('shop_manager', $user_roles, true) || $user->has_cap('edit_others_posts');
-
-                    if ($is_admin) {
-                        $severity      = 'critical';
-                        $display_title = __('Weak Administrator Password', 'webcare-pro-security');
-                        $description   = sprintf(
-                            /* translators: %s: username */
-                            __('CRITICAL: Administrator account \'%s\' has a dangerously weak/predictable password matching dictionary or username permutations.', 'webcare-pro-security'),
-                            $user->user_login
-                        );
-                    } elseif ($is_staff) {
-                        $severity      = 'high';
-                        $primary_role  = ucfirst(reset($user_roles) ?: 'Staff');
-                        $display_title = sprintf(
-                            /* translators: %s: role name */
-                            __('Weak Staff Password (%s)', 'webcare-pro-security'),
-                            $primary_role
-                        );
-                        $description   = sprintf(
-                            /* translators: 1: username, 2: role */
-                            __('HIGH: Elevated staff account \'%1$s\' (role: %2$s) has a weak or predictable password.', 'webcare-pro-security'),
-                            $user->user_login,
-                            $role_label
-                        );
-                    } else {
-                        $severity      = 'low';
-                        $primary_role  = ucfirst(reset($user_roles) ?: 'User');
-                        $display_title = sprintf(
-                            /* translators: %s: role name */
-                            __('Weak User Password (%s)', 'webcare-pro-security'),
-                            $primary_role
-                        );
-                        $description   = sprintf(
-                            /* translators: 1: username, 2: role */
-                            __('User account \'%1$s\' (role: %2$s) has a weak or predictable password. Standard user credentials should be updated to protect against credential stuffing.', 'webcare-pro-security'),
-                            $user->user_login,
-                            $role_label
-                        );
-                    }
-
-                    $findings[] = new Finding([
-                        'engine'        => 'wordpress-users',
-                        'type'          => 'weak_password_detected',
-                        'severity'      => $severity,
-                        'confidence'    => 100,
-                        'file_path'     => "user:{$user->ID} ({$user->user_login})",
-                        'display_title' => $display_title,
-                        'description'   => $description,
-                        'evidence'      => "Password matched common dictionary term or username. User ID: {$user->ID}, Role: {$role_label}"
-                    ]);
-                    break;
-                }
+                self::progress((int) $scan_id, $lease_token, $status_msg);
             }
 
             // Display Name matches User Login (Username enumeration leak) - restrict to elevated/privileged accounts
@@ -348,10 +275,7 @@ class UserScanner {
                     number_format($user_cap_idx),
                     number_format(max($user_cap_idx, $total_users_count))
                 );
-                set_transient("webcareproscan_active_scan_file_{$scan_id}", $status_msg, 120);
-                if (!\WebCareProScanner\Scan\ScanLock::heartbeat((int) $scan_id, $lease_token)) {
-                    throw new \WebCareProScanner\Scan\ScanLeaseLostException(esc_html__('Active scan lease lost or superseded during user audit.', 'webcare-pro-security'));
-                }
+                self::progress((int) $scan_id, $lease_token, $status_msg);
             }
 
             $roles = (array) $user->roles;

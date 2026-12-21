@@ -39,7 +39,6 @@ class FindingsRepository {
 
         $now              = function_exists('current_time') ? (string) current_time('mysql') : gmdate('Y-m-d H:i:s');
         $now_gmt          = gmdate('Y-m-d H:i:s');
-        $batch_hash_cache = [];
         $prepared         = [];
 
         foreach ($rows as $row) {
@@ -53,7 +52,7 @@ class FindingsRepository {
             $status = (string) ($row['status'] ?? '');
             if ($status === '' || $status === 'open') {
                 if (class_exists('\\WebCareProScanner\\Findings\\WhitelistManager')) {
-                    $matched_rule = \WebCareProScanner\Findings\WhitelistManager::match_finding($row, $batch_hash_cache);
+                    $matched_rule = \WebCareProScanner\Findings\WhitelistManager::match_finding($row);
                     $status       = ($matched_rule !== null) ? 'ignored' : 'open';
                 } else {
                     $status = 'open';
@@ -67,9 +66,9 @@ class FindingsRepository {
                 'severity'       => (string) ($row['severity'] ?? 'medium'),
                 'confidence'     => (int) ($row['confidence'] ?? 80),
                 'file_path'      => (string) ($row['file_path'] ?? ''),
-                'line_number'    => isset($row['line_number']) && $row['line_number'] !== null ? (int) $row['line_number'] : null,
-                'code_snippet'   => isset($row['code_snippet']) && $row['code_snippet'] !== null ? (string) $row['code_snippet'] : null,
-                'evidence'       => isset($row['evidence']) && $row['evidence'] !== null ? (string) $row['evidence'] : null,
+                'line_number'    => isset($row['line_number']) ? (int) $row['line_number'] : null,
+                'code_snippet'   => isset($row['code_snippet']) ? (string) $row['code_snippet'] : null,
+                'evidence'       => isset($row['evidence']) ? (string) $row['evidence'] : null,
                 'description'    => (string) ($row['description'] ?? ''),
                 'status'         => $status,
                 'created_at'     => $now,

@@ -54,7 +54,7 @@ final class QuarantineVault {
             'cipher'        => SecretVault::encrypt($plaintext),
         ]);
 
-        if (!is_string($envelope) || $envelope === '') {
+        if (!is_string($envelope)) {
             return ['success' => false, 'error' => __('Failed to encode quarantine envelope.', 'webcare-pro-security')];
         }
 
@@ -150,7 +150,7 @@ final class QuarantineVault {
      * @return mixed
      */
     public static function restoreFile(string|int $quarantineId, bool $overwrite = false): mixed {
-        return (new QuarantineManager())->restore_file($quarantineId, $overwrite, false);
+        return (new QuarantineManager())->restore_file((int) $quarantineId, $overwrite);
     }
 
     /**

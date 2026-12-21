@@ -1,4 +1,3 @@
-import '../utils/domPatch';
 import { applyWebCareTheme, getWebCareTheme } from '../utils/theme';
 import { __ } from '@wordpress/i18n';
 
@@ -32,7 +31,10 @@ if (root) {
   status.setAttribute('role', 'status');
   status.textContent = __('Loading WebCare Pro…', 'webcare-pro-security');
   root.replaceChildren(status);
-  void mount().catch(() => {
+  void import('../utils/routeRegistry').then(({ initializeNavigation }) => {
+    initializeNavigation();
+    return mount();
+  }).catch(() => {
     const reload = document.createElement('button');
     reload.type = 'button';
     reload.className = 'button';

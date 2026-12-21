@@ -1025,7 +1025,8 @@ class FileIntegrityMonitor {
             }
         }
 
-        // If official content not found, compare with empty or analyze local
+        // A masked or missing source cannot establish a byte match.
+        $is_identical = !$is_masked && $is_official_compared && $official_content === $local_content;
         if ($official_content === null) {
             $official_content = '';
             if (empty($diff_message)) {
@@ -1038,9 +1039,8 @@ class FileIntegrityMonitor {
         // Compute Line-by-Line Diff
         $diff_result = $this->compute_diff($official_content, $local_content);
 
-        $is_identical = ($is_official_compared && $diff_result['additions'] === 0 && $diff_result['deletions'] === 0);
         if ($is_identical) {
-            $diff_message = 'File content is 100% identical to the official WordPress.org release baseline (+0 lines, -0 lines). No code tampering detected.';
+            $diff_message = __('The local file matches the comparison source byte for byte.', 'webcare-pro-security');
         }
 
         return [

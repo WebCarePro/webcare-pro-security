@@ -1,880 +1,227 @@
-import React, { useState, useEffect } from 'react';
-import { History, RotateCcw, Clock, ShieldCheck, AlertTriangle, RefreshCw, CheckCircle2, FileText, Database, Users, UserCheck, Trash2, BellOff } from 'lucide-react';
-import { InlineConfirmPopover } from './InlineConfirmPopover';
-import { showConfirm } from '../utils/dialog';
+import { useEffect, useRef, useState } from '@wordpress/element';
+import { __, sprintf } from '@wordpress/i18n';
+import type { ReportRequest } from '../hooks/useScanRecords';
+import { ConfirmDialog } from './ConfirmDialog';
 
-interface RemediationTransaction {
-  tx_id: string;
-  title: string;
-  reason: string;
-  status: 'completed' | 'rolled_back' | 'in_progress';
-  created_at: string;
-  timestamp: number;
-  created_by: string;
-  files_count: number;
-  db_count: number;
-  users_count?: number;
-  total_items: number;
-  rolled_back_at?: string;
-  rolled_back_by?: string;
-  sample_targets?: string[];
+const base = '/webcare-pro-security/v1/';
+const pageSize = 20;
+const repairs = {
+  completed: __('Repair recorded', 'webcare-pro-security'),
+  cancelled: __('Cancelled before making changes', 'webcare-pro-security'),
+  in_progress: __('Unfinished repair', 'webcare-pro-security'),
+  rollback_applying: __('Rollback started', 'webcare-pro-security'),
+  rollback_partial_failure: __('Incomplete rollback', 'webcare-pro-security'),
+  rolled_back: __('Rollback verified', 'webcare-pro-security'),
+};
+const accounts = {
+  missing: __('Account missing', 'webcare-pro-security'),
+  reset_required: __('Password reset required', 'webcare-pro-security'),
+  occupied: __('Account ID, login or email is in use', 'webcare-pro-security'),
+  access: __('Access change can be undone', 'webcare-pro-security'),
+  matches: __('Access already matches', 'webcare-pro-security'),
+  changed: __('Account changed since the repair', 'webcare-pro-security'),
+  unavailable: __('Review permissions and available roles', 'webcare-pro-security'),
+};
+
+type Transaction = {
+  tx_id: string; title: string; revision: string; status: keyof typeof repairs; timestamp: number;
+  total_items: number; files_count: number; db_count: number; users_count: number; sample_targets: string[]; author_posts?: number[];
+};
+type Copy = {
+  user_id: number; user_login: string; backup_file: string; revision: string; created_at: number;
+  state: keyof typeof accounts; roles: string[]; direct_grants: number;
+};
+type Decision = { kind: 'undo'; record: Transaction } | { kind: 'restore' | 'delete'; record: Copy };
+type Props = { apiRequest: ReportRequest; onRollbackComplete?: () => void };
+const valid = (n: unknown) => Number.isSafeInteger(n) && Number(n) >= 0;
+const revision = (s: string) => /^[0-9a-f]{64}$/.test(s);
+const time = (stamp: number) => new Date(stamp * 1000).toLocaleString();
+const primary = 'webcare-btn webcare-btn-primary';
+const secondary = 'webcare-btn webcare-btn-secondary';
+
+async function read<T>(api: ReportRequest, route: string, key: string, validate: (item: T) => boolean, signal: AbortSignal): Promise<T[]> {
+  const result = await api({path: base + route, signal});
+  if (result?.success !== true || !Array.isArray(result[key]) || result[key].length !== result.count
+    || result.count > 512 || !result[key].every(validate)) throw Error();
+  return result[key];
+}
+function readRepairs(api: ReportRequest, signal: AbortSignal) {
+  return read<Transaction>(api, 'transactions/list', 'transactions', t => t && /^tx_[0-9]{8}_[0-9]{6}_[a-zA-Z0-9]+$/.test(t.tx_id)
+    && revision(t.revision) && typeof t.title === 'string' && Object.hasOwn(repairs, t.status)
+    && [t.timestamp, t.total_items, t.db_count, t.users_count, t.files_count].every(valid)
+    && t.total_items === t.files_count + t.db_count + t.users_count
+    && (t.author_posts === undefined || (Array.isArray(t.author_posts) && t.author_posts.length <= 25 && t.author_posts.every(valid)))
+    && Array.isArray(t.sample_targets) && t.sample_targets.every(p => typeof p === 'string'), signal);
+}
+function readCopies(api: ReportRequest, signal: AbortSignal) {
+  return read<Copy>(api, 'users/backups', 'backups', c => c && valid(c.user_id) && c.user_id > 0 && valid(c.direct_grants)
+    && valid(c.created_at) && revision(c.revision) && typeof c.backup_file === 'string' && typeof c.user_login === 'string'
+    && Object.hasOwn(accounts, c.state) && Array.isArray(c.roles) && c.roles.every(r => typeof r === 'string'), signal);
 }
 
-interface UserBackup {
-  backup_file: string;
-  user_id: number;
-  user_login: string;
-  user_email: string;
-  display_name: string;
-  roles: string[];
-  created_at: string;
-  timestamp: number;
-  action_context: string;
-  is_in_db?: boolean;
+function Pager({ page, count, label, change }: {page: number; count: number; label: string; change: (n: number) => void}) {
+  if (count <= pageSize) return null;
+  const pages = Math.ceil(count / pageSize);
+  return <nav aria-label={label}>
+    <button className={secondary} type="button" disabled={page <= 1} onClick={() => change(page - 1)}>{__('Previous', 'webcare-pro-security')}</button>
+    {/* translators: %1$d is the current page and %2$d the total. */}
+    <span>{sprintf(__('Page %1$d of %2$d', 'webcare-pro-security'), page, pages)}</span>
+    <button className={secondary} type="button" disabled={page >= pages} onClick={() => change(page + 1)}>{__('Next', 'webcare-pro-security')}</button>
+  </nav>;
 }
 
-interface RemediationTransactionsCardProps {
-  apiRequest: (options: any) => Promise<any>;
-  onRollbackComplete?: () => void;
-}
-
-export const RemediationTransactionsCard: React.FC<RemediationTransactionsCardProps> = ({
-  apiRequest,
-  onRollbackComplete,
-}) => {
-  const [transactions, setTransactions] = useState<RemediationTransaction[]>([]);
-  const [userBackups, setUserBackups] = useState<UserBackup[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [rollingBackId, setRollingBackId] = useState<string | null>(null);
-  const [restoringUserId, setRestoringUserId] = useState<number | null>(null);
-  const [restoringAllUsers, setRestoringAllUsers] = useState<boolean>(false);
-  const [msg, setMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-
-  const fetchTransactions = async () => {
-    setLoading(true);
+export function RemediationTransactionsCard({apiRequest, onRollbackComplete}: Props) {
+  const [tx, setTx] = useState<Transaction[]>([]);
+  const [copies, setCopies] = useState<Copy[]>([]);
+  const [txPage, setTxPage] = useState(1);
+  const [userPage, setUserPage] = useState(1);
+  const [loaded, setLoaded] = useState({transactions:false, users:false});
+  const [busy, setBusy] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [decision, setDecision] = useState<Decision | null>(null);
+  const [message, setMessage] = useState<{text:string; error?:boolean} | null>(null);
+  const active = useRef<AbortController | null>(null);
+  const feedback = useRef<HTMLDivElement>(null);
+  const refresh = async (change?: Decision) => {
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    const signal = controller.signal;
+    setBusy(true);
+    setSaving(!!change);
+    setMessage(null);
+    const timeout = window.setTimeout(() => controller.abort(), 75000);
     try {
-      const res = await apiRequest({
-        path: '/webcare-pro-security/v1/transactions/list',
-        method: 'GET',
-      });
-      if (res?.success && Array.isArray(res?.transactions)) {
-        setTransactions(res.transactions);
+      let result;
+      if (change) {
+        const route = change.kind === 'undo' ? 'transactions/rollback' : change.kind === 'delete' ? 'users/backups/delete' : 'users/restore';
+        const data = change.kind === 'undo' ? {tx_id: change.record.tx_id, revision: change.record.revision}
+          : {backup_file: change.record.backup_file, revision: change.record.revision};
+        result = await apiRequest({path: base + route, method:'POST', data, signal});
+        if (result?.success !== true || result.verification !== 'verified' || !result.message || typeof result.message !== 'string') throw Error();
       }
-    } catch (err) {
-      console.error('Failed to fetch remediation transactions:', err);
+      const [transactions, users] = await Promise.allSettled([readRepairs(apiRequest, signal), readCopies(apiRequest, signal)]);
+      if (active.current !== controller) return;
+      if (signal.aborted) throw Error();
+      setLoaded({transactions:transactions.status === 'fulfilled', users:users.status === 'fulfilled'});
+      if (transactions.status === 'fulfilled') {
+        setTx(transactions.value);
+        setTxPage(n => Math.max(1, Math.min(n, Math.ceil(transactions.value.length / pageSize))));
+      }
+      if (users.status === 'fulfilled') {
+        setCopies(users.value);
+        setUserPage(n => Math.max(1, Math.min(n, Math.ceil(users.value.length / pageSize))));
+      }
+      if (change) {
+        if (change.kind === 'undo') {
+          if (transactions.status !== 'fulfilled' || transactions.value.find(t => t.tx_id === change.record.tx_id)?.status !== 'rolled_back') throw Error();
+        } else {
+          if (users.status !== 'fulfilled') throw Error();
+          const copy = users.value.find(c => c.backup_file === change.record.backup_file);
+          if (change.kind === 'delete' ? !!copy : copy?.state !== (change.record.state === 'missing' ? 'reset_required' : 'matches')) throw Error();
+        }
+        setMessage({text:result.message});
+        onRollbackComplete?.();
+      }
+    } catch (e: any) {
+      if (active.current !== controller) return;
+      setLoaded({transactions:false, users:false});
+      setMessage({error:true, text: typeof e?.message === 'string' && /^(repair|account)_/.test(e.code)
+        ? e.message : __('Could not confirm the result. Refresh before taking another action.', 'webcare-pro-security')});
     } finally {
-      setLoading(false);
-    }
-  };
-
-  const fetchUserBackups = async () => {
-    try {
-      const res = await apiRequest({
-        path: '/webcare-pro-security/v1/users/backups',
-        method: 'GET',
-      });
-      if (res?.success && Array.isArray(res?.backups)) {
-        setUserBackups(res.backups);
+      window.clearTimeout(timeout);
+      if (active.current === controller) {
+        active.current = null;
+        setBusy(false);
+        setSaving(false);
+        setDecision(null);
+        if (change) window.requestAnimationFrame(() => feedback.current?.focus());
       }
-    } catch (err) {
-      console.error('Failed to fetch user backups:', err);
     }
   };
 
   useEffect(() => {
-    fetchTransactions();
-    fetchUserBackups();
-  }, []);
+    void refresh();
+    return () => {active.current?.abort(); active.current = null;};
+  }, [apiRequest]);
 
-  const handleRollback = async (txId: string) => {
-    const confirmed = await showConfirm({
-      title: 'Rollback Transaction',
-      message: `Are you sure you want to perform 1-CLICK SAFE ROLLBACK for transaction:\n${txId}?\n\nThis will restore all pre-remediation files byte-for-byte, re-apply original permissions, restore modified database records, and reactivate deleted administrator accounts.`,
-      confirmLabel: 'Execute Rollback',
-      variant: 'warning',
-    });
-    if (!confirmed) {
-      return;
-    }
+  const heading = decision?.kind === 'undo' ? __('Review rollback', 'webcare-pro-security')
+    : decision?.kind === 'delete' ? __('Delete the saved copy?', 'webcare-pro-security')
+    : decision?.record.state === 'access' ? __('Review access change', 'webcare-pro-security') : __('Review profile recovery', 'webcare-pro-security');
+  const confirm = decision?.kind === 'undo' ? __('Undo repair', 'webcare-pro-security')
+    : decision?.kind === 'delete' ? __('Delete copy permanently', 'webcare-pro-security')
+    : decision?.record.state === 'access' ? __('Restore access settings', 'webcare-pro-security') : __('Restore profile', 'webcare-pro-security');
 
-    setRollingBackId(txId);
-    setMsg(null);
-
-    try {
-      const res = await apiRequest({
-        path: '/webcare-pro-security/v1/transactions/rollback',
-        method: 'POST',
-        data: { tx_id: txId },
-      });
-
-      if (res?.success) {
-        setMsg({ type: 'success', text: res.message || 'Transaction successfully rolled back!' });
-        fetchTransactions();
-        fetchUserBackups();
-        if (onRollbackComplete) {
-          onRollbackComplete();
-        }
-      } else {
-        setMsg({ type: 'error', text: res?.message || 'Rollback failed.' });
-      }
-    } catch (err: any) {
-      setMsg({ type: 'error', text: err?.message || 'Network error during rollback.' });
-    } finally {
-      setRollingBackId(null);
-    }
-  };
-
-  const handleRestoreUser = async (backup: UserBackup) => {
-    const confirmed = await showConfirm({
-      title: 'Restore Administrator Account',
-      message: `Restore administrator account '${backup.user_login}' (ID #${backup.user_id})?\n\nThis will immediately restore the account with its original password, email (${backup.user_email}), and full administrative capabilities.`,
-      confirmLabel: 'Restore Account',
-      variant: 'primary',
-    });
-    if (!confirmed) {
-      return;
-    }
-
-    setRestoringUserId(backup.user_id);
-    setMsg(null);
-
-    try {
-      const res = await apiRequest({
-        path: '/webcare-pro-security/v1/users/restore',
-        method: 'POST',
-        data: { backup_file: backup.backup_file },
-      });
-
-      if (res?.success) {
-        setMsg({
-          type: 'success',
-          text: res.message || `User account '${backup.user_login}' restored successfully!`,
-        });
-        fetchUserBackups();
-        if (onRollbackComplete) {
-          onRollbackComplete();
-        }
-      } else {
-        setMsg({ type: 'error', text: res?.message || 'Failed to restore user account.' });
-      }
-    } catch (err: any) {
-      setMsg({ type: 'error', text: err?.message || 'Network error restoring user account.' });
-    } finally {
-      setRestoringUserId(null);
-    }
-  };
-
-  const handleRestoreAllUsers = async () => {
-    const confirmed = await showConfirm({
-      title: 'Restore All Quarantined Users',
-      message: `Restore all ${userBackups.length} quarantined user accounts?\n\nAll accounts will be restored with their original roles, password hashes, and capabilities.`,
-      confirmLabel: 'Restore All Accounts',
-      variant: 'warning',
-    });
-    if (!confirmed) {
-      return;
-    }
-
-    setRestoringAllUsers(true);
-    setMsg(null);
-
-    try {
-      const res = await apiRequest({
-        path: '/webcare-pro-security/v1/users/restore',
-        method: 'POST',
-        data: { all: true },
-      });
-
-      if (res?.success) {
-        setMsg({ type: 'success', text: res.message || 'All user accounts restored successfully!' });
-        fetchUserBackups();
-        if (onRollbackComplete) {
-          onRollbackComplete();
-        }
-      } else {
-        setMsg({ type: 'error', text: res?.message || 'Failed to restore user accounts.' });
-      }
-    } catch (err: any) {
-      setMsg({ type: 'error', text: err?.message || 'Network error restoring user accounts.' });
-    } finally {
-      setRestoringAllUsers(false);
-    }
-  };
-
-  const handleDismissUserBackup = async (backup: UserBackup) => {
-    setMsg(null);
-    try {
-      const res = await apiRequest({
-        path: '/webcare-pro-security/v1/users/backups/dismiss',
-        method: 'POST',
-        data: {
-          backup_file: backup.backup_file,
-          user_login: backup.user_login,
-          user_id: backup.user_id,
-        },
-      });
-
-      if (res?.success) {
-        setMsg({
-          type: 'success',
-          text: `Dismissed notifications for '${backup.user_login}'. The top screen notice is silenced.`,
-        });
-        fetchUserBackups();
-        if (onRollbackComplete) {
-          onRollbackComplete();
-        }
-      } else {
-        setMsg({ type: 'error', text: res?.message || 'Failed to dismiss notification.' });
-      }
-    } catch (err: any) {
-      setMsg({ type: 'error', text: err?.message || 'Network error dismissing notification.' });
-    }
-  };
-
-  const handleDeleteUserBackup = async (backup: UserBackup) => {
-    setMsg(null);
-    try {
-      const res = await apiRequest({
-        path: '/webcare-pro-security/v1/users/backups/delete',
-        method: 'POST',
-        data: { backup_file: backup.backup_file },
-      });
-
-      if (res?.success) {
-        setMsg({
-          type: 'success',
-          text: `Backup snapshot for '${backup.user_login}' deleted permanently.`,
-        });
-        fetchUserBackups();
-        if (onRollbackComplete) {
-          onRollbackComplete();
-        }
-      } else {
-        setMsg({ type: 'error', text: res?.message || 'Failed to delete user backup.' });
-      }
-    } catch (err: any) {
-      setMsg({ type: 'error', text: err?.message || 'Network error deleting user backup.' });
-    }
-  };
-
-  const handleDismissAllMissing = async () => {
-    setMsg(null);
-    try {
-      const res = await apiRequest({
-        path: '/webcare-pro-security/v1/users/backups/dismiss',
-        method: 'POST',
-        data: { all: true },
-      });
-
-      if (res?.success) {
-        setMsg({
-          type: 'success',
-          text: 'Dismissed all missing user recovery notifications across the site.',
-        });
-        fetchUserBackups();
-        if (onRollbackComplete) {
-          onRollbackComplete();
-        }
-      } else {
-        setMsg({ type: 'error', text: res?.message || 'Failed to dismiss notifications.' });
-      }
-    } catch (err: any) {
-      setMsg({ type: 'error', text: err?.message || 'Network error dismissing notifications.' });
-    }
-  };
-
-  return (
-    <div
-      className="webcare-forensics-subcard"
-      style={{
-        borderRadius: '14px',
-        padding: '24px',
-      }}
-    >
-      {/* Header */}
-      <div
-        className="webcare-forensics-subcard-header"
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: '16px',
-          paddingBottom: '18px',
-          marginBottom: '20px',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-          <div
-            style={{
-              width: '44px',
-              height: '44px',
-              borderRadius: '10px',
-              background: 'rgba(37, 99, 235, 0.15)',
-              border: '1px solid rgba(37, 99, 235, 0.3)',
-              color: '#3b82f6',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              flexShrink: 0,
-            }}
-          >
-            <Clock size={22} color="#3b82f6" />
-          </div>
-          <div>
-            <h3 className="webcare-forensics-subcard-title" style={{ margin: 0, fontSize: '18px', fontWeight: 800 }}>
-              Attack-Chain Transactional Snapshots & Safe Rollback
-            </h3>
-            <p className="webcare-forensics-subcard-desc" style={{ margin: '4px 0 0 0', fontSize: '13px' }}>
-              Atomic pre-remediation snapshots enabling 1-click byte-for-byte file and database recovery
-            </p>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={fetchTransactions}
-          disabled={loading}
-          className="webcare-btn"
-          style={{
-            background: '#f8fafc',
-            color: '#334155',
-            border: '1px solid #cbd5e1',
-            padding: '7px 14px',
-            borderRadius: '8px',
-            fontSize: '12px',
-            fontWeight: 600,
-            cursor: loading ? 'not-allowed' : 'pointer',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '6px',
-          }}
-        >
-          <RefreshCw size={13} className={loading ? 'webcare-spin' : ''} />
-          <span>Refresh History</span>
-        </button>
-      </div>
-
-      {msg && (
-        <div
-          style={{
-            marginBottom: '16px',
-            padding: '12px 16px',
-            borderRadius: '8px',
-            fontSize: '13px',
-            fontWeight: 600,
-            background: msg.type === 'success' ? '#ecfdf5' : '#fef2f2',
-            border: msg.type === 'success' ? '1px solid #a7f3d0' : '1px solid #fecaca',
-            color: msg.type === 'success' ? '#047857' : '#b91c1c',
-          }}
-        >
-          {msg.text}
-        </div>
-      )}
-
-      {/* Quarantined / Backed-Up User Accounts Recovery Banner */}
-      {userBackups.length > 0 && (() => {
-        const missingCount = userBackups.filter((u) => !u.is_in_db).length;
-        const allRestored = missingCount === 0;
-
-        return (
-          <div
-            style={{
-              marginBottom: '24px',
-              background: allRestored ? '#f8fafc' : '#f0fdf4',
-              border: allRestored ? '1px solid #e2e8f0' : '1px solid #86efac',
-              borderRadius: '12px',
-              padding: '20px',
-            }}
-          >
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                flexWrap: 'wrap',
-                gap: '12px',
-                marginBottom: '16px',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <div
-                  style={{
-                    width: '36px',
-                    height: '36px',
-                    borderRadius: '8px',
-                    background: allRestored ? '#f1f5f9' : '#dcfce7',
-                    border: allRestored ? '1px solid #e2e8f0' : '1px solid #bbf7d0',
-                    color: allRestored ? '#64748b' : '#16a34a',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  <Users size={18} color={allRestored ? '#64748b' : '#16a34a'} />
-                </div>
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <h4 style={{ margin: 0, fontSize: '15px', fontWeight: 800, color: allRestored ? '#1e293b' : '#14532d' }}>
-                      Quarantined / Backed-Up User Accounts ({userBackups.length})
-                    </h4>
-                    {allRestored && (
-                      <span
-                        style={{
-                          background: '#ecfdf5',
-                          color: '#059669',
-                          border: '1px solid #a7f3d0',
-                          fontSize: '11px',
-                          fontWeight: 700,
-                          padding: '2px 8px',
-                          borderRadius: '10px',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '4px',
-                        }}
-                      >
-                        <CheckCircle2 size={12} color="#16a34a" />
-                        All Restored & Active
-                      </span>
-                    )}
-                  </div>
-                  <p style={{ margin: '2px 0 0 0', fontSize: '12px', color: allRestored ? '#64748b' : '#166534' }}>
-                    {allRestored
-                      ? 'All backed-up administrator accounts have been restored and are active in WordPress.'
-                      : `${missingCount} account(s) ready for restoration back into WordPress.`}
-                  </p>
-                </div>
-              </div>
-
-              {!allRestored ? (
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                  <button
-                    type="button"
-                    onClick={handleRestoreAllUsers}
-                    disabled={restoringAllUsers}
-                    className="webcare-btn"
-                    style={{
-                      background: '#16a34a',
-                      color: '#ffffff',
-                      border: 'none',
-                      padding: '8px 16px',
-                      borderRadius: '8px',
-                      fontSize: '12px',
-                      fontWeight: 700,
-                      cursor: restoringAllUsers ? 'not-allowed' : 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                      boxShadow: '0 2px 6px rgba(22, 163, 74, 0.25)',
-                    }}
-                  >
-                    <RotateCcw size={13} className={restoringAllUsers ? 'webcare-spin' : ''} />
-                    <span>{restoringAllUsers ? 'Restoring All...' : `Restore Missing (${missingCount}) Accounts`}</span>
-                  </button>
-                  <InlineConfirmPopover
-                    buttonLabel="Dismiss All Alerts"
-                    confirmLabel="Dismiss All Alerts"
-                    question="Dismiss notifications for all missing accounts?"
-                    consequence="This silences the top WordPress admin recovery banner permanently. Backups will remain safely stored."
-                    variant="warning"
-                    buttonIcon={<BellOff size={13} />}
-                    buttonClass="webcare-btn-secondary"
-                    buttonStyle={{
-                      padding: '8px 14px',
-                      borderRadius: '8px',
-                      fontSize: '12px',
-                      fontWeight: 600,
-                    }}
-                    onConfirm={handleDismissAllMissing}
-                  />
-                </div>
-              ) : (
-                <span
-                  style={{
-                    background: '#f1f5f9',
-                    color: '#475569',
-                    border: '1px solid #cbd5e1',
-                    padding: '6px 12px',
-                    borderRadius: '8px',
-                    fontSize: '12px',
-                    fontWeight: 600,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                  }}
-                >
-                  <UserCheck size={14} color="#16a34a" />
-                  <span>Active in Database</span>
-                </span>
-              )}
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-              {userBackups.map((ub) => {
-                const isRestored = !!ub.is_in_db;
-                return (
-                  <div
-                    key={ub.backup_file}
-                    style={{
-                      background: '#ffffff',
-                      border: isRestored ? '1px solid #e2e8f0' : '1px solid #bbf7d0',
-                      borderRadius: '8px',
-                      padding: '12px 16px',
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      flexWrap: 'wrap',
-                      gap: '12px',
-                    }}
-                  >
-                    <div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                        <span style={{ fontSize: '14px', fontWeight: 800, color: '#0f172a' }}>
-                          {ub.user_login}
-                        </span>
-                        <span style={{ fontSize: '11px', color: '#64748b', fontFamily: 'monospace' }}>
-                          (ID #{ub.user_id})
-                        </span>
-                        <span
-                          style={{
-                            fontSize: '10px',
-                            fontWeight: 700,
-                            padding: '1px 6px',
-                            borderRadius: '4px',
-                            background: '#dbeafe',
-                            color: '#1d4ed8',
-                            textTransform: 'uppercase',
-                          }}
-                        >
-                          {ub.roles.join(', ') || 'Administrator'}
-                        </span>
-                        {isRestored && (
-                          <span
-                            style={{
-                              fontSize: '11px',
-                              fontWeight: 700,
-                              color: '#15803d',
-                              background: '#ecfdf5',
-                              border: '1px solid #a7f3d0',
-                              padding: '2px 8px',
-                              borderRadius: '4px',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '4px',
-                            }}
-                          >
-                            <CheckCircle2 size={12} color="#16a34a" />
-                            Already Restored & Active
-                          </span>
-                        )}
-                      </div>
-                      <div style={{ fontSize: '12px', color: '#475569', marginTop: '2px' }}>
-                        Email: <strong>{ub.user_email}</strong> &bull; Backed up: {ub.created_at}
-                      </div>
-                    </div>
-
-                    {isRestored ? (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <span
-                          style={{
-                            fontSize: '12px',
-                            fontWeight: 600,
-                            color: '#16a34a',
-                            background: '#f0fdf4',
-                            border: '1px solid #bbf7d0',
-                            padding: '5px 10px',
-                            borderRadius: '6px',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                          }}
-                        >
-                          <CheckCircle2 size={13} color="#16a34a" />
-                          Restored & Active
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleRestoreUser(ub)}
-                          disabled={restoringUserId === ub.user_id}
-                          className="webcare-btn"
-                          title="Re-apply or overwrite snapshot to database"
-                          style={{
-                            background: '#f8fafc',
-                            color: '#64748b',
-                            border: '1px solid #cbd5e1',
-                            padding: '5px 10px',
-                            borderRadius: '6px',
-                            fontSize: '11px',
-                            fontWeight: 600,
-                            cursor: restoringUserId === ub.user_id ? 'not-allowed' : 'pointer',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                          }}
-                        >
-                          <RotateCcw size={11} className={restoringUserId === ub.user_id ? 'webcare-spin' : ''} />
-                          <span>Re-apply Snapshot</span>
-                        </button>
-
-                        <InlineConfirmPopover
-                          buttonLabel="Permanent Remove"
-                          confirmLabel="Yes, Permanently Remove"
-                          question={`Permanently delete backup snapshot for '${ub.user_login}'?`}
-                          consequence="This file will be completely erased from disk and cannot be restored."
-                          variant="danger"
-                          buttonIcon={<Trash2 size={12} />}
-                          buttonClass="webcare-btn-secondary"
-                          buttonStyle={{
-                            color: '#dc2626',
-                            borderColor: '#fca5a5',
-                            background: '#fff',
-                            padding: '5px 12px',
-                            borderRadius: '6px',
-                            fontSize: '11px',
-                            fontWeight: 700,
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                          }}
-                          onConfirm={() => handleDeleteUserBackup(ub)}
-                        />
-                      </div>
-                    ) : (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <button
-                          type="button"
-                          onClick={() => handleRestoreUser(ub)}
-                          disabled={restoringUserId === ub.user_id}
-                          className="webcare-btn"
-                          style={{
-                            background: '#22c55e',
-                            color: '#ffffff',
-                            border: 'none',
-                            padding: '6px 14px',
-                            borderRadius: '6px',
-                            fontSize: '12px',
-                            fontWeight: 700,
-                            cursor: restoringUserId === ub.user_id ? 'not-allowed' : 'pointer',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '6px',
-                            boxShadow: '0 2px 6px rgba(34, 197, 94, 0.25)',
-                          }}
-                        >
-                          <RotateCcw size={12} className={restoringUserId === ub.user_id ? 'webcare-spin' : ''} />
-                          <span>{restoringUserId === ub.user_id ? 'Restoring...' : '1-Click Restore Account'}</span>
-                        </button>
-
-                        <InlineConfirmPopover
-                          buttonLabel="Dismiss Alert"
-                          confirmLabel="Dismiss Alert"
-                          question={`Dismiss notification for '${ub.user_login}'?`}
-                          consequence="The top screen recovery notification will be permanently silenced for this account. The backup snapshot will remain safely stored."
-                          variant="warning"
-                          buttonIcon={<BellOff size={11} />}
-                          buttonClass="webcare-btn-secondary"
-                          buttonStyle={{
-                            padding: '6px 12px',
-                            borderRadius: '6px',
-                            fontSize: '11px',
-                            fontWeight: 600,
-                          }}
-                          onConfirm={() => handleDismissUserBackup(ub)}
-                        />
-
-                        <InlineConfirmPopover
-                          buttonLabel="Permanent Remove"
-                          confirmLabel="Yes, Permanently Remove"
-                          question={`Permanently delete backup snapshot for '${ub.user_login}'?`}
-                          consequence="This file will be completely erased from disk and cannot be restored."
-                          variant="danger"
-                          buttonIcon={<Trash2 size={12} />}
-                          buttonClass="webcare-btn-secondary"
-                          buttonStyle={{
-                            color: '#dc2626',
-                            borderColor: '#fca5a5',
-                            background: '#fff',
-                            padding: '6px 14px',
-                            borderRadius: '6px',
-                            fontSize: '11px',
-                            fontWeight: 700,
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                          }}
-                          onConfirm={() => handleDeleteUserBackup(ub)}
-                        />
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* Transaction List */}
-      <div>
-        {loading ? (
-          <div style={{ padding: '40px 0', textAlign: 'center', color: '#64748b', fontSize: '13px' }}>
-            <RefreshCw size={24} className="webcare-spin" style={{ margin: '0 auto 10px', display: 'block', color: '#3b82f6' }} />
-            Loading remediation transaction history...
-          </div>
-        ) : transactions.length === 0 ? (
-          <div
-            style={{
-              padding: '40px 20px',
-              textAlign: 'center',
-              borderRadius: '10px',
-              background: '#f8fafc',
-              border: '1px dashed #cbd5e1',
-            }}
-          >
-            <Clock size={36} color="#94a3b8" style={{ margin: '0 auto 10px', display: 'block' }} />
-            <p style={{ margin: 0, fontSize: '14px', fontWeight: 700, color: '#334155' }}>
-              No remediation transactions on record yet.
-            </p>
-            <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: '#64748b' }}>
-              Whenever you eradicate attack chains, quarantine files, or repair vulnerabilities, atomic backups are recorded here automatically.
-            </p>
-          </div>
-        ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            {transactions.map((tx) => {
-              const isRolledBack = tx.status === 'rolled_back';
-
-              return (
-                <div
-                  key={tx.tx_id}
-                  style={{
-                    background: isRolledBack ? '#f8fafc' : '#ffffff',
-                    border: isRolledBack ? '1px solid #e2e8f0' : '1px solid #cbd5e1',
-                    borderRadius: '10px',
-                    padding: '16px',
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    flexWrap: 'wrap',
-                    gap: '14px',
-                  }}
-                >
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', flex: 1, minWidth: '240px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                      <span style={{ fontFamily: 'monospace', fontSize: '12px', fontWeight: 700, color: '#0284c7' }}>
-                        {tx.tx_id}
-                      </span>
-                      <span
-                        style={{
-                          fontSize: '11px',
-                          fontWeight: 700,
-                          padding: '2px 8px',
-                          borderRadius: '6px',
-                          textTransform: 'uppercase',
-                          background: isRolledBack ? '#fef3c7' : '#ecfdf5',
-                          border: isRolledBack ? '1px solid #fde68a' : '1px solid #a7f3d0',
-                          color: isRolledBack ? '#b45309' : '#047857',
-                        }}
-                      >
-                        {isRolledBack ? 'Rolled Back' : 'Active Snapshot'}
-                      </span>
-                      <span style={{ fontSize: '12px', color: '#64748b' }}>
-                        {tx.files_count} file(s) &bull; {tx.db_count} DB record(s)
-                        {(tx.users_count || 0) > 0 ? ` • ${tx.users_count} user(s)` : ''}
-                      </span>
-                    </div>
-
-                    <div style={{ fontSize: '14px', fontWeight: 700, color: '#0f172a' }}>{tx.title}</div>
-                    <div style={{ fontSize: '12px', color: '#475569' }}>{tx.reason}</div>
-
-                    {tx.sample_targets && tx.sample_targets.length > 0 && (
-                      <div style={{ fontSize: '11px', color: '#64748b', fontFamily: 'monospace', wordBreak: 'break-all' }}>
-                        Targets: {tx.sample_targets.join(', ')}
-                      </div>
-                    )}
-
-                    <div style={{ fontSize: '11px', color: '#94a3b8', display: 'flex', gap: '12px', flexWrap: 'wrap', marginTop: '4px' }}>
-                      <span>Created: {tx.created_at} by {tx.created_by}</span>
-                      {tx.rolled_back_at && (
-                        <span style={{ color: '#d97706', fontWeight: 600 }}>
-                          Rolled back: {tx.rolled_back_at} by {tx.rolled_back_by}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  <div>
-                    {!isRolledBack ? (
-                      <button
-                        type="button"
-                        onClick={() => handleRollback(tx.tx_id)}
-                        disabled={rollingBackId === tx.tx_id}
-                        className="webcare-btn"
-                        style={{
-                          background: '#fffbeb',
-                          color: '#b45309',
-                          border: '1px solid #fde68a',
-                          padding: '7px 14px',
-                          borderRadius: '8px',
-                          fontSize: '12px',
-                          fontWeight: 700,
-                          cursor: rollingBackId === tx.tx_id ? 'not-allowed' : 'pointer',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '6px',
-                        }}
-                      >
-                        <RotateCcw size={13} className={rollingBackId === tx.tx_id ? 'webcare-spin' : ''} />
-                        <span>{rollingBackId === tx.tx_id ? 'Rolling Back...' : '1-Click Safe Rollback'}</span>
-                      </button>
-                    ) : (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                        <span
-                          style={{
-                            fontSize: '12px',
-                            fontWeight: 600,
-                            color: 'var(--webcare-text-muted, #64748b)',
-                            padding: '5px 10px',
-                            borderRadius: '6px',
-                            background: 'var(--webcare-bg-elevated, #f1f5f9)',
-                            border: '1px solid var(--webcare-border, #e2e8f0)',
-                          }}
-                        >
-                          Restored & Archived
-                        </span>
-                        {userBackups.some((u) => !u.is_in_db) && (
-                          <button
-                            type="button"
-                            onClick={() => handleRollback(tx.tx_id)}
-                            disabled={rollingBackId === tx.tx_id}
-                            className="webcare-btn"
-                            style={{
-                              background: '#22c55e',
-                              color: '#ffffff',
-                              border: 'none',
-                              padding: '5px 12px',
-                              borderRadius: '6px',
-                              fontSize: '11px',
-                              fontWeight: 700,
-                              cursor: rollingBackId === tx.tx_id ? 'not-allowed' : 'pointer',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '5px',
-                            }}
-                          >
-                            <RotateCcw size={11} className={rollingBackId === tx.tx_id ? 'webcare-spin' : ''} />
-                            <span>{rollingBackId === tx.tx_id ? 'Restoring Accounts...' : 'Restore Missing Accounts'}</span>
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+  return <section className="webcare-quarantine-review webcare-waf-table-card" aria-label={__('Undo and rollback', 'webcare-pro-security')}>
+    <header>
+      <h2>{__('Undo & Rollback', 'webcare-pro-security')}</h2>
+      <button type="button" className={secondary} disabled={busy} onClick={() => void refresh()}>
+        {busy ? __('Checking records…', 'webcare-pro-security') : __('Refresh records', 'webcare-pro-security')}
+      </button>
+    </header>
+    <p>{__('Review the saved changes before restoring. Keep a separate site backup and check affected pages afterwards.', 'webcare-pro-security')}</p>
+    <div ref={feedback} tabIndex={-1}>
+      {message && <p role={message.error ? 'alert' : 'status'}>{message.text}</p>}
     </div>
-  );
-};
+
+    <h3>{__('Repair history', 'webcare-pro-security')} {loaded.transactions && <>({tx.length})</>}</h3>
+    {!busy && !loaded.transactions && <p role="alert">{__('Repair history unavailable. Check private storage and refresh.', 'webcare-pro-security')}</p>}
+    {!busy && loaded.transactions && !tx.length && <p>{__('No repair records were found.', 'webcare-pro-security')}</p>}
+    <ul>{tx.slice((txPage - 1) * pageSize, txPage * pageSize).map(t => <li key={t.tx_id}>
+      <div>
+        <p><strong>{t.title || __('Untitled repair', 'webcare-pro-security')}</strong> · {time(t.timestamp)}</p>
+        <p>{repairs[t.status]}</p>
+        <small>{__('Files', 'webcare-pro-security')} {t.files_count} · {__('Database rows', 'webcare-pro-security')} {t.db_count} · {__('Accounts', 'webcare-pro-security')} {t.users_count}</small>
+        {t.sample_targets.length > 0 && <details>
+          <summary>{__('Sample paths', 'webcare-pro-security')} ({t.sample_targets.length})</summary>
+          {t.sample_targets.map((p,i) => <code dir="ltr" key={i}>{p}</code>)}
+        </details>}
+      </div>
+      {t.status !== 'rolled_back' && t.status !== 'cancelled' && (t.total_items > 0 || t.status === 'in_progress') &&
+        <button type="button" className={secondary} disabled={busy || !loaded.transactions}
+          onClick={() => setDecision({kind:'undo', record:t})}>{__('Review rollback', 'webcare-pro-security')}</button>}
+    </li>)}</ul>
+    <Pager count={tx.length} page={txPage} label={__('Repair pages', 'webcare-pro-security')} change={setTxPage} />
+
+    <h3>{__('Account copies', 'webcare-pro-security')} {loaded.users && <>({copies.length})</>}</h3>
+    {!busy && !loaded.users && <p role="alert">{__('Account copies unavailable. Check access and refresh.', 'webcare-pro-security')}</p>}
+    {!busy && loaded.users && !copies.length && <p>{__('No saved account copies were found.', 'webcare-pro-security')}</p>}
+    <ul>{copies.slice((userPage - 1) * pageSize, userPage * pageSize).map(c => <li key={c.backup_file}>
+      <div>
+        <p><strong>{c.user_login}</strong> · #{c.user_id} · {time(c.created_at)}</p>
+        <p>{accounts[c.state]}</p>
+        {c.state === 'reset_required' && <p><a href="users.php">{__('Verify the owner and reset the password in Users', 'webcare-pro-security')}</a></p>}
+        <small>{__('Saved roles', 'webcare-pro-security')} · {c.roles.join(', ') || __('None', 'webcare-pro-security')}</small>
+      </div>
+      <div className="webcare-quarantine-actions">
+        {['access', 'missing'].includes(c.state) && <button type="button" className={primary} disabled={!loaded.users || busy}
+          onClick={() => setDecision({kind:'restore', record:c})}>{__('Review restore', 'webcare-pro-security')}</button>}
+        <button type="button" className={secondary} disabled={!loaded.users || busy}
+          onClick={() => setDecision({kind:'delete', record:c})}>{__('Delete copy', 'webcare-pro-security')}</button>
+      </div>
+    </li>)}</ul>
+    <Pager count={copies.length} page={userPage} label={__('Account pages', 'webcare-pro-security')} change={setUserPage} />
+
+    {decision && <ConfirmDialog isOpen title={heading} confirmLabel={confirm} isLoading={saving}
+      variant={decision.kind === 'delete' ? 'danger' : 'warning'} onClose={() => setDecision(null)}
+      onConfirm={() => refresh(decision)}
+      message={decision.kind === 'undo' ? <>
+        <p><strong>{decision.record.title}</strong> · {time(decision.record.timestamp)}</p>
+        <p>{__('Files', 'webcare-pro-security')} {decision.record.files_count} · {__('Database rows', 'webcare-pro-security')} {decision.record.db_count} · {__('Accounts', 'webcare-pro-security')} {decision.record.users_count}</p>
+        <p>{__('Stop other repairs first. This attempts each saved change separately. A changed target stays untouched and may leave the rollback incomplete.', 'webcare-pro-security')}</p>
+        {decision.record.users_count > 0 && <p>{__('Check each affected account before restoring access. Recreated accounts require password resets.', 'webcare-pro-security')}</p>}
+        {!!decision.record.author_posts?.length && <p>{__('This restores the previous missing author reference for these post IDs', 'webcare-pro-security')} · {decision.record.author_posts.join(', ')}</p>}
+        {decision.record.sample_targets.map((p,i) => <code key={i} dir="ltr">{p}</code>)}
+      </> : <>
+        <p><strong>{decision.record.user_login}</strong> · #{decision.record.user_id} · {time(decision.record.created_at)}</p>
+        {decision.kind === 'delete' ? <p>{__('This permanently removes this recovery copy. The current WordPress account stays unchanged.', 'webcare-pro-security')}</p>
+          : <>
+            <p>{__('Saved roles', 'webcare-pro-security')} · {decision.record.roles.join(', ') || __('None', 'webcare-pro-security')}</p>
+            {decision.record.state === 'access' ? <>
+              <p>{__('This restores the saved access settings, including individual permissions. Confirm that each grant is appropriate. The profile and password stay unchanged.', 'webcare-pro-security')}</p>
+              <p>{__('Individual permissions', 'webcare-pro-security')} · {decision.record.direct_grants}</p>
+            </> : <p>{__('This recreates the core profile and eligible roles. Verify the owner and reset their password in WordPress Users. Sessions, individual grants and third-party settings stay excluded. Posts keep their current author.', 'webcare-pro-security')}</p>}
+          </>}
+      </>} />}
+  </section>;
+}

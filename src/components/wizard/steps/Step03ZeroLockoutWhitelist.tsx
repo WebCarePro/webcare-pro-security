@@ -1,7 +1,7 @@
-﻿import React, { useState } from 'react';
+import React, { useState } from 'react';
+import { __ } from '@wordpress/i18n';
 import { copyToClipboard } from '../../../utils/clipboard';
 import {
-  UserCheck,
   ShieldCheck,
   Plus,
   Trash2,
@@ -46,7 +46,7 @@ const isValidIpOrCidr = (candidate: string): boolean => {
     if (!octetsValid) return false;
     if (maskStr !== null) {
       const prefix = Number(maskStr);
-      return prefix >= 0 && prefix <= 32;
+      return prefix > 0 && prefix <= 32;
     }
     return true;
   }
@@ -55,7 +55,7 @@ const isValidIpOrCidr = (candidate: string): boolean => {
   if ((ip.match(/:/g) || []).length >= 2 && /^[0-9a-fA-F:]+(\.\d{1,3}){0,3}$/.test(ip)) {
     if (maskStr !== null) {
       const prefix = Number(maskStr);
-      return prefix >= 0 && prefix <= 128;
+      return prefix > 0 && prefix <= 128;
     }
     return true;
   }
@@ -78,8 +78,8 @@ export const Step03ZeroLockoutWhitelist: React.FC<Step03Props> = ({
   const [copiedSnippet, setCopiedSnippet] = useState(false);
   const [ipError, setIpError] = useState('');
 
-  const clientIp = status?.client_ip || '127.0.0.1';
-  const supportCode = status?.support_code || '#WEBCARE-SAFE';
+  const clientIp = status?.client_ip || '';
+  const disabled = savingWhitelist || !status?.whitelist_snapshot;
   const isOwnerSaved = !!status?.is_whitelisted;
 
   const handleToggleOwnerIp = async (nextChecked: boolean) => {
@@ -113,11 +113,10 @@ export const Step03ZeroLockoutWhitelist: React.FC<Step03Props> = ({
         setIpError('Your current detected IP is already protected by the Owner IP toggle above.');
         return;
       }
-      setWhitelistIp(true);
-      setNewIp('');
-      setNewLabel('');
-      if (onPersistWhitelist) {
-        await onPersistWhitelist(true, ipWhitelistEntries);
+      if (!onPersistWhitelist || await onPersistWhitelist(true, ipWhitelistEntries)) {
+        setWhitelistIp(true);
+        setNewIp('');
+        setNewLabel('');
       }
       return;
     }
@@ -177,15 +176,8 @@ export const Step03ZeroLockoutWhitelist: React.FC<Step03Props> = ({
     <div className="webcare-wizard-step-container" style={{ display: 'flex', flexDirection: 'column', gap: '24px', width: '100%', minWidth: 0, boxSizing: 'border-box' }}>
       {/* Step Header */}
       <div>
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '4px 10px', borderRadius: '20px', background: 'rgba(16, 185, 129, 0.1)', color: '#059669', fontSize: '12px', fontWeight: 700, marginBottom: '12px' }}>
-          <UserCheck size={14} /> Phase 1: Environment Telemetry &amp; Foundation
-        </div>
-        <h1 style={{ margin: '0 0 10px 0', fontSize: '24px', fontWeight: 800, color: 'var(--webcare-text-title, #0f172a)' }}>
-          Account recovery and trusted IPs
-        </h1>
-        <p style={{ fontSize: '14px', lineHeight: 1.6, color: 'var(--webcare-text-secondary, #475569)', margin: 0 }}>
-          Keep another way to sign in before changing access rules. An IP exception can reduce interruptions, but a network change may affect access.
-        </p>
+        <h2>{__('Account recovery and trusted IPs', 'webcare-pro-security')}</h2>
+        <p>{__('Keep another way to sign in before changing access rules. A trusted address can reduce interruptions, but your network address may change.', 'webcare-pro-security')}</p>
       </div>
 
       {/* 1-Click Current IP Whitelist Card */}
@@ -197,10 +189,10 @@ export const Step03ZeroLockoutWhitelist: React.FC<Step03Props> = ({
             </div>
             <div>
               <div style={{ fontSize: '15px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
-                Detected Administrator IP: <code style={{ color: 'var(--webcare-primary, #4f46e5)', fontSize: '14px' }}>{clientIp}</code>
+                {__('Detected address', 'webcare-pro-security')} <code style={{ color: 'var(--webcare-action-text)', fontSize: '14px' }}><bdi>{clientIp || '—'}</bdi></code>
               </div>
               <div style={{ fontSize: '12px', color: 'var(--webcare-text-secondary, #475569)', marginTop: '4px' }}>
-                Automatically bypasses all rate limiting, 404 traps, country blocking, and honeypot inspection for this workstation.
+                {__('This exception can also affect others on a shared address. Save only an address you control. Switch it off here to remove the exception.', 'webcare-pro-security')}
               </div>
             </div>
           </div>
@@ -222,14 +214,14 @@ export const Step03ZeroLockoutWhitelist: React.FC<Step03Props> = ({
               <input
                 type="checkbox"
                 checked={whitelistIp}
-                disabled={savingWhitelist}
+                disabled={disabled || !clientIp}
                 onChange={(e) => {
                   void handleToggleOwnerIp(e.target.checked);
                 }}
                 style={{ accentColor: 'var(--webcare-primary, #4f46e5)' }}
               />
               <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
-                Whitelist My Current IP
+                {__('Allow my current address now', 'webcare-pro-security')}
               </span>
             </label>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
@@ -239,15 +231,11 @@ export const Step03ZeroLockoutWhitelist: React.FC<Step03Props> = ({
                 </span>
               ) : isOwnerSaved ? (
                 <span className="webcare-badge-pill webcare-badge-clean" style={{ fontSize: '11px', padding: '2px 8px' }}>
-                  ✓ Saved in Firewall Rules
-                </span>
-              ) : whitelistIp ? (
-                <span className="webcare-badge-pill webcare-badge-warn" style={{ fontSize: '11px', padding: '2px 8px' }}>
-                  Will save on Next Step (or toggle)
+                  {__('In the saved list', 'webcare-pro-security')}
                 </span>
               ) : null}
               {whitelistSaveNotice && !savingWhitelist && (
-                <span
+                <span role={whitelistSaveNotice.type === 'error' ? 'alert' : 'status'}
                   className={`webcare-badge-pill ${whitelistSaveNotice.type === 'error' ? 'webcare-badge-critical' : 'webcare-badge-clean'}`}
                   style={{ fontSize: '11px', padding: '2px 8px' }}
                 >
@@ -264,10 +252,10 @@ export const Step03ZeroLockoutWhitelist: React.FC<Step03Props> = ({
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
           <div>
             <div style={{ fontSize: '14px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
-              Additional Developer IPs &amp; Office CIDR Blocks
+              {__('Additional trusted addresses', 'webcare-pro-security')}
             </div>
             <div style={{ fontSize: '12px', color: 'var(--webcare-text-secondary, #475569)', marginTop: '2px' }}>
-              Add team members, agency static IPs, or office subnets (supports IPv4, IPv6, and CIDR ranges like <code>198.51.100.0/24</code>).
+              {__('Each entry takes effect when you add it. Use the smallest range you need. Remove it here when you finish.', 'webcare-pro-security')}
             </div>
           </div>
         </div>
@@ -276,7 +264,9 @@ export const Step03ZeroLockoutWhitelist: React.FC<Step03Props> = ({
         <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginBottom: '16px' }}>
           <input
             type="text"
-            placeholder="IP Address or CIDR (e.g. 203.0.113.5 or 198.51.100.0/24)"
+            aria-label={__('Address or CIDR range', 'webcare-pro-security')}
+            disabled={disabled}
+            placeholder="192.0.2.1"
             value={newIp}
             onChange={(e) => setNewIp(e.target.value)}
             className="webcare-firewall-input"
@@ -284,7 +274,9 @@ export const Step03ZeroLockoutWhitelist: React.FC<Step03Props> = ({
           />
           <input
             type="text"
-            placeholder="Label (e.g. Lead Dev Office, VPN)"
+            aria-label={__('Address label', 'webcare-pro-security')}
+            placeholder={__('Address label', 'webcare-pro-security')}
+            maxLength={60} disabled={disabled}
             value={newLabel}
             onChange={(e) => setNewLabel(e.target.value)}
             className="webcare-firewall-input"
@@ -292,6 +284,7 @@ export const Step03ZeroLockoutWhitelist: React.FC<Step03Props> = ({
           />
           <button
             type="button"
+            disabled={disabled || !newIp.trim()}
             onClick={handleAddEntry}
             className="webcare-btn-primary"
             style={{
@@ -308,7 +301,7 @@ export const Step03ZeroLockoutWhitelist: React.FC<Step03Props> = ({
               border: 'none'
             }}
           >
-            <Plus size={15} /> Add Whitelist
+            <Plus size={15} /> {__('Add address', 'webcare-pro-security')}
           </button>
         </div>
 
@@ -321,7 +314,7 @@ export const Step03ZeroLockoutWhitelist: React.FC<Step03Props> = ({
         {/* Whitelist Entries List */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
           {ipWhitelistEntries.length === 0 ? (
-            <div style={{ padding: '14px', borderRadius: '8px', background: 'var(--webcare-bg-elevated, #f8fafc)', fontSize: '12px', color: 'var(--webcare-text-muted, #64748b)', textAlign: 'center' }}>
+            <div className="webcare-firewall-rule-card" style={{ padding: '14px', fontSize: '13px', color: 'var(--webcare-text-secondary)', textAlign: 'center' }}>
               No custom whitelist entries added yet. Your detected IP is protected above.
             </div>
           ) : (
@@ -358,7 +351,8 @@ export const Step03ZeroLockoutWhitelist: React.FC<Step03Props> = ({
                     display: 'flex',
                     alignItems: 'center'
                   }}
-                  title="Remove from Whitelist"
+                  disabled={disabled}
+                  aria-label={__('Remove address', 'webcare-pro-security') + ' ' + item.ip}
                 >
                   <Trash2 size={15} />
                 </button>
@@ -369,18 +363,15 @@ export const Step03ZeroLockoutWhitelist: React.FC<Step03Props> = ({
       </div>
 
       {/* Emergency Rescue Kit & Support Code */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '14px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: '14px' }}>
         {/* Support Code Card */}
         <div style={{ padding: '16px', borderRadius: '12px', background: 'var(--webcare-bg-elevated, #f8fafc)', border: '1px solid var(--webcare-border, #e2e8f0)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)', marginBottom: '6px' }}>
             <Key size={16} color="var(--webcare-primary, #4f46e5)" />
-            Customer Support Emergency Unlock Code
+            {__('Help someone who was blocked', 'webcare-pro-security')}
           </div>
           <div style={{ fontSize: '12px', color: 'var(--webcare-text-secondary, #475569)', lineHeight: 1.5, marginBottom: '10px' }}>
-            If a customer ever encounters an accidental block, they can share this unique security token with you to instantly locate and unblock their session:
-          </div>
-          <div style={{ padding: '8px 12px', borderRadius: '6px', background: 'var(--webcare-bg-panel, #ffffff)', border: '1px solid var(--webcare-border, #cbd5e1)', fontFamily: 'monospace', fontSize: '14px', fontWeight: 800, color: 'var(--webcare-primary, #4f46e5)', display: 'inline-block' }}>
-            {supportCode}
+            {__('Ask for the reference on the block page. Find the request under Activity and verify the details before allowing it. A reference alone cannot unlock an account.', 'webcare-pro-security')}
           </div>
         </div>
 
@@ -400,7 +391,7 @@ export const Step03ZeroLockoutWhitelist: React.FC<Step03Props> = ({
                 gap: '4px',
                 fontSize: '11px',
                 fontWeight: 600,
-                color: copiedSnippet ? '#059669' : 'var(--webcare-primary, #4f46e5)',
+                color: 'var(--webcare-action-text)',
                 background: 'none',
                 border: 'none',
                 cursor: 'pointer'
@@ -411,7 +402,7 @@ export const Step03ZeroLockoutWhitelist: React.FC<Step03Props> = ({
             </button>
           </div>
           <div style={{ fontSize: '12px', color: 'var(--webcare-text-secondary, #475569)', lineHeight: 1.5, marginBottom: '10px' }}>
-            In the impossible event that all administrative credentials are lost, placing this constant in <code>wp-config.php</code> immediately mutes all WAF filters:
+            {__('For temporary recovery with hosting access, back up wp-config.php before adding this line. It pauses the plugin’s runtime firewall checks. It cannot reset a password or remove server and edge rules. Remove the line after you regain access.', 'webcare-pro-security')}
           </div>
           <div style={{ padding: '8px 12px', borderRadius: '6px', background: 'var(--webcare-bg-panel, #ffffff)', border: '1px solid var(--webcare-border, #cbd5e1)', fontFamily: 'monospace', fontSize: '11px', color: 'var(--webcare-text-title, #0f172a)' }}>
             define('WEBCAREPROSCAN_DISABLE_WAF', true);

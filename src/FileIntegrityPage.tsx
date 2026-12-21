@@ -1,3 +1,5 @@
+import { useWebCareRoute } from './hooks/useWebCareRoute';
+import { navigateToRoute } from './utils/routeRegistry';
 import { reinstallGuidance } from './utils/reinstallGuidance';
 import { useState, useEffect, useRef, Fragment } from '@wordpress/element';
 import { copyToClipboard } from './utils/clipboard';
@@ -188,65 +190,9 @@ export default function FileIntegrityPage({ apiRequest, initialFilePath, initial
   const [integrityFilter, setIntegrityFilter] = useState<'all' | 'high_risk' | 'altered' | 'pristine' | 'unverified'>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
-  const getStartingTab = (): 'fim' | 'permissions' => {
-    try {
-      const urlParams = new URLSearchParams(window.location.search);
-      const section = urlParams.get('section') || urlParams.get('subtab');
-      if (section === 'permissions') return 'permissions';
-      if (section === 'checksums' || section === 'fim') return 'fim';
-      const tabParam = urlParams.get('tab');
-      if (tabParam === 'permissions' || tabParam === 'fim' || tabParam === 'file-changes') {
-        return tabParam === 'permissions' ? 'permissions' : 'fim';
-      }
-    } catch (e) {}
-    return initialSubTab;
-  };
-
-  const [activeTab, setActiveTab] = useState<'fim' | 'permissions'>(getStartingTab);
-
-  const handleTabChange = (tab: 'fim' | 'permissions') => {
-    setActiveTab(tab);
-    const sectionName = tab === 'fim' ? 'checksums' : 'permissions';
-    if (onSubTabChange) {
-      onSubTabChange(tab);
-    } else {
-      try {
-        const url = new URL(window.location.href);
-        const currentPage = url.searchParams.get('page') || '';
-        if (currentPage === 'webcare-pro-scanner') {
-          url.searchParams.set('tab', 'file-changes');
-          url.searchParams.set('section', sectionName);
-        } else {
-          url.searchParams.set('tab', tab);
-        }
-        url.searchParams.delete('subtab');
-        window.history.pushState({ tab, section: sectionName }, '', url.toString());
-      } catch (e) {}
-    }
-  };
-
-  useEffect(() => {
-    if (initialSubTab && initialSubTab !== activeTab) {
-      setActiveTab(initialSubTab);
-    }
-  }, [initialSubTab]);
-
-  useEffect(() => {
-    const handlePopState = () => {
-      try {
-        const urlParams = new URLSearchParams(window.location.search);
-        const section = urlParams.get('section') || urlParams.get('subtab');
-        const tab = urlParams.get('tab');
-        if (section === 'permissions' || tab === 'permissions') {
-          setActiveTab('permissions');
-        } else {
-          setActiveTab('fim');
-        }
-      } catch (e) {}
-    };
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
-  }, []);
+  const activeTab = useWebCareRoute().section === 'permissions' ? 'permissions' : 'fim';
+  const handleTabChange = (tab: 'fim' | 'permissions') =>
+    navigateToRoute('webcare-pro-scanner', 'file-changes', tab === 'fim' ? 'checksums' : tab);
 
   // Vault FIM Baseline State
   const [vaultStatus, setVaultStatus] = useState<FimVaultStatus | null>(null);

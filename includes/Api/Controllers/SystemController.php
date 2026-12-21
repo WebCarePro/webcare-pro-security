@@ -6,6 +6,7 @@ namespace WebCareProScanner\Api\Controllers;
 use WebCareProScanner\Reports\IncidentReportEngine;
 use WebCareProScanner\Scan\ScanLock;
 use WebCareProScanner\System\ServerInfo;
+use WebCareProScanner\System\WizardProgress;
 use WebCareProScanner\Backup\DatabaseBackup;
 use WebCareProScanner\Api\ScannerRoutes;
 
@@ -199,12 +200,6 @@ final class SystemController extends AbstractApiController {
             'permission_callback' => $permission,
         ]);
 
-        register_rest_route($namespace, '/hardening/apply-preset', [
-            'methods'             => 'POST',
-            'callback'            => [self::class, 'apply_hardening_preset'],
-            'permission_callback' => $permission,
-        ]);
-
         register_rest_route($namespace, '/site-advisor', [
             'methods'             => 'GET',
             'callback'            => [self::class, 'get_site_advisor_evaluation'],
@@ -224,7 +219,7 @@ final class SystemController extends AbstractApiController {
         ]);
 
         register_rest_route($namespace, '/reports/incident-response', [
-            'methods'             => 'GET',
+            'methods'             => 'POST',
             'callback'            => [self::class, 'get_incident_report'],
             'permission_callback' => $permission,
         ]);
@@ -256,30 +251,6 @@ final class SystemController extends AbstractApiController {
         register_rest_route($namespace, '/notifications/test-event', [
             'methods'             => 'POST',
             'callback'            => [self::class, 'test_notification_event'],
-            'permission_callback' => $permission,
-        ]);
-
-        register_rest_route($namespace, '/vault/status', [
-            'methods'             => 'GET',
-            'callback'            => [self::class, 'get_vault_status'],
-            'permission_callback' => $permission,
-        ]);
-
-        register_rest_route($namespace, '/vault/rotate-key', [
-            'methods'             => 'POST',
-            'callback'            => [self::class, 'rotate_vault_key'],
-            'permission_callback' => $permission,
-        ]);
-
-        register_rest_route($namespace, '/vault/rollback-rotation', [
-            'methods'             => 'POST',
-            'callback'            => [self::class, 'rollback_vault_rotation'],
-            'permission_callback' => $permission,
-        ]);
-
-        register_rest_route($namespace, '/vault/reset-rotation', [
-            'methods'             => 'POST',
-            'callback'            => [self::class, 'reset_vault_rotation'],
             'permission_callback' => $permission,
         ]);
 
@@ -402,13 +373,6 @@ final class SystemController extends AbstractApiController {
             'callback'            => [self::class, 'export_diagnostic_bundle'],
             'permission_callback' => $permission,
         ]);
-
-        register_rest_route($namespace, '/system/safe-mode', [
-            'methods'             => 'POST',
-            'callback'            => [self::class, 'toggle_safe_mode'],
-            'permission_callback' => $permission,
-        ]);
-
     }
 
     /**
@@ -496,8 +460,8 @@ final class SystemController extends AbstractApiController {
             ], 403);
         }
 
-        global $wpdb;
-        if (!($wpdb instanceof \wpdb) || empty($wpdb->options) || !is_string($wpdb->options)) {
+        $wpdb = $GLOBALS['wpdb'] ?? null;
+        if (!is_object($wpdb) || empty($wpdb->options) || !is_string($wpdb->options) || !$wpdb instanceof \wpdb) {
             return new \WP_REST_Response([
                 'success' => false,
                 'code'    => 'invalid_options_table',
@@ -588,7 +552,7 @@ final class SystemController extends AbstractApiController {
     }
 
     /**
-     * Apply a 1-click WebCare Pro compatibility fix and return the refreshed conflict report.
+     * Apply a reviewed WebCare Pro change to the settings version shown to the owner.
      */
     public static function fix_conflict_check(\WP_REST_Request $request): \WP_REST_Response {
         if (!current_user_can('manage_options')) {
@@ -607,47 +571,20 @@ final class SystemController extends AbstractApiController {
         }
 
         $params = $request->get_json_params();
-        if (!is_array($params) || empty($params)) {
-            $params = $request->get_params();
-        }
-        $fix_action = sanitize_key((string) ($params['fix_action'] ?? ($params['action'] ?? '')));
-        if ($fix_action === '') {
+        $fix_action = is_array($params) && is_string($params['fix_action'] ?? null) ? sanitize_key($params['fix_action']) : '';
+        $expected = self::expected_settings_revision($request);
+        if ($fix_action === '' || $expected === null || $expected < 0) {
             return new \WP_REST_Response([
                 'success' => false,
-                'code'    => 'missing_fix_action',
-                'message' => __('Compatibility fix action is required.', 'webcare-pro-security'),
+                'code'    => 'missing_compatibility_review',
+                'message' => __('Choose a suggested change and review the saved settings first.', 'webcare-pro-security'),
             ], 400);
         }
 
-        $res    = \WebCareProScanner\System\PluginConflictChecker::apply_fix($fix_action);
+        $res    = \WebCareProScanner\System\PluginConflictChecker::apply_fix($fix_action, $expected);
         $status = !empty($res['success']) ? 200 : ((int) ($res['status'] ?? 500));
         unset($res['status']);
         return new \WP_REST_Response($res, $status);
-    }
-
-    /**
-     * Toggle 15-Minute Safe Mode (Observe-Only Pause or Immediate Resume).
-     */
-    public static function toggle_safe_mode(\WP_REST_Request $request): \WP_REST_Response {
-        $action = sanitize_key((string) ($request->get_param('action') ?? 'pause'));
-        if (!class_exists(\WebCareProScanner\Firewall\RescueAssistantManager::class)) {
-            return new \WP_REST_Response(['success' => false, 'message' => __('Rescue assistant manager not available.', 'webcare-pro-security')], 500);
-        }
-
-        if ($action === 'resume') {
-            $result = \WebCareProScanner\Firewall\RescueAssistantManager::resume_strict_firewall();
-        } else {
-            $result = \WebCareProScanner\Firewall\RescueAssistantManager::pause_strict_firewall_15m();
-            if (is_wp_error($result)) {
-                return new \WP_REST_Response([
-                    'success' => false,
-                    'message' => $result->get_error_message(),
-                    'code'    => $result->get_error_code(),
-                ], 403);
-            }
-        }
-
-        return new \WP_REST_Response($result, 200);
     }
 
     /**
@@ -674,40 +611,9 @@ final class SystemController extends AbstractApiController {
             $archetype = 'membership';
         }
 
-        $waf_settings = get_option('webcareproscan_waf_settings', []);
-        if (!is_array($waf_settings)) {
-            $waf_settings = [];
-        }
-
         $global_settings = class_exists('\WebCareProScanner\System\SettingsManager')
             ? \WebCareProScanner\System\SettingsManager::get_settings()
             : [];
-
-        $current_whitelist = trim((string) ($global_settings['waf_whitelisted_ips'] ?? ''));
-        $whitelist_lines   = array_values(array_filter(array_map('trim', explode("\n", str_replace("\r", '', $current_whitelist)))));
-        $is_whitelisted    = in_array($client_ip, $whitelist_lines, true);
-
-        $all_whitelisted = class_exists('\WebCareProScanner\Firewall\FirewallEngine')
-            ? \WebCareProScanner\Firewall\FirewallEngine::get_all_whitelisted_ips()
-            : [];
-        $ip_whitelist_entries = [];
-        foreach ($all_whitelisted as $wl_item) {
-            if (!is_array($wl_item) || empty($wl_item['ip'])) {
-                continue;
-            }
-            $wl_ip = trim((string) $wl_item['ip']);
-            if ($wl_ip === '' || $wl_ip === $client_ip) {
-                continue;
-            }
-            $ip_whitelist_entries[] = [
-                'ip'         => $wl_ip,
-                'label'      => (string) ($wl_item['reason'] ?? __('Allowlisted Address', 'webcare-pro-security')),
-                'created_at' => (string) ($wl_item['added_at'] ?? ''),
-            ];
-        }
-
-        $uid = get_current_user_id();
-        $support_code = '#WEBCARE-' . strtoupper(substr(md5((string) $uid . wp_salt('auth')), 0, 4));
 
         $site_host = wp_parse_url(home_url(), PHP_URL_HOST) ?: '';
         $root_domain = class_exists('\WebCareProScanner\Cloudflare\CloudflareService')
@@ -772,9 +678,7 @@ final class SystemController extends AbstractApiController {
         if (class_exists('\\WebCareProScanner\\Firewall\\CAF\\AdaptiveFirewallAdvisor')) {
             $advisor = new \WebCareProScanner\Firewall\CAF\AdaptiveFirewallAdvisor();
             $snapshot_obj = $advisor->capture_stack_snapshot();
-            if (method_exists($snapshot_obj, 'to_array')) {
-                $stack_snapshot = $snapshot_obj->to_array();
-            }
+            $stack_snapshot = $snapshot_obj->to_array();
             $rec_matrix = $advisor->get_recommendations_matrix($snapshot_obj);
             $caf_status['active_profile']      = $rec_matrix['current_profile'] ?? 'balanced';
             $caf_status['recommended_profile'] = $rec_matrix['recommended_profile'] ?? 'balanced';
@@ -842,18 +746,8 @@ final class SystemController extends AbstractApiController {
             }
         }
 
-        $all_settings = \WebCareProScanner\System\SettingsManager::get_settings();
-        $ev = is_array($all_settings['notification_events'] ?? null) ? $all_settings['notification_events'] : [];
-        $notification_settings = [
-            'email_recipient'         => $all_settings['alert_emails'] ?: get_option('admin_email', ''),
-            'notify_critical'         => !empty($ev['scan_threats_found']['email']) || !empty($ev['scan_threats_found']['webhook']),
-            'notify_logins'           => !empty($ev['auth_admin_login']['email']) || !empty($ev['auth_admin_login']['webhook']),
-            'notify_panic'            => !empty($ev['containment_mode_activated']['email']) || !empty($ev['containment_mode_activated']['webhook']),
-            'notify_waf_lockout_spike'=> !empty($ev['waf_block_surge']['email']) || !empty($ev['waf_block_surge']['webhook']),
-            'notify_plugin_vulns'     => !empty($ev['vuln_plugin_theme_cve']['email']) || !empty($ev['vuln_plugin_theme_cve']['webhook']),
-            'weekly_digest_enabled'   => !empty($ev['weekly_peace_of_mind_digest']['email']) || !empty($ev['weekly_peace_of_mind_digest']['webhook']),
-        ];
-
+        $waf_settings['waf_enabled'] = !empty($global_settings['waf_enabled']);
+        $waf_settings['waf_mode'] = $global_settings['waf_mode'] ?? 'disabled';
         // Strip all Vaulted credentials & secret tokens via centralized UI masker
         $safe_settings = \WebCareProScanner\System\SettingsManager::get_settings_for_ui($global_settings);
 
@@ -955,7 +849,7 @@ final class SystemController extends AbstractApiController {
                 'name'     => 'Zend OPcache',
                 'tier'     => 'runtime',
                 'loaded'   => extension_loaded('Zend OPcache'),
-                'purpose'  => __('High-performance bytecode caching for 0ms Pre-Boot WAF', 'webcare-pro-security'),
+                'purpose'  => __('Bytecode caching for the early firewall', 'webcare-pro-security'),
                 'pkg_deb'  => "php{$php_ver}-opcache",
                 'pkg_rpm'  => 'php-opcache',
             ],
@@ -973,12 +867,8 @@ final class SystemController extends AbstractApiController {
                 } elseif ($ext['tier'] === 'recommended') {
                     $missing_recommended[] = $ext['name'];
                 }
-                if (!empty($ext['pkg_deb'])) {
-                    $missing_deb[] = $ext['pkg_deb'];
-                }
-                if (!empty($ext['pkg_rpm'])) {
-                    $missing_rpm[] = $ext['pkg_rpm'];
-                }
+                $missing_deb[] = $ext['pkg_deb'];
+                $missing_rpm[] = $ext['pkg_rpm'];
             }
         }
 
@@ -1049,22 +939,26 @@ final class SystemController extends AbstractApiController {
             'off'      => count(array_filter($modular_rules, fn($r) => ($r['current_mode'] ?? '') === 'off')),
         ];
 
+        $allowlist = self::get_canonical_wizard_whitelist_payload($client_ip);
+        $progress = WizardProgress::read();
         return new \WP_REST_Response([
             'success'               => true,
             'client_ip'             => $client_ip,
-            'is_whitelisted'        => $is_whitelisted,
-            'ip_whitelist'          => $ip_whitelist_entries,
+            'is_whitelisted'        => $allowlist['is_whitelisted'],
+            'ip_whitelist'          => $allowlist['ip_whitelist'],
+            'whitelist_snapshot'    => $allowlist['whitelist_snapshot'],
             'is_cloudflare_active'  => $is_cloudflare,
             'cf_ray'                => $cf_ray,
-            'admin_email'           => get_option('admin_email'),
             'site_name'             => get_bloginfo('name'),
             'site_domain'           => $site_host,
             'root_domain'           => $root_domain,
             'detected_archetype'    => $archetype,
             'wizard_completed'      => (bool) get_option('webcareproscan_wizard_completed', false),
-            'wizard_current_step'   => (int) get_option('webcareproscan_wizard_current_step', 1),
-            'wizard_mode'           => (string) get_option('webcareproscan_wizard_mode', 'developer'),
-            'support_code'          => $support_code,
+            'wizard_current_step'   => $progress['next'],
+            'wizard_mode'           => $progress['mode'],
+            'wizard_revision'       => $progress['revision'],
+            'privacy_strict_local_mode' => \WebCareProScanner\Core\PrivacyGate::is_strict_local_mode($global_settings),
+            'wizard_saved_steps'    => $progress['saved'],
             'waf_settings'          => $waf_settings,
             'server_info'           => $server_info,
             'active_plugin_slugs'   => $active_plugin_slugs,
@@ -1079,7 +973,6 @@ final class SystemController extends AbstractApiController {
             'affiliate_telemetry'   => $affiliate_telemetry,
             'caf_status'            => $caf_status,
             'capability_profile'    => $capability_profile,
-            'notification_settings' => $notification_settings,
             'php_extension_gate'    => $php_extension_gate,
             'modular_vault_summary' => $modular_vault_summary,
             'modular_rules_summary' => $modular_rules_summary,
@@ -1116,7 +1009,7 @@ final class SystemController extends AbstractApiController {
     /**
      * Build Step 4 whitelist response arrays directly from canonical firewall storage.
      *
-     * @return array{is_whitelisted: bool, ip_whitelist: array<int, array<string, string>>, waf_whitelisted_ips: string}
+     * @return array{is_whitelisted: bool, ip_whitelist: array<int, array<string, string>>, waf_whitelisted_ips: string, whitelist_snapshot: string}
      */
     private static function get_canonical_wizard_whitelist_payload(string $client_ip): array {
         $settings    = class_exists('\WebCareProScanner\System\SettingsManager') ? \WebCareProScanner\System\SettingsManager::get_settings() : [];
@@ -1145,18 +1038,41 @@ final class SystemController extends AbstractApiController {
             'is_whitelisted'      => $is_owner_in,
             'ip_whitelist'        => $entries,
             'waf_whitelisted_ips' => $raw_text,
+            'whitelist_snapshot' => hash('sha256', (string) wp_json_encode([$client_ip, $raw_text, $entries])),
         ];
     }
 
     /**
-     * Atomic save handler for Onboarding Quickstart settings.
+     * Validate setup choices and acknowledge progress only after persistence succeeds.
      *
      * @param \WP_REST_Request $request
-     * @return \WP_REST_Response
+     * @return \WP_REST_Response|\WP_Error
      */
-    public static function save_wizard_settings(\WP_REST_Request $request) {
+    public static function save_wizard_settings(\WP_REST_Request $request): \WP_REST_Response|\WP_Error {
         $params = $request->get_json_params() ?: [];
-        $is_whitelist_only = !empty($params['whitelist_only']);
+        $is_whitelist_only = ($params['whitelist_only'] ?? false) === true;
+        if (!$is_whitelist_only && (array_key_exists('whitelist_ip', $params) || array_key_exists('ip_whitelist_entries', $params))) {
+            return new \WP_Error('wizard_allowlist_separate', __('Save address exceptions separately from setup.', 'webcare-pro-security'), ['status' => 400]);
+        }
+        if ((array_key_exists('scan_schedule', $params) && !in_array($params['scan_schedule'], ['hourly', 'twicedaily', 'daily', 'weekly', 'manual'], true))
+            || (isset($params['archetype']) && !in_array($params['archetype'], ['ecommerce', 'membership', 'business', 'blog'], true))
+            || (isset($params['firewall_settings']['waf_mode']) && !in_array($params['firewall_settings']['waf_mode'], ['enabled', 'learning'], true))) {
+            return new \WP_Error('wizard_choice', __('Choose a valid profile, firewall mode and scan schedule.', 'webcare-pro-security'), ['status' => 400]);
+        }
+        $progress = null;
+        $final = false;
+        if (!$is_whitelist_only && (isset($params['wizard_mode']) || isset($params['current_step']))) {
+            $progress = WizardProgress::prepare($params);
+            if ($progress instanceof \WP_Error) {
+                return $progress;
+            }
+            $final = $params['is_intermediate_step'] === false;
+        }
+        $save_error = static fn(): \WP_Error => new \WP_Error(
+            'wizard_save_incomplete',
+            __('Setup could not confirm all changes. Your draft is still here. Check the saved settings before retrying.', 'webcare-pro-security'),
+            ['status' => 503]
+        );
 
         // Suppress fragmented option watcher entries so wizard produces 1 clean consolidated event
         if (class_exists('\\WebCareProScanner\\System\\WebCareActivityLogger')) {
@@ -1166,10 +1082,19 @@ final class SystemController extends AbstractApiController {
         try {
             // 1. Whitelist Owner IP & Multi-IP/CIDR Entries (canonical SettingsManager + FirewallEngine storage)
             $client_ip = \WebCareProScanner\Firewall\FirewallEngine::get_client_ip();
-            $has_whitelist_toggle = array_key_exists('whitelist_ip', $params);
-            $has_custom_entries   = array_key_exists('ip_whitelist_entries', $params) && is_array($params['ip_whitelist_entries']);
-
-            if ($has_whitelist_toggle || $has_custom_entries) {
+            if ($is_whitelist_only) {
+                $invalid = new \WP_Error('invalid_allowlist', __('Review the address list. Check for duplicates, invalid addresses or overly broad ranges.', 'webcare-pro-security'), ['status' => 400]);
+                if (!is_bool($params['whitelist_ip'] ?? null) || !is_array($params['ip_whitelist_entries'] ?? null)
+                    || !array_is_list($params['ip_whitelist_entries']) || count($params['ip_whitelist_entries']) > 256
+                    || ($params['whitelist_ip'] && !filter_var($client_ip, FILTER_VALIDATE_IP))) {
+                    return $invalid;
+                }
+                $revision = \WebCareProScanner\System\SettingsManager::get_settings_revision();
+                $snapshot = self::get_canonical_wizard_whitelist_payload($client_ip);
+                if (!is_string($params['whitelist_snapshot'] ?? null)
+                    || !hash_equals($snapshot['whitelist_snapshot'], $params['whitelist_snapshot'])) {
+                    return new \WP_Error('allowlist_changed', __('Your address or the saved list changed. Reload before making another change.', 'webcare-pro-security'), ['status' => 409]);
+                }
                 $global_settings = class_exists('\WebCareProScanner\System\SettingsManager')
                     ? \WebCareProScanner\System\SettingsManager::get_settings()
                     : [];
@@ -1178,40 +1103,33 @@ final class SystemController extends AbstractApiController {
                 $existing_meta = \WebCareProScanner\Firewall\FirewallEngine::get_all_whitelist_meta();
 
                 $desired_map = [];
-                if ($has_custom_entries) {
-                    foreach ($params['ip_whitelist_entries'] as $entry) {
-                        if (!is_array($entry) || empty($entry['ip'])) {
-                            continue;
-                        }
-                        $cand = trim(sanitize_text_field((string) $entry['ip']));
-                        if (!self::is_valid_ip_or_cidr($cand)) {
-                            continue;
-                        }
-                        $label = trim(sanitize_text_field((string) ($entry['label'] ?? '')));
-                        $desired_map[$cand] = $label !== '' ? $label : __('Setup Studio Whitelist', 'webcare-pro-security');
+                foreach ($params['ip_whitelist_entries'] as $entry) {
+                    if (!is_array($entry) || !is_string($entry['ip'] ?? null) || !is_string($entry['label'] ?? '')) {
+                        return $invalid;
                     }
-                } else {
-                    foreach ($existing_ips as $old_ip) {
-                        if ($old_ip === $client_ip) {
-                            continue;
-                        }
-                        $desired_map[$old_ip] = (string) ($existing_meta[$old_ip]['reason'] ?? __('Trusted access policy approved by administrator', 'webcare-pro-security'));
+                    $cand = trim($entry['ip']);
+                    if ($cand === $client_ip || isset($desired_map[$cand]) || !self::is_valid_ip_or_cidr($cand)
+                        || (str_contains($cand, '/') && (int) explode('/', $cand, 2)[1] === 0)
+                        || strlen($entry['label'] ?? '') > 250) {
+                        return $invalid;
                     }
+                    $label = trim(sanitize_text_field($entry['label'] ?? ''));
+                    $desired_map[$cand] = $label !== '' ? $label : __('Setup address exception', 'webcare-pro-security');
                 }
-
-                if ($has_whitelist_toggle) {
-                    if (!empty($params['whitelist_ip']) && self::is_valid_ip_or_cidr($client_ip)) {
-                        $desired_map[$client_ip] = $desired_map[$client_ip]
-                            ?? (string) ($existing_meta[$client_ip]['reason'] ?? __('Administrator IP exception (Setup Studio)', 'webcare-pro-security'));
-                    }
-                } elseif (in_array($client_ip, $existing_ips, true)) {
+                if ($params['whitelist_ip']) {
                     $desired_map[$client_ip] = (string) ($existing_meta[$client_ip]['reason'] ?? __('Administrator IP exception (Setup Studio)', 'webcare-pro-security'));
                 }
 
                 $new_ip_lines = array_keys($desired_map);
                 $current_user = wp_get_current_user();
-                $admin_user   = ($current_user && $current_user->exists()) ? (string) $current_user->user_login : 'admin';
+                $admin_user   = $current_user->exists() ? (string) $current_user->user_login : 'admin';
                 $now          = time();
+
+                if (\WebCareProScanner\System\SettingsManager::save_settings_at_revision([
+                    'waf_whitelisted_ips' => implode("\n", $new_ip_lines),
+                ], $revision) === false) {
+                    return $save_error();
+                }
 
                 foreach ($existing_ips as $prev_ip) {
                     if (!array_key_exists($prev_ip, $desired_map)) {
@@ -1237,15 +1155,11 @@ final class SystemController extends AbstractApiController {
                     }
                 }
 
-                if (class_exists('\WebCareProScanner\System\SettingsManager')) {
-                    \WebCareProScanner\System\SettingsManager::save_settings([
-                        'waf_whitelisted_ips' => implode("\n", $new_ip_lines),
-                    ]);
-                }
-            }
-
-            if ($is_whitelist_only) {
                 $wl_payload = self::get_canonical_wizard_whitelist_payload($client_ip);
+                if ($wl_payload['waf_whitelisted_ips'] !== implode("\n", $new_ip_lines)
+                    || $wl_payload['is_whitelisted'] !== $params['whitelist_ip']) {
+                    return $save_error();
+                }
                 return new \WP_REST_Response(array_merge([
                     'success' => true,
                     'message' => __('IP whitelist synchronized with Firewall Rules.', 'webcare-pro-security'),
@@ -1255,6 +1169,9 @@ final class SystemController extends AbstractApiController {
             // 2. Archetype & Profile
             $archetype = sanitize_key($params['archetype'] ?? 'business');
             update_option('webcareproscan_site_archetype', $archetype, false);
+            if (get_option('webcareproscan_site_archetype') !== $archetype) {
+                return $save_error();
+            }
 
             // 3. Firewall Toggles & Archetype Smart Rules
             $waf_settings = get_option('webcareproscan_waf_settings', []);
@@ -1267,7 +1184,7 @@ final class SystemController extends AbstractApiController {
                 $fs = $params['firewall_settings'];
 
                 $bool_waf_keys = [
-                    'waf_enabled', 'waf_learning_mode', 'waf_block_uploads_exec',
+                    'waf_block_uploads_exec',
                     'waf_enable_brute_force_shield', 'waf_enable_virtual_patching',
                     'waf_block_bad_bots', 'waf_rasp_enabled', 'waf_allow_seo_bots',
                     'waf_caf_block_inactive_plugins', 'waf_caf_lock_dormant_rest',
@@ -1353,6 +1270,9 @@ final class SystemController extends AbstractApiController {
                     }
                 }
                 update_option('webcareproscan_waf_settings', $waf_settings, false);
+                if (get_option('webcareproscan_waf_settings') !== $waf_settings) {
+                    return $save_error();
+                }
 
                 // Map high-level wizard switches to exact SettingsManager keys
                 if (isset($fs['waf_block_uploads_exec'])) {
@@ -1375,14 +1295,18 @@ final class SystemController extends AbstractApiController {
                     $firewall_payload['waf_block_404_scanners'] = (bool) $fs['waf_block_bad_bots'];
                 }
 
-                // Passthrough any explicit settings keys passed
-                foreach ($fs as $k => $v) {
-                    $clean_k = sanitize_key($k);
-                    if (str_starts_with($clean_k, 'waf_') || str_starts_with($clean_k, 'form_') || str_starts_with($clean_k, 'login_') || str_starts_with($clean_k, 'cf_')) {
-                        if (is_bool($v) || is_numeric($v)) {
-                            $firewall_payload[$clean_k] = $v;
-                        }
+                // Keep wizard changes within the controls presented on screen.
+                foreach (array_merge($bool_waf_keys, array_keys($int_waf_keys)) as $key) {
+                    if (isset($fs[$key])) {
+                        $firewall_payload[$key] = $waf_settings[$key];
                     }
+                }
+                if (isset($fs['waf_mode'])) {
+                    $current = \WebCareProScanner\System\SettingsManager::get_settings();
+                    if (empty($current['waf_enabled']) || $current['waf_mode'] === 'disabled') {
+                        return new \WP_Error('wizard_firewall_off', __('Enable the firewall before changing its learning mode.', 'webcare-pro-security'), ['status' => 409]);
+                    }
+                    $firewall_payload['waf_mode'] = $fs['waf_mode'];
                 }
             }
 
@@ -1464,39 +1388,25 @@ final class SystemController extends AbstractApiController {
                             }
                         }
                     }
-                    \WebCareProScanner\Firewall\OutboundEgressFirewall::update_settings([
+                    $policy = [
                         'mode'                 => $mode,
                         'block_ssrf_metadata'  => !empty($es['block_ssrf_metadata']),
                         'block_exfil_webhooks' => !empty($es['block_exfil_webhooks']),
                         'block_suspicious_tld' => !empty($es['block_suspicious_tld']),
-                        'allowed_hosts'        => $allowed_hosts,
-                    ]);
-                }
-            }
-
-            // 5. Cloudflare Integration (if provided)
-            if (!empty($params['cloudflare']['api_token'])) {
-                $cf_token = sanitize_text_field($params['cloudflare']['api_token']);
-                $cf_zone  = !empty($params['cloudflare']['zone_id']) ? sanitize_text_field($params['cloudflare']['zone_id']) : '';
-
-                // If Zone ID is empty, attempt auto-detect via CloudflareService
-                if (empty($cf_zone) && class_exists('\WebCareProScanner\Cloudflare\CloudflareService')) {
-                    $verify = \WebCareProScanner\Cloudflare\CloudflareService::verify_zone(null, $cf_token);
-                    if (!empty($verify['success']) && !empty($verify['zone_id'])) {
-                        $cf_zone = $verify['zone_id'];
+                        'allowed_hosts'        => array_values(array_unique($allowed_hosts)),
+                    ];
+                    $existing = \WebCareProScanner\Firewall\OutboundEgressFirewall::get_settings();
+                    \WebCareProScanner\Firewall\OutboundEgressFirewall::update_settings($policy + $existing);
+                    $persisted = \WebCareProScanner\Firewall\OutboundEgressFirewall::get_settings();
+                    foreach ($policy as $name => $expected) {
+                        if (($persisted[$name] ?? null) !== $expected) {
+                            return $save_error();
+                        }
                     }
                 }
-
-                if (!empty($cf_zone)) {
-                    $firewall_payload['cloudflare_enabled']              = true;
-                    $firewall_payload['cloudflare_api_token']            = $cf_token;
-                    $firewall_payload['cloudflare_zone_id']              = $cf_zone;
-                }
-            } elseif (!empty($params['cloudflare']['zone_id'])) {
-                $firewall_payload['cloudflare_enabled']              = true;
-                $firewall_payload['cloudflare_zone_id']              = sanitize_text_field($params['cloudflare']['zone_id']);
             }
 
+            // Optional provider credentials are handled only by the explicit connection controls.
             // 6. Scheduled Scan Frequency & Advanced Engine Settings
             $advanced_payload = $firewall_payload;
 
@@ -1605,44 +1515,6 @@ final class SystemController extends AbstractApiController {
                     }
                 }
 
-                // AI Copilot settings
-                if (isset($adv['ai_enabled'])) {
-                    $advanced_payload['ai_enabled'] = (bool) $adv['ai_enabled'];
-                }
-                if (!empty($adv['ai_provider']) && in_array($adv['ai_provider'], ['openai', 'gemini', 'claude', 'wp_ai_connect', 'deepseek', 'openrouter'], true)) {
-                    $advanced_payload['ai_provider'] = $adv['ai_provider'];
-                }
-                if (!empty($adv['openai_api_key'])) {
-                    $advanced_payload['openai_api_key'] = sanitize_text_field($adv['openai_api_key']);
-                }
-                if (!empty($adv['gemini_api_key'])) {
-                    $advanced_payload['gemini_api_key'] = sanitize_text_field($adv['gemini_api_key']);
-                }
-                if (!empty($adv['claude_api_key'])) {
-                    $advanced_payload['claude_api_key'] = sanitize_text_field($adv['claude_api_key']);
-                }
-                if (!empty($adv['deepseek_api_key'])) {
-                    $advanced_payload['deepseek_api_key'] = sanitize_text_field($adv['deepseek_api_key']);
-                }
-                if (!empty($adv['openrouter_api_key'])) {
-                    $advanced_payload['openrouter_api_key'] = sanitize_text_field($adv['openrouter_api_key']);
-                }
-                if (!empty($adv['openai_model'])) {
-                    $advanced_payload['openai_model'] = sanitize_text_field($adv['openai_model']);
-                }
-                if (!empty($adv['gemini_model'])) {
-                    $advanced_payload['gemini_model'] = sanitize_text_field($adv['gemini_model']);
-                }
-                if (!empty($adv['claude_model'])) {
-                    $advanced_payload['claude_model'] = sanitize_text_field($adv['claude_model']);
-                }
-                if (!empty($adv['deepseek_model'])) {
-                    $advanced_payload['deepseek_model'] = sanitize_text_field($adv['deepseek_model']);
-                }
-                if (!empty($adv['openrouter_model'])) {
-                    $advanced_payload['openrouter_model'] = sanitize_text_field($adv['openrouter_model']);
-                }
-
                 // Trusted proxy IPs
                 if (isset($adv['trusted_proxy_ips'])) {
                     $advanced_payload['trusted_proxy_ips'] = sanitize_textarea_field((string) $adv['trusted_proxy_ips']);
@@ -1661,7 +1533,9 @@ final class SystemController extends AbstractApiController {
 
             // Save via SettingsManager
             if (!empty($advanced_payload) && class_exists('\\WebCareProScanner\\System\\SettingsManager')) {
-                \WebCareProScanner\System\SettingsManager::save_settings($advanced_payload);
+                if (\WebCareProScanner\System\SettingsManager::save_settings($advanced_payload) === false) {
+                    return $save_error();
+                }
             }
 
             // Sync ServerSecurityEngine matrix options & regenerate Nginx .conf when running Nginx
@@ -1691,75 +1565,19 @@ final class SystemController extends AbstractApiController {
                 }
                 if (!empty($sse_sync)) {
                     if (\WebCareProScanner\Firewall\ServerSecurityEngine::is_nginx_server()) {
-                        \WebCareProScanner\Firewall\ServerSecurityEngine::save_config_file('nginx', $sse_sync);
+                        $generated = \WebCareProScanner\Firewall\ServerSecurityEngine::save_config_file('nginx', $sse_sync);
+                        if (empty($generated['success'])) {
+                            return $save_error();
+                        }
                     } else {
-                        \WebCareProScanner\Firewall\ServerSecurityEngine::save_options($sse_sync);
+                        $saved = \WebCareProScanner\Firewall\ServerSecurityEngine::save_options($sse_sync);
+                        if (\WebCareProScanner\Firewall\ServerSecurityEngine::get_options() !== $saved) {
+                            return $save_error();
+                        }
                     }
                 }
             }
 
-            // 7. Security Alert Notifications & Webhooks (canonical SettingsManager event matrix)
-            if (!empty($params['alerts'])) {
-                $alert_email = sanitize_email($params['alerts']['email'] ?? get_option('admin_email'));
-                if (class_exists('\\WebCareProScanner\\System\\SettingsManager')) {
-                    $cur_settings = \WebCareProScanner\System\SettingsManager::get_settings();
-                    $ev_matrix    = is_array($cur_settings['notification_events'] ?? null)
-                        ? $cur_settings['notification_events']
-                        : \WebCareProScanner\System\SettingsManager::get_default_notification_events();
-
-                    if (isset($params['alerts']['notify_critical'])) {
-                        $on = !empty($params['alerts']['notify_critical']);
-                        $ev_matrix['scan_threats_found']     = ['email' => $on, 'webhook' => $on];
-                        $ev_matrix['redirect_hack_detected'] = ['email' => $on, 'webhook' => $on];
-                    }
-                    if (isset($params['alerts']['notify_logins'])) {
-                        $on = !empty($params['alerts']['notify_logins']);
-                        $ev_matrix['auth_admin_login']         = ['email' => $on, 'webhook' => false];
-                        $ev_matrix['auth_rogue_admin_created'] = ['email' => $on, 'webhook' => $on];
-                    }
-                    if (isset($params['alerts']['notify_panic'])) {
-                        $on = !empty($params['alerts']['notify_panic']);
-                        $ev_matrix['containment_mode_activated']   = ['email' => $on, 'webhook' => $on];
-                        $ev_matrix['containment_mode_deactivated'] = ['email' => $on, 'webhook' => $on];
-                    }
-                    if (isset($params['alerts']['notify_waf_lockout_spike'])) {
-                        $on = !empty($params['alerts']['notify_waf_lockout_spike']);
-                        $ev_matrix['waf_block_surge']                = ['email' => $on, 'webhook' => $on];
-                        $ev_matrix['behavioral_rate_limit_exceeded'] = ['email' => $on, 'webhook' => $on];
-                    }
-                    if (isset($params['alerts']['notify_plugin_vulns'])) {
-                        $on = !empty($params['alerts']['notify_plugin_vulns']);
-                        $ev_matrix['vuln_core_cve_detected']      = ['email' => $on, 'webhook' => $on];
-                        $ev_matrix['vuln_plugin_theme_cve']       = ['email' => $on, 'webhook' => $on];
-                        $ev_matrix['cve_vulnerability_detected']  = ['email' => $on, 'webhook' => $on];
-                    }
-                    if (isset($params['alerts']['weekly_digest_enabled'])) {
-                        $on = !empty($params['alerts']['weekly_digest_enabled']);
-                        $ev_matrix['weekly_peace_of_mind_digest'] = ['email' => $on, 'webhook' => $on];
-                    }
-
-                    $webhook_updates = [
-                        'notification_master_enabled' => true,
-                        'alert_emails'                => $alert_email ?: get_option('admin_email', ''),
-                        'notification_events'         => $ev_matrix,
-                    ];
-                    if (!empty($params['alerts']['slack_webhook_url'])) {
-                        $webhook_updates['slack_enabled']     = true;
-                        $webhook_updates['slack_webhook_url'] = esc_url_raw($params['alerts']['slack_webhook_url']);
-                    }
-                    if (!empty($params['alerts']['discord_webhook_url'])) {
-                        $webhook_updates['discord_enabled']     = true;
-                        $webhook_updates['discord_webhook_url'] = esc_url_raw($params['alerts']['discord_webhook_url']);
-                    }
-                    if (!empty($params['alerts']['generic_webhook_url'])) {
-                        $webhook_updates['generic_webhook_enabled'] = true;
-                        $webhook_updates['generic_webhook_url']     = esc_url_raw($params['alerts']['generic_webhook_url']);
-                    }
-                    \WebCareProScanner\System\SettingsManager::save_settings($webhook_updates);
-                }
-            }
-
-            // 8. Recompile Pre-Boot Micro-WAF Snapshot (without overwriting a neutralized NOOP stub)
             if (class_exists('\\WebCareProScanner\\Core\\CompiledStackManifest')) {
                 \WebCareProScanner\Core\CompiledStackManifest::compile();
             }
@@ -1767,15 +1585,8 @@ final class SystemController extends AbstractApiController {
                 \WebCareProScanner\Firewall\MicroWafCompiler::refresh_if_installed();
             }
 
-            // 9. Save Step Progress & Completion Status
-            if (!empty($params['current_step'])) {
-                update_option('webcareproscan_wizard_current_step', max(1, min(14, intval($params['current_step']))), false);
-            }
-            if (!empty($params['wizard_mode'])) {
-                update_option('webcareproscan_wizard_mode', sanitize_key($params['wizard_mode']), false);
-            }
-            if (empty($params['is_intermediate_step'])) {
-                update_option('webcareproscan_wizard_completed', true, false);
+            if ($progress !== null && !WizardProgress::commit($progress, $final)) {
+                return $save_error();
             }
         } finally {
             if (class_exists('\\WebCareProScanner\\System\\WebCareActivityLogger')) {
@@ -1784,7 +1595,7 @@ final class SystemController extends AbstractApiController {
         }
 
         // Consolidated single master activity event for initial security onboarding (only upon full completion)
-        if (empty($params['is_intermediate_step']) && class_exists('\\WebCareProScanner\\System\\WebCareActivityLogger')) {
+        if ($final && class_exists('\WebCareProScanner\System\WebCareActivityLogger')) {
             $event_desc = sprintf(
                 /* translators: %s: Site profile selected during setup. */
                 __('Completed initial security setup with the %s profile.', 'webcare-pro-security'),
@@ -1804,7 +1615,14 @@ final class SystemController extends AbstractApiController {
 
         return new \WP_REST_Response(array_merge([
             'success' => true,
-            'message' => __('WebCare Protection Quickstart successfully configured.', 'webcare-pro-security'),
+            'message' => __('Setup choices saved.', 'webcare-pro-security'),
+            'wizard_mode' => $progress['mode'] ?? null,
+            'current_step' => $progress['next'] ?? null,
+            'saved_step' => $params['saved_step'] ?? null,
+            'wizard_saved_steps' => $progress['saved'] ?? [],
+            'wizard_revision' => $progress['revision'] ?? null,
+            'wizard_completed' => $final,
+            'waf_mode' => \WebCareProScanner\System\SettingsManager::get_settings()['waf_mode'],
         ], $wl_payload), 200);
     }
 
@@ -1903,6 +1721,25 @@ final class SystemController extends AbstractApiController {
         ]);
     }
 
+    /** Exclude working paths, table queries and server internals from browser progress receipts. */
+    private static function backup_view(array $result): array {
+        if (is_array($result['state'] ?? null)) {
+            $result['state'] = array_intersect_key($result['state'], array_flip([
+                'session_id', 'filename', 'status', 'throttle_ms', 'current_table_name', 'tables_completed',
+                'total_tables', 'total_rows_processed', 'total_estimated_rows', 'start_time', 'stop_time',
+                'total_time_seconds', 'final_size_mb', 'table_logs', 'committed_bytes', 'validation_status',
+            ]));
+            if ($result['state']['status'] === 'failed') {
+                $result['state']['error_details'] = [
+                    'title' => __('Backup interrupted', 'webcare-pro-security'),
+                    'technical_message' => __('The archive could not be completed. Check available space and storage permissions before trying again.', 'webcare-pro-security'),
+                ];
+                unset($result['error']);
+            }
+        }
+        return $result;
+    }
+
     public static function start_backup_session(\WP_REST_Request $request) {
         $throttle_ms = $request->get_param('throttle_ms');
         $batch_size = $request->get_param('batch_size');
@@ -1915,7 +1752,7 @@ final class SystemController extends AbstractApiController {
             $options['batch_size'] = (int) $batch_size;
         }
         $res = $db_backup->start_session($options);
-        return rest_ensure_response($res);
+        return rest_ensure_response(self::backup_view($res));
     }
 
     public static function step_backup_session(\WP_REST_Request $request) {
@@ -1923,7 +1760,7 @@ final class SystemController extends AbstractApiController {
         $throttle_ms = $request->get_param('throttle_ms');
         $db_backup = new DatabaseBackup();
         $res = $db_backup->step_session($session_id, $throttle_ms !== null ? (int) $throttle_ms : null);
-        return rest_ensure_response($res);
+        return rest_ensure_response(self::backup_view($res));
     }
 
     public static function get_backup_session_status(\WP_REST_Request $request) {
@@ -1933,20 +1770,23 @@ final class SystemController extends AbstractApiController {
         if (!$state) {
             return new \WP_Error('session_not_found', 'Backup session not found.', ['status' => 404]);
         }
-        return rest_ensure_response([
-            'success'   => true,
-            'status'    => $state['status'],
-            'state'     => $state,
-        ]);
+        return rest_ensure_response(self::backup_view([
+            'success' => true,
+            'status'  => $state['status'],
+            'state'   => $state,
+        ]));
     }
 
     public static function get_active_backup(\WP_REST_Request $request) {
         $db_backup = new DatabaseBackup();
-        $active = $db_backup->get_active_session();
+        $active = $db_backup->get_active_session(true);
+        if (($active['status'] ?? '') === 'unavailable') {
+            return new \WP_Error('backup_checkpoint_unavailable', __('Backup progress unavailable. Check storage access and try again.', 'webcare-pro-security'), ['status' => 503]);
+        }
         return rest_ensure_response([
             'success'   => true,
             'is_running'=> !empty($active) && ($active['status'] ?? '') === 'running',
-            'session'   => $active,
+            'session'   => $active ? self::backup_view($active) : null,
         ]);
     }
 
@@ -1965,10 +1805,11 @@ final class SystemController extends AbstractApiController {
 
     public static function list_backups(\WP_REST_Request $request) {
         $db_backup = new DatabaseBackup();
-        return rest_ensure_response([
-            'success' => true,
-            'backups' => $db_backup->list_backups(),
-        ]);
+        try {
+            return rest_ensure_response(['success' => true, 'backups' => $db_backup->list_backups(true)]);
+        } catch (\RuntimeException $error) {
+            return new \WP_Error('backup_list_unavailable', __('Could not read the backup list. Check storage access and try again.', 'webcare-pro-security'), ['status' => 503]);
+        }
     }
 
     public static function delete_backup(\WP_REST_Request $request) {
@@ -2005,8 +1846,23 @@ final class SystemController extends AbstractApiController {
     /**
      * Get plugin settings
      */
+    private static function expected_settings_revision(\WP_REST_Request $request): ?int {
+        $value = $request->get_param('expected_revision');
+        return $value === null ? null : (is_int($value) && $value >= 0 ? $value : -1);
+    }
+
+    private static function revision_conflict(): \WP_Error {
+        return new \WP_Error('revision_conflict', __('Settings changed elsewhere. Review your edits before saving.', 'webcare-pro-security'), ['status' => 409]);
+    }
+
     public static function get_settings(\WP_REST_Request $request) {
+        $revision = \WebCareProScanner\System\SettingsManager::get_settings_revision();
+        wp_cache_delete(\WebCareProScanner\System\SettingsManager::OPTION_KEY, 'options');
+        wp_cache_delete('webcareproscan_activity_log_settings', 'options');
         $settings = \WebCareProScanner\System\SettingsManager::get_settings();
+        if ($revision !== \WebCareProScanner\System\SettingsManager::get_settings_revision()) {
+            return self::revision_conflict();
+        }
         $time_info = self::build_schedule_time_info();
 
         $uid = get_current_user_id();
@@ -2015,6 +1871,7 @@ final class SystemController extends AbstractApiController {
 
         return rest_ensure_response([
             'success'                        => true,
+            'revision'                       => $revision,
             'settings'                       => \WebCareProScanner\System\SettingsManager::get_settings_for_ui($settings),
             'ai_connect_status'              => \WebCareProScanner\System\AIService::get_ai_connect_status(),
             'next_scheduled'                 => $time_info['next_scheduled_wp'],
@@ -2035,15 +1892,23 @@ final class SystemController extends AbstractApiController {
         }
 
         $old_settings = \WebCareProScanner\System\SettingsManager::get_settings();
-        $saved = \WebCareProScanner\System\SettingsManager::save_settings((array) $params);
-        if ($saved === false || !is_array($saved)) {
+        $expected = self::expected_settings_revision($request);
+        $params = (array) $params;
+        unset($params['expected_revision']);
+        $saved = \WebCareProScanner\System\SettingsManager::save_settings_at_revision($params, $expected);
+        if ($saved === false) {
             $save_err = \WebCareProScanner\System\SettingsManager::get_last_save_error();
             $err_code = !empty($save_err['code']) ? (string) $save_err['code'] : 'settings_save_failed';
             $err_msg  = !empty($save_err['message'])
                 ? (string) $save_err['message']
                 : __('Failed to persist settings or encrypt webhook secret in SecretVault.', 'webcare-pro-security');
-            $err_data = ['status' => ($err_code === 'revision_conflict' || $err_code === 'mutation_lock_timeout') ? 409 : 500];
-            if (!empty($save_err['context']) && is_array($save_err['context'])) {
+            $status = match ($err_code) {
+                'revision_conflict', 'mutation_lock_timeout' => 409,
+                'invalid_privacy_choice' => 400,
+                default => 500,
+            };
+            $err_data = ['status' => $status];
+            if (!empty($save_err['context'])) {
                 $err_data['details'] = $save_err['context'];
             }
             return new \WP_Error($err_code, $err_msg, $err_data);
@@ -2093,6 +1958,7 @@ final class SystemController extends AbstractApiController {
 
         return rest_ensure_response([
             'success'           => true,
+            'revision'          => $expected === null ? \WebCareProScanner\System\SettingsManager::get_settings_revision() : $expected + 1,
             'message'           => __('Settings successfully saved.', 'webcare-pro-security'),
             'settings'          => \WebCareProScanner\System\SettingsManager::get_settings_for_ui($saved),
             'ai_connect_status' => \WebCareProScanner\System\AIService::get_ai_connect_status(),
@@ -2131,13 +1997,18 @@ final class SystemController extends AbstractApiController {
         }
 
         try {
-            $imported = \WebCareProScanner\System\SettingsManager::import_settings($payload);
+            $expected = self::expected_settings_revision($request);
+            $imported = \WebCareProScanner\System\SettingsManager::import_settings($payload, $expected);
             return rest_ensure_response([
                 'success'  => true,
+                'revision' => $expected === null ? \WebCareProScanner\System\SettingsManager::get_settings_revision() : $expected + 1,
                 'message'  => __('Settings successfully imported and applied.', 'webcare-pro-security'),
                 'settings' => \WebCareProScanner\System\SettingsManager::get_settings_for_ui($imported),
             ]);
         } catch (\Exception $e) {
+            if ((\WebCareProScanner\System\SettingsManager::get_last_save_error()['code'] ?? '') === 'revision_conflict') {
+                return self::revision_conflict();
+            }
             return new \WP_Error('import_failed', $e->getMessage(), ['status' => 400]);
         }
     }
@@ -2146,8 +2017,12 @@ final class SystemController extends AbstractApiController {
      * Reset settings to factory defaults
      */
     public static function reset_settings(\WP_REST_Request $request) {
-        $defaults = \WebCareProScanner\System\SettingsManager::reset_defaults();
-        if ($defaults === false || !is_array($defaults)) {
+        $expected = self::expected_settings_revision($request);
+        $defaults = \WebCareProScanner\System\SettingsManager::reset_defaults($expected);
+        if ($defaults === false) {
+            if ((\WebCareProScanner\System\SettingsManager::get_last_save_error()['code'] ?? '') === 'revision_conflict') {
+                return self::revision_conflict();
+            }
             return new \WP_Error(
                 'settings_reset_failed',
                 __('Unable to reset settings because another administrative settings update is in progress.', 'webcare-pro-security'),
@@ -2156,6 +2031,7 @@ final class SystemController extends AbstractApiController {
         }
         return rest_ensure_response([
             'success'  => true,
+            'revision' => $expected === null ? \WebCareProScanner\System\SettingsManager::get_settings_revision() : $expected + 1,
             'message'  => __('Settings have been reset to factory defaults.', 'webcare-pro-security'),
             'settings' => \WebCareProScanner\System\SettingsManager::get_settings_for_ui($defaults),
         ]);
@@ -2218,69 +2094,24 @@ final class SystemController extends AbstractApiController {
         ]);
     }
 
-    /**
-     * Apply recommended A+ hardening preset
-     */
-    public static function apply_hardening_preset(\WP_REST_Request $request) {
-        $current = \WebCareProScanner\System\SettingsManager::get_settings();
-        
-        $preset = [
-            'header_hsts'                      => true,
-            'header_hsts_preload'              => false,
-            'header_x_frame_options'           => true,
-            'header_x_frame_options_mode'      => 'SAMEORIGIN',
-            'header_nosniff'                   => true,
-            'header_referrer_policy'           => true,
-            'header_referrer_policy_value'     => 'strict-origin-when-cross-origin',
-            'header_permissions_policy'        => true,
-            'header_permissions_policy_value'  => 'geolocation=(), camera=(), microphone=(), payment=()',
-            'header_xss_protection'            => true,
-            'disable_file_editing'             => true,
-            'block_user_enumeration'           => true,
-            'hide_wp_version'                  => true,
-            'block_sensitive_files'            => true,
-            'waf_disable_xmlrpc'               => true,
-        ];
-
-        $updated = array_merge($current, $preset);
-        $saved = \WebCareProScanner\System\SettingsManager::save_settings($updated);
-        if ($saved === false || !is_array($saved)) {
-            return new \WP_Error(
-                'preset_save_failed',
-                __('Failed to apply security hardening preset due to settings lock contention.', 'webcare-pro-security'),
-                ['status' => 409]
-            );
-        }
-        $audit = \WebCareProScanner\Hardening\SecurityHeadersEngine::audit_hardening_status();
-
-        return rest_ensure_response([
-            'success'  => true,
-            'message'  => __('Recommended A+ Security Hardening preset applied successfully.', 'webcare-pro-security'),
-            'settings' => \WebCareProScanner\System\SettingsManager::get_settings_for_ui($saved),
-            'audit'    => $audit,
-        ]);
-    }
-
     public static function get_incident_report(\WP_REST_Request $request) {
-        $format = sanitize_text_field($request->get_param('format') ?: 'json');
-        $client_name = sanitize_text_field($request->get_param('client_name') ?: '');
-        $auditor_notes = sanitize_textarea_field($request->get_param('auditor_notes') ?: '');
-
-        $options = [
-            'client_name'   => $client_name,
-            'auditor_notes' => $auditor_notes,
-        ];
-
-        $report = IncidentReportEngine::generate_report($options);
-
-        if ($format === 'html') {
-            $html = IncidentReportEngine::render_html($report);
-            header('Content-Type: text/html; charset=UTF-8');
-            // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-            echo $html;
-            exit;
+        $input = $request->get_json_params();
+        if (!is_array($input) || array_diff_key($input, array_flip(['scan_id', 'snapshot', 'format']))
+            || !is_int($input['scan_id'] ?? null) || $input['scan_id'] < 1
+            || !is_string($input['snapshot'] ?? null) || !preg_match('/^[a-f0-9]{64}$/D', $input['snapshot'])
+            || !in_array($input['format'] ?? null, ['json', 'html'], true)) {
+            return new \WP_Error('invalid_report', __('Select a saved scan and export format.', 'webcare-pro-security'), ['status' => 400]);
         }
-
+        $report = IncidentReportEngine::generate_report($input['scan_id'], $input['snapshot']);
+        if (is_wp_error($report)) {
+            return $report;
+        }
+        if ($input['format'] === 'html') {
+            $report = [
+                'success' => true, 'scan_id' => $report['scan_id'], 'total' => $report['total'],
+                'html' => IncidentReportEngine::render_html($report),
+            ];
+        }
         return rest_ensure_response($report);
     }
 
@@ -2440,7 +2271,6 @@ final class SystemController extends AbstractApiController {
             'title'   => sprintf(__('[TEST] %s', 'webcare-pro-security'), $catalog[$event_key]['title']),
             /* translators: %s: event title */
             'message' => sprintf(__('This is an instant verification alert triggered from WebCare Pro Security for "%s".', 'webcare-pro-security'), $catalog[$event_key]['title']),
-            'force_email'   => true,
             'details' => [
                 'triggered_by' => wp_get_current_user()->user_login ?: 'admin',
                 'event_code'   => $event_key,
@@ -2512,188 +2342,11 @@ final class SystemController extends AbstractApiController {
         return rest_ensure_response($res);
     }
 
-    public static function get_vault_status(\WP_REST_Request $request) {
-        // 1. Quarantine stats
-        $qm = new \WebCareProScanner\Quarantine\QuarantineManager();
-        $quarantine_records = $qm->list_records();
-        $q_active = 0;
-        $q_restored = 0;
-        foreach ($quarantine_records as $qr) {
-            if (($qr['status'] ?? '') === 'quarantined') {
-                $q_active++;
-            } elseif (($qr['status'] ?? '') === 'restored') {
-                $q_restored++;
-            }
-        }
-
-        // 2. Database backup stats
-        $db_backup = new \WebCareProScanner\Backup\DatabaseBackup();
-        $db_backups = $db_backup->list_backups();
-        $db_count = count($db_backups);
-        $db_size_mb = 0;
-        foreach ($db_backups as $b) {
-            $db_size_mb += floatval($b['size_mb'] ?? 0);
-        }
-
-        // 3. Transactions & Missing Users stats
-        $transactions = \WebCareProScanner\Remediation\TransactionalRemediation::list_transactions(50);
-        $tx_count = count($transactions);
-        $user_mgr = new \WebCareProScanner\WordPress\UserRemediationManager();
-        $missing_users = $user_mgr->get_missing_user_backups();
-        $missing_users_count = count($missing_users);
-
-        // 4. Secret Vault & Key Rotator stats
-        $key_source = 'wp_salt';
-        $env_key = getenv('WEBCARE_VAULT_KEY');
-        if (!empty($env_key)) {
-            $key_source = 'env';
-        } elseif (defined('WEBCARE_VAULT_KEY') && !empty(WEBCARE_VAULT_KEY)) {
-            $key_source = 'constant';
-        }
-
-        $raw_key = \WebCareProScanner\Security\SecretVault::get_key();
-        $key_fingerprint = substr(hash('sha256', $raw_key), 0, 16) . '...';
-        $is_hex_key = defined('WEBCARE_VAULT_KEY') && strlen((string) WEBCARE_VAULT_KEY) === 64 && ctype_xdigit((string) WEBCARE_VAULT_KEY);
-
-        $openssl_ok = function_exists('openssl_encrypt');
-        $gcm_ok = $openssl_ok && in_array(\WebCareProScanner\Security\SecretVault::CIPHER_GCM, openssl_get_cipher_methods(), true);
-
-        $settings = get_option(\WebCareProScanner\System\SettingsManager::OPTION_KEY, []);
-        $secret_fields = [
-            'gemini_api_key'       => 'Google Gemini AI Key',
-            'openai_api_key'       => 'OpenAI API Key',
-            'claude_api_key'       => 'Anthropic Claude Key',
-            'cloudflare_api_token' => 'Cloudflare API Token',
-            'cloudflare_zone_id'   => 'Cloudflare Zone ID',
-            'slack_webhook_url'    => 'Slack Webhook URL',
-            'discord_webhook_url'  => 'Discord Webhook URL',
-            'clickup_webhook_url'  => 'ClickUp Webhook URL',
-            'asana_webhook_url'    => 'Asana Webhook URL',
-            'generic_webhook_url'  => 'Generic Automation Webhook',
-        ];
-
-        $secrets_status = [];
-        $encrypted_count = 0;
-        foreach ($secret_fields as $field_key => $label) {
-            $val = (string) ($settings[$field_key] ?? '');
-            $is_set = !empty($val);
-            $is_enc = $is_set && \WebCareProScanner\Security\SecretVault::is_encrypted($val);
-            if ($is_enc) {
-                $encrypted_count++;
-            }
-            $secrets_status[] = [
-                'key'          => $field_key,
-                'label'        => $label,
-                'is_configured'=> $is_set,
-                'is_encrypted' => $is_enc,
-            ];
-        }
-
-        $rot_state = get_option(\WebCareProScanner\Security\VaultRotator::STATE_OPTION, ['status' => 'idle']);
-
-        return rest_ensure_response([
-            'success' => true,
-            'quarantine' => [
-                'total_records'  => count($quarantine_records),
-                'active_threats' => $q_active,
-                'restored_files' => $q_restored,
-            ],
-            'database' => [
-                'count'    => $db_count,
-                'total_mb' => round($db_size_mb, 2),
-            ],
-            'rollback' => [
-                'transactions_count'  => $tx_count,
-                'missing_users_count' => $missing_users_count,
-                'missing_users'       => array_map(fn($u) => [
-                    'user_id'    => $u['user_id'],
-                    'user_login' => $u['user_login'],
-                    'user_email' => $u['user_email'],
-                ], $missing_users),
-            ],
-            'secrets' => [
-                'cipher'              => 'AES-256-GCM AEAD',
-                'key_source'          => $key_source,
-                'key_fingerprint'     => $key_fingerprint,
-                'is_constant_defined' => defined('WEBCARE_VAULT_KEY') && !empty(WEBCARE_VAULT_KEY),
-                'is_hex_256'          => $is_hex_key,
-                'openssl_available'   => $openssl_ok,
-                'gcm_available'       => $gcm_ok,
-                'encrypted_count'     => $encrypted_count,
-                'fields'              => $secrets_status,
-                'rotation_state'      => $rot_state,
-            ],
-        ]);
-    }
-
-    public static function rotate_vault_key(\WP_REST_Request $request) {
-        $params  = $request->get_json_params() ?: $request->get_params();
-        $new_key = sanitize_text_field($params['new_key'] ?? '');
-        $force   = !empty($params['force']);
-
-        if (empty($new_key)) {
-            $new_key = bin2hex(random_bytes(32));
-        }
-
-        $init = \WebCareProScanner\Security\VaultRotator::start_rotation($new_key, $force);
-        if (is_wp_error($init)) {
-            return $init;
-        }
-
-        $cont = \WebCareProScanner\Security\VaultRotator::continue_rotation(100);
-        if (is_wp_error($cont)) {
-            return $cont;
-        }
-
-        $commit = \WebCareProScanner\Security\VaultRotator::verify_and_commit();
-        if (is_wp_error($commit)) {
-            return $commit;
-        }
-
-        if (class_exists('\\WebCareProScanner\\Notifications\\NotificationDispatcher')) {
-            \WebCareProScanner\Notifications\NotificationDispatcher::trigger('vault_secrets_rotated', [
-                'severity' => 'high',
-                'message'  => __('Secrets Vault Master Key / Cryptographic Salt was successfully rotated and re-encrypted.', 'webcare-pro-security'),
-                'details'  => [
-                    'Rotated At'     => current_time('mysql'),
-                    'Rotated By'     => wp_get_current_user()->user_login ?: 'admin',
-                    'Key Algorithm'  => 'AES-256-GCM',
-                ],
-            ]);
-        }
-
-        return rest_ensure_response([
-            'success'          => true,
-            'message'          => __('Vault encryption keys rotated and all credentials safely re-encrypted.', 'webcare-pro-security'),
-            'new_key_material' => $new_key,
-            'status'           => $commit,
-        ]);
-    }
-
-    public static function rollback_vault_rotation(\WP_REST_Request $request) {
-        $res = \WebCareProScanner\Security\VaultRotator::rollback();
-        if (is_wp_error($res)) {
-            return $res;
-        }
-        return rest_ensure_response([
-            'success' => true,
-            'message' => __('Vault key rotation rolled back to pre-rotation state.', 'webcare-pro-security'),
-            'status'  => $res,
-        ]);
-    }
-
-    public static function reset_vault_rotation(\WP_REST_Request $request) {
-        \WebCareProScanner\Security\VaultRotator::reset_state();
-        return rest_ensure_response([
-            'success' => true,
-            'message' => __('Vault rotation state and locks cleared successfully.', 'webcare-pro-security'),
-            'status'  => \WebCareProScanner\Security\VaultRotator::get_status(),
-        ]);
-    }
-
     public static function get_correlation_hierarchy() {
-        $engine = new \WebCareProScanner\Findings\CorrelationEngine();
-        return rest_ensure_response($engine->generate_telemetry_hierarchy());
+        if (is_multisite() || !current_user_can('manage_options')) {
+            return new \WP_Error('rest_forbidden', __('Administrator permission is required.', 'webcare-pro-security'), ['status' => 403]);
+        }
+        return rest_ensure_response(\WebCareProScanner\Findings\CorrelationEngine::generate_telemetry_hierarchy());
     }
 
     public static function get_activity_logs(\WP_REST_Request $request) {
@@ -2860,8 +2513,13 @@ final class SystemController extends AbstractApiController {
      * GET /privacy/audit
      * Returns the complete PrivacyGate audit report (Strict Local Mode state, channel catalog, and vault ledger).
      */
-    public static function get_privacy_audit(\WP_REST_Request $request): \WP_REST_Response {
-        return rest_ensure_response(\WebCareProScanner\Core\PrivacyGate::get_privacy_audit_report());
+    public static function get_privacy_audit(\WP_REST_Request $request): \WP_REST_Response|\WP_Error {
+        $revision = \WebCareProScanner\System\SettingsManager::get_settings_revision();
+        $report = \WebCareProScanner\Core\PrivacyGate::get_privacy_audit_report();
+        if ($revision !== \WebCareProScanner\System\SettingsManager::get_settings_revision()) {
+            return self::revision_conflict();
+        }
+        return rest_ensure_response(['revision' => $revision] + $report);
     }
 
     /**
@@ -2894,19 +2552,33 @@ final class SystemController extends AbstractApiController {
             $active_scan_resp = ScanController::get_active_scan($request);
             $active_scan_data = ($active_scan_resp instanceof \WP_REST_Response) ? $active_scan_resp->get_data() : $active_scan_resp;
             if (is_array($active_scan_data)) {
-                $scan_payload = $active_scan_data;
+                // Background observers need progress, never a worker lease, execution trace or file path.
+                $scan_payload = array_intersect_key($active_scan_data, array_flip([
+                    'is_running', 'scan_id', 'scan_target', 'trigger_type', 'status',
+                    'total_files', 'scanned_files', 'remaining', 'elapsed', 'phase',
+                ]));
             }
         }
 
         // 2. Active Backup (lightweight option/session check)
-        $db_backup = new DatabaseBackup();
-        $active_backup = $db_backup->get_active_session();
-        $backup_payload = [
-            'is_running' => !empty($active_backup) && ($active_backup['status'] ?? '') === 'running',
-            'session'    => !empty($active_backup) ? $active_backup : null,
-        ];
+        $backup_payload = null;
+        if ($request->get_param('omit_backup') !== '1') {
+            $db_backup = new DatabaseBackup();
+            $active_backup = $db_backup->get_active_session(true);
+            $backup_status = $active_backup['status'] ?? 'none';
+            $backup_payload = [
+                'is_running' => $backup_status === 'running',
+                'status'     => $backup_status,
+                'session'    => isset($active_backup['state']) ? [
+                    'state' => array_intersect_key($active_backup['state'], array_flip([
+                        'status', 'tables_completed', 'total_tables', 'start_time', 'stop_time', 'validation_status',
+                    ])),
+                    'telemetry' => ['overall_percent' => $active_backup['telemetry']['overall_percent'] ?? null],
+                ] : null,
+            ];
+        }
 
-        // 3. Safe Mode (15-min pause) — direct option read without heavy log parsing
+        // Safe Mode is read separately from the log of firewall events.
         $pause_status = class_exists('\\WebCareProScanner\\Firewall\\RescueAssistantManager')
             ? \WebCareProScanner\Firewall\RescueAssistantManager::get_pause_status()
             : ['paused' => false, 'seconds_remaining' => 0];
@@ -2914,10 +2586,10 @@ final class SystemController extends AbstractApiController {
         // 4. Protection & Privacy state
         $waf_enabled  = !empty($settings['waf_enabled']);
         $waf_mode     = (string) ($settings['waf_mode'] ?? 'protect');
-        $strict_local = class_exists('\\WebCareProScanner\\Core\\PrivacyGate')
-            ? \WebCareProScanner\Core\PrivacyGate::is_strict_local_mode()
-            : !empty($settings['privacy_strict_local_mode']);
-        $preload_active = defined('WEBCARE_MICRO_WAF_PRELOAD_LOADED') || !empty($settings['waf_preload_enabled']);
+        $strict_local = \WebCareProScanner\Core\PrivacyGate::is_strict_local_mode($settings);
+        $preload_active = defined('WEBCARE_MICRO_WAF_PRELOAD_LOADED') && WEBCARE_MICRO_WAF_PRELOAD_LOADED;
+        $user_id = get_current_user_id();
+        $two_factor = $user_id > 0 ? \WebCareProScanner\Auth\TwoFactorAuth::is_user_enabled($user_id) : null;
 
         // 5. Last completed scan coverage summary (verified / partial / skipped / error)
         $last_scan_summary = self::get_last_scan_coverage_summary();
@@ -2929,30 +2601,13 @@ final class SystemController extends AbstractApiController {
         } elseif (function_exists('apcu_enabled') && apcu_enabled()) {
             $storage_tier = 'apcu';
         }
-        $vault_writable = true;
+        $vault_writable = false;
         if (class_exists('\\WebCareProScanner\\Firewall\\Core\\FastLocalStore')) {
             $state_dir = \WebCareProScanner\Firewall\Core\FastLocalStore::get_state_directory();
-            $vault_writable = is_string($state_dir) && $state_dir !== '' && is_dir($state_dir) && wp_is_writable($state_dir);
+            $vault_writable = $state_dir !== '' && is_dir($state_dir) && wp_is_writable($state_dir);
         }
 
-        // 7. Advisory intelligence freshness (prefers verified local signed snapshot when present)
-        $snapshot_status = class_exists('\\WebCareProScanner\\Firewall\\AdvisorySnapshotStore')
-            ? \WebCareProScanner\Firewall\AdvisorySnapshotStore::get_status()
-            : [
-                'has_snapshot'       => false,
-                'snapshot_version'   => '',
-                'generated_at'       => 0,
-                'entry_count'        => 0,
-                'verified_signature' => false,
-                'stale'              => true,
-                'coverage_status'    => 'unknown',
-            ];
-        // A successful sync of a different feed says nothing about the signed snapshot.
-        $generated = (int) ($snapshot_status['generated_at'] ?? 0);
-        $advisory_stale = $generated <= 0 || $generated > $now || !empty($snapshot_status['stale']);
-        $trusted = !empty($snapshot_status['has_snapshot']) && !empty($snapshot_status['verified_signature'])
-            && (int) ($snapshot_status['entry_count'] ?? 0) > 0;
-
+        $snapshot_status = \WebCareProScanner\Scanner\AdvisoryMatcher::health();
         // 8. Cloudflare 4-state edge status (connected | pending | applied | disconnected)
         $cloudflare_state = CloudflareController::build_edge_connection_state();
 
@@ -2962,6 +2617,16 @@ final class SystemController extends AbstractApiController {
             'scan'           => $scan_payload,
             'backup'         => $backup_payload,
             'safe_mode'      => $pause_status,
+            'containment'    => \WebCareProScanner\Security\EmergencyContainmentManager::is_active(),
+            'account'        => [
+                'two_factor' => $two_factor,
+                'recovery_codes_remaining' => $two_factor
+                    ? \WebCareProScanner\Auth\TwoFactorAuth::get_remaining_backup_codes_count($user_id) : null,
+            ],
+            'schedule'       => [
+                'enabled' => !empty($settings['schedule_enabled']),
+                'next_run' => wp_next_scheduled(\WebCareProScanner\System\SettingsManager::CRON_HOOK) ?: null,
+            ],
             'protection'     => [
                 'active'            => $waf_enabled && empty($pause_status['paused']),
                 'waf_enabled'       => $waf_enabled,
@@ -2976,15 +2641,7 @@ final class SystemController extends AbstractApiController {
                 'vault_writable' => $vault_writable,
                 'degraded'       => !$vault_writable,
             ],
-            'advisory'       => [
-                'generated_at'       => $generated,
-                'stale'              => $advisory_stale,
-                'coverage_status'    => $trusted ? ($advisory_stale ? 'stale' : 'verified') : 'unknown',
-                'has_snapshot'       => !empty($snapshot_status['has_snapshot']),
-                'snapshot_version'   => (string) ($snapshot_status['snapshot_version'] ?? ''),
-                'entry_count'        => (int) ($snapshot_status['entry_count'] ?? 0),
-                'verified_signature' => !empty($snapshot_status['verified_signature']),
-            ],
+            'advisory'       => $snapshot_status,
             'cloudflare'     => $cloudflare_state,
         ]);
     }
@@ -2996,6 +2653,7 @@ final class SystemController extends AbstractApiController {
      */
     private static function get_last_scan_coverage_summary(): array {
         $empty = [
+            'available'         => true,
             'has_scan'          => false,
             'scan_id'           => 0,
             'status'            => 'none',
@@ -3009,13 +2667,18 @@ final class SystemController extends AbstractApiController {
             'error_files'       => 0,
         ];
 
-        $row = \WebCareProScanner\Vault\SqliteVault::getLatestScan(null, null, 'running');
+        try {
+            $row = \WebCareProScanner\Vault\SqliteVault::getLatestScan(null, null, 'running', requireReadable: true);
+        } catch (\Throwable $error) {
+            return ['available' => false, 'status' => 'unavailable', 'coverage_complete' => false];
+        }
 
         if (!is_array($row) || empty($row['id'])) {
             return $empty;
         }
 
         $summary = \WebCareProScanner\Scan\ScanVaultManager::get_manifest_summary((int) $row['id'], false);
+        $display = \WebCareProScanner\Scan\ScanOutcome::forDisplay($row);
         $coverage = $summary['coverage'] ?? [];
         $status = (string) ($row['status'] ?? 'unknown');
         $total = (int) ($row['total_files'] ?? 0);
@@ -3024,16 +2687,19 @@ final class SystemController extends AbstractApiController {
         return [
             'has_scan'          => true,
             'scan_id'           => (int) $row['id'],
+            'id'                => (int) $row['id'],
+            'scan_target'       => (string) ($row['scan_target'] ?? ''),
+            'created_at'        => (string) ($row['created_at'] ?? ''),
+            'coverage'          => $coverage ?: null,
+            'diagnostics'       => $display['diagnostics'],
+            'total_issues'      => $display['total_issues'],
             'status'            => $status,
             'completed_at'      => (string) ($row['completed_at'] ?? ''),
             'total_files'       => $total,
             'scanned_files'     => $processed,
             'issues_found'      => (int) ($row['issues_found'] ?? 0),
             'coverage_available' => !empty($coverage),
-            'coverage_complete' => $status === 'completed' && $total > 0 && $processed === $total
-                && ($summary['files_count'] ?? null) === $total
-                && ($coverage['complete_files'] ?? null) === $total
-                && ($coverage['incomplete_engines'] ?? null) === 0,
+            'coverage_complete' => \WebCareProScanner\Scan\ScanOutcome::complete($row, $summary),
         ] + $coverage + $empty;
     }
 

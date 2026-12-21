@@ -1,4 +1,6 @@
-import { useState, useEffect, useCallback } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback } from 'react';
+
+export const AdvancedView = createContext(false);
 
 export type WorkspaceMode = 'simple' | 'developer';
 
@@ -29,7 +31,8 @@ const getInitialWorkspaceMode = (): WorkspaceMode => {
  * across all plugin views and navigation shells.
  */
 export const useWorkspaceMode = (): UseWorkspaceModeResult => {
-  const [mode, setModeState] = useState<WorkspaceMode>(getInitialWorkspaceMode);
+  const [preference, setModeState] = useState<WorkspaceMode>(getInitialWorkspaceMode);
+  const mode = useContext(AdvancedView) ? 'developer' : preference;
 
   useEffect(() => {
     const handleModeChanged = (e: Event) => {

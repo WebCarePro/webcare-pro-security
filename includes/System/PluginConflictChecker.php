@@ -34,10 +34,7 @@ final readonly class PluginConflictChecker {
         $all_plugins    = function_exists('get_plugins') ? get_plugins() : [];
         $active_plugins = (array) get_option('active_plugins', []);
 
-        if (function_exists('is_multisite') && is_multisite()) {
-            $network_active = array_keys((array) get_site_option('active_sitewide_plugins', []));
-            $active_plugins = array_values(array_unique(array_merge($active_plugins, $network_active)));
-        }
+        $reviewed = 0;
 
         $settings  = class_exists(SettingsManager::class) ? SettingsManager::get_settings() : [];
         $conflicts = [];
@@ -47,8 +44,9 @@ final readonly class PluginConflictChecker {
                 continue;
             }
 
+            ++$reviewed;
             $meta        = $all_plugins[$plugin_file] ?? [];
-            $plugin_name = !empty($meta['Name']) ? (string) $meta['Name'] : $plugin_file;
+            $plugin_name = sanitize_text_field((string) ($meta['Name'] ?? basename($plugin_file, '.php')));
             $slug_lower  = strtolower($plugin_file . ' ' . $plugin_name);
 
             // 1. Overlapping Security / WAF / 2FA plugins
@@ -61,11 +59,11 @@ final readonly class PluginConflictChecker {
                     'category'           => __('Security & Firewall Overlap', 'webcare-pro-security'),
                     'plain_title'        => sprintf(
                         /* translators: %s: active plugin name */
-                        __('%s is also running firewall or login protection', 'webcare-pro-security'),
+                        __('%s may also offer firewall or login protection', 'webcare-pro-security'),
                         $plugin_name
                     ),
                     'extended_details'   => __('Running two full security firewalls at the same time can occasionally cause duplicate login lockouts, double 2FA prompts, or slower page loads because every visitor request is inspected twice.', 'webcare-pro-security'),
-                    'recommended_action' => __('You do not need to remove anything immediately. If you notice duplicate login prompts or slowdowns, keep WebCare Pro Security & Firewall as your primary shield and turn off overlapping firewall/2FA modules in one of the plugins.', 'webcare-pro-security'),
+                    'recommended_action' => __('Keep your current access open and compare the times in both activity logs before making changes.', 'webcare-pro-security'),
                     'target_page'        => 'webcare-pro-firewall',
                     'target_tab'         => 'rules',
                 ];
@@ -85,11 +83,11 @@ final readonly class PluginConflictChecker {
                         $plugin_name
                     ),
                     'extended_details'   => __('WebCare Pro already includes built-in 2FA and Passkeys. Having a second 2FA plugin active at the same time can ask administrators to enter two different verification codes when signing in.', 'webcare-pro-security'),
-                    'recommended_action' => __('Use either WebCare Pro 2FA or your standalone 2FA plugin—not both—so logging in stays smooth.', 'webcare-pro-security'),
+                    'recommended_action' => __('Keep a separate administrator session open. Verify another second factor and a recovery method before changing sign-in settings.', 'webcare-pro-security'),
                     'target_page'        => 'webcare-pro-login',
                     'target_tab'         => '2fa',
                     'fix_action'         => 'disable_webcare_2fa',
-                    'fix_label'          => __('Use Standalone 2FA Only', 'webcare-pro-security'),
+                    'fix_label'          => __('Review WebCare Pro two-factor settings', 'webcare-pro-security'),
                 ];
             }
 
@@ -103,13 +101,13 @@ final readonly class PluginConflictChecker {
                     'category'           => __('Login Page Compatibility', 'webcare-pro-security'),
                     'plain_title'        => sprintf(
                         /* translators: %s: active plugin name */
-                        __('%s customizes your WordPress login URL', 'webcare-pro-security'),
+                        __('%s may change the sign-in address', 'webcare-pro-security'),
                         $plugin_name
                     ),
-                    'extended_details'   => __('Plugins that rename /wp-login.php work fine alongside WebCare Pro, as long as you do not enable a second custom login slug at the same time.', 'webcare-pro-security'),
-                    'recommended_action' => __('Everything is safe as-is. If you ever get a 404 on your login page, check that only one plugin is changing the login URL.', 'webcare-pro-security'),
+                    'extended_details'   => __('Two login redirects can lead to a missing page or a redirect loop.', 'webcare-pro-security'),
+                    'recommended_action' => __('Keep an administrator session open and test the intended sign-in URL in another window.', 'webcare-pro-security'),
                     'target_page'        => 'webcare-pro-login',
-                    'target_tab'         => 'hardening',
+                    'target_tab'         => 'rules',
                 ];
             }
 
@@ -123,13 +121,13 @@ final readonly class PluginConflictChecker {
                     'category'           => __('Page Caching Compatibility', 'webcare-pro-security'),
                     'plain_title'        => sprintf(
                         /* translators: %s: active plugin name */
-                        __('%s page caching is active and compatible', 'webcare-pro-security'),
+                        __('%s may serve cached pages', 'webcare-pro-security'),
                         $plugin_name
                     ),
                     'extended_details' => __('Cached pages can affect form checks and response headers. Test a form submission with the cache enabled and compare the result on an uncached page.', 'webcare-pro-security'),
-                    'recommended_action' => __('No action needed. If you ever update firewall rules, clearing your page cache once ensures visitors see the latest protection.', 'webcare-pro-security'),
-                    'target_page'        => 'webcare-pro-settings',
-                    'target_tab'         => 'general',
+                    'recommended_action' => __('Compare a fresh private window with an existing session. Check the form time against firewall activity.', 'webcare-pro-security'),
+                    'target_page'        => 'webcare-pro-logs',
+                    'target_tab'         => 'firewall',
                 ];
             }
         }
@@ -140,16 +138,10 @@ final readonly class PluginConflictChecker {
             $conflicts[] = [
                 'id'                 => 'env_auto_prepend_other',
                 'severity'           => 'attention',
-                'plugin_name'        => basename($auto_prepend),
-                'plugin_file'        => $auto_prepend,
-                'category'           => __('Server Preload File (auto_prepend_file)', 'webcare-pro-security'),
-                'plain_title'        => __('Another preload security script is currently active on your server', 'webcare-pro-security'),
-                'extended_details'   => sprintf(
-                    /* translators: %s: existing auto_prepend_file path */
-                    __('Your PHP configuration currently loads "%s" before WordPress starts. WebCare Pro can chain alongside it or replace it safely so both do not fight over .user.ini.', 'webcare-pro-security'),
-                    $auto_prepend
-                ),
-                'recommended_action' => __('Open Firewall -> Preload Micro-WAF if you want WebCare Pro to manage or chain this preload file automatically.', 'webcare-pro-security'),
+                'category'           => __('Server startup', 'webcare-pro-security'),
+                'plain_title'        => __('PHP has a startup file configured', 'webcare-pro-security'),
+                'extended_details'   => __('WebCare Pro could not confirm that its early firewall is running. Other startup files can change how requests are handled.', 'webcare-pro-security'),
+                'recommended_action' => __('Check the preload status with your host. Leave the existing configuration in place until you know who manages it.', 'webcare-pro-security'),
                 'target_page'        => 'webcare-pro-firewall',
                 'target_tab'         => 'rules',
             ];
@@ -166,55 +158,90 @@ final readonly class PluginConflictChecker {
                 'plugin_name'        => 'Cloudflare Proxy',
                 'plugin_file'        => 'cloudflare-edge',
                 'category'           => __('Cloudflare Real Visitor IP', 'webcare-pro-security'),
-                'plain_title'        => __('Cloudflare is active, but real visitor IP restoration is turned off', 'webcare-pro-security'),
-                'extended_details'   => __('When Cloudflare proxies your traffic while proxy IP restoration is disabled, your server sees shared Cloudflare edge IP addresses instead of each visitor\'s real IP address in firewall logs and rate limits.', 'webcare-pro-security'),
-                'recommended_action' => __('Open Firewall -> Settings and switch Cloudflare Proxy Trust Mode to "Enabled (Verified Cloudflare IPs)" so WebCare Pro logs accurate visitor IPs.', 'webcare-pro-security'),
+                'plain_title'        => __('Check how WordPress identifies visitors', 'webcare-pro-security'),
+                'extended_details'   => $cf_connected
+                    ? __('Cloudflare is enabled in WebCare Pro. Proxy trust is off. Shared addresses can affect rate limits.', 'webcare-pro-security')
+                    : __('This request included a Cloudflare header. A header alone cannot identify a verified proxy.', 'webcare-pro-security'),
+                'recommended_action' => __('Verify the proxy path with your host before changing how visitor addresses are read.', 'webcare-pro-security'),
                 'target_page'        => 'webcare-pro-firewall',
-                'target_tab'         => 'settings',
-                'fix_action'         => 'enable_cloudflare_proxy_trust',
-                'fix_label'          => __('Enable Cloudflare Proxy Trust', 'webcare-pro-security'),
+                'target_tab'         => 'rules',
+                ...($cf_connected ? [
+                    'fix_action' => 'enable_cloudflare_proxy_trust',
+                    'fix_label'  => __('Review verified proxy trust', 'webcare-pro-security'),
+                ] : []),
             ];
         }
 
-        $attention_count = count(array_filter($conflicts, static fn (array $c): bool => ($c['severity'] ?? '') === 'attention'));
-        $status          = $attention_count > 0 ? 'attention' : 'clean';
-        $headline        = $attention_count > 0
-            ? ($attention_count === 1
-                ? __('Found 1 compatibility item worth a quick look', 'webcare-pro-security')
-                : sprintf(
-                    /* translators: %d: number of items needing attention */
-                    __('Found %d compatibility items worth a quick look', 'webcare-pro-security'),
-                    $attention_count
-                ))
-            : __('Everything looks harmonious — no conflicts detected', 'webcare-pro-security');
-
-        $summary = $attention_count > 0
-            ? __('Your site is still protected. Review the plain-English notes below whenever you have a moment.', 'webcare-pro-security')
-            : sprintf(
-                /* translators: %d: number of active plugins scanned */
-                __('Scanned %d active plugins and your server preload configuration. WebCare Pro Security & Firewall is running smoothly alongside your existing setup.', 'webcare-pro-security'),
-                count($active_plugins)
-            );
-
+        foreach ($conflicts as &$row) {
+            unset($row['plugin_file']);
+            $row['confidence'] = 'possible';
+        }
+        unset($row);
+        $attention = count(array_filter($conflicts, static fn (array $item): bool => $item['severity'] === 'attention'));
         return [
             'success'               => true,
-            'status'                => $status,
-            'headline'              => $headline,
-            'summary'               => $summary,
-            'checked_plugins_count' => count($active_plugins),
-            'attention_count'       => $attention_count,
+            'checked_plugins_count' => $reviewed,
+            'attention_count'       => $attention,
             'conflicts'             => $conflicts,
-            'checked_at_gmt'        => gmdate('Y-m-d H:i:s'),
+            'checks'                => self::workflow_checks(),
+            'checked_at_gmt'        => gmdate('c'),
+        ];
+    }
+
+    /** Read only registered signals. Never dispatch a request or run a theme callback. */
+    private static function workflow_checks(): array {
+        $theme = wp_get_theme();
+        $theme_present = $theme->exists();
+        $rest = has_filter('rest_pre_dispatch') || has_filter('rest_request_before_callbacks');
+        $ajax = false;
+        foreach (['wp_ajax_nopriv_wpforms_submit', 'wp_ajax_nopriv_elementor_pro_forms_send_form',
+                  'wp_ajax_nopriv_ninja_forms_submit', 'wc_ajax_checkout', 'wp_ajax_nopriv_woocommerce_checkout'] as $hook) {
+            if (has_action($hook)) {
+                $ajax = true;
+                break;
+            }
+        }
+        return [
+            [
+                'id'       => 'theme',
+                'signal'   => $theme_present ? 'observed' : 'unknown',
+                'title'    => __('Theme and templates', 'webcare-pro-security'),
+                'evidence' => !$theme_present ? __('Active theme information is unavailable.', 'webcare-pro-security')
+                    : ($theme->get_template() !== $theme->get_stylesheet()
+                        ? __('A child theme can override its parent templates.', 'webcare-pro-security')
+                        : __('One active theme was identified. Template behavior was not tested.', 'webcare-pro-security')),
+                'next'     => __('If a form or menu disappears, compare an editor preview and a signed-out view before changing protection.', 'webcare-pro-security'),
+            ],
+            [
+                'id'       => 'rest',
+                'signal'   => $rest ? 'observed' : 'unknown',
+                'title'    => __('Editor and REST API', 'webcare-pro-security'),
+                'evidence' => $rest ? __('A filter is registered before REST requests run. Core and plugins can register these.', 'webcare-pro-security')
+                    : __('No matching REST filter was visible during this check.', 'webcare-pro-security'),
+                'next'     => __('If saving fails, try a private draft. Compare the time with local firewall activity.', 'webcare-pro-security'),
+            ],
+            [
+                'id'       => 'ajax',
+                'signal'   => $ajax ? 'observed' : 'unknown',
+                'title'    => __('Forms and AJAX', 'webcare-pro-security'),
+                'evidence' => $ajax ? __('A guest form or checkout handler is registered.', 'webcare-pro-security')
+                    : __('None of the sampled guest handlers was visible here. Other handlers may load on the public page.', 'webcare-pro-security'),
+                'next'     => __('Check a safe test form in a signed-out session. Avoid submitting a real payment or personal information.', 'webcare-pro-security'),
+            ],
         ];
     }
 
     /**
-     * Apply a safe, scoped 1-click WebCare Pro configuration fix for a detected compatibility item.
+     * Only apply the reviewed, still-relevant WebCare Pro setting.
      * Never modifies third-party plugin files or third-party plugin options.
      *
      * @return array<string, mixed>
      */
-    public static function apply_fix(string $fix_action): array {
+    public static function apply_fix(string $fix_action, ?int $expected_revision = null): array {
+        if (!current_user_can('manage_options')) {
+            return ['success' => false, 'status' => 403, 'code' => 'rest_forbidden',
+                'message' => __('Administrator access is required to change settings.', 'webcare-pro-security')];
+        }
         $action = sanitize_key($fix_action);
         if (!class_exists(SettingsManager::class)) {
             return [
@@ -240,13 +267,19 @@ final readonly class PluginConflictChecker {
             ];
         }
 
-        $saved = SettingsManager::save_settings($patch);
-        if ($saved === false || !is_array($saved)) {
+        $expected_revision ??= SettingsManager::get_settings_revision();
+        $report = self::run_check();
+        if (!in_array($action, array_column($report['conflicts'], 'fix_action'), true)) {
+            return ['success' => false, 'status' => 409, 'code' => 'check_changed',
+                'message' => __('This suggestion has changed. Run the check again before making a change.', 'webcare-pro-security')];
+        }
+        $saved = SettingsManager::save_settings_at_revision($patch, $expected_revision);
+        if ($saved === false) {
             $err = SettingsManager::get_last_save_error();
             return [
                 'success' => false,
                 'code'    => !empty($err['code']) ? (string) $err['code'] : 'save_failed',
-                'status'  => 500,
+                'status'  => ($err['code'] ?? '') === 'revision_conflict' ? 409 : 500,
                 'message' => !empty($err['message'])
                     ? (string) $err['message']
                     : __('Failed to persist compatibility setting.', 'webcare-pro-security'),
@@ -257,16 +290,20 @@ final readonly class PluginConflictChecker {
             MicroWafCompiler::refresh_if_installed();
         }
 
-        $success_msg = match ($action) {
-            'enable_cloudflare_proxy_trust' => __('Cloudflare Proxy Trust Mode switched to "Enabled (Verified Cloudflare IPs)".', 'webcare-pro-security'),
-            'disable_webcare_2fa'           => __('WebCare Pro built-in 2FA disabled so your standalone 2FA plugin runs without duplicate prompts.', 'webcare-pro-security'),
-            default                         => __('Compatibility fix applied successfully.', 'webcare-pro-security'),
-        };
-
+        SettingsManager::reset_settings_cache();
+        $live = SettingsManager::get_settings();
+        if (SettingsManager::get_settings_revision() !== $expected_revision + 1 ||
+            array_intersect_key($live, $patch) !== $patch) {
+            return ['success' => false, 'status' => 409, 'code' => 'check_changed',
+                'message' => __('Could not confirm the saved change. Refresh settings before continuing.', 'webcare-pro-security')];
+        }
         return [
-            'success' => true,
-            'action'  => $action,
-            'message' => $success_msg,
+            'success'      => true,
+            'action'       => $action,
+            'settings'     => SettingsManager::get_settings_for_ui($live),
+            'revision'     => $expected_revision + 1,
+            'applied_keys' => array_keys($patch),
+            'message'      => __('WebCare Pro saved the setting. Test the affected task before concluding that it works.', 'webcare-pro-security'),
             'report'  => self::run_check(),
         ];
     }

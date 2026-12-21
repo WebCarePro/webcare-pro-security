@@ -1,627 +1,255 @@
-import { useState, useEffect, useMemo } from '@wordpress/element';
-import { InlineConfirmPopover } from './components/InlineConfirmPopover';
+import { useEffect, useRef, useState } from '@wordpress/element';
+import { __, sprintf } from '@wordpress/i18n';
 import { ConfirmDialog } from './components/ConfirmDialog';
-import { EmptyStateCard } from './components/ui/EmptyStateCard';
-import { copyToClipboard as copyTextToClipboard } from './utils/clipboard';
-import {
-  Archive,
-  RotateCcw,
-  Trash2,
-  CheckCircle2,
-  AlertTriangle,
-  ShieldCheck,
-  Copy,
-  Check,
-  RefreshCw,
-  Search,
-  Filter,
-  ArrowLeft,
-  Lock,
-  FolderLock,
-  ShieldAlert,
-  Clock,
-  HardDrive
-} from 'lucide-react';
+import type { ReportRequest } from './hooks/useScanRecords';
 
-interface QuarantineRecord {
+type RecordItem = {
   id: number;
-  scan_id: number;
-  issue_id: number;
   original_path: string;
-  quarantine_filename: string;
   sha256: string;
   file_size: number;
-  file_perms: string;
   status: 'quarantined' | 'restored';
   quarantined_at: string;
   restored_at?: string;
+};
+type Page = { records: RecordItem[]; total: number; page: number; limit: number; checked_at: string };
+type Filters = { page: number; status: string; search: string };
+type Action =
+  | { kind: 'restore'; file: RecordItem; revision: string; checked: string }
+  | { kind: 'remove'; file: RecordItem }
+  | { kind: 'clear'; files: RecordItem[] };
+type Props = { apiRequest: ReportRequest; onChange?: () => void };
+
+const initial: Filters = { page: 1, status: 'all', search: '' };
+const base = '/webcare-pro-security/v1/quarantine';
+const timestamp = (date: string) => new Date(date).toLocaleString();
+const validDate = (date: unknown) => typeof date === 'string' && Number.isFinite(Date.parse(date));
+const digest = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+function validPage(data: any): data is Page {
+  return data?.success === true && Array.isArray(data.records) && Number.isSafeInteger(data.total)
+    && data.total >= 0 && data.limit === 25 && Number.isSafeInteger(data.page) && data.page > 0
+    && data.page <= Math.max(1, Math.ceil(data.total / data.limit)) && validDate(data.checked_at)
+    && data.records.length === Math.min(data.limit, data.total - (data.page - 1) * data.limit)
+    && data.records.every((file: RecordItem) => file && Number.isSafeInteger(file.id) && file.id > 0
+      && ['restored', 'quarantined'].includes(file.status) && typeof file.original_path === 'string' && file.original_path
+      && Number.isSafeInteger(file.file_size) && file.file_size >= 0 && digest(file.sha256));
 }
 
-interface QuarantinePageProps {
-  apiRequest: (options: any) => Promise<any>;
-  onNavigateToDashboard?: () => void;
-  isEmbedded?: boolean;
-}
-
-export const QuarantinePage = ({ apiRequest, onNavigateToDashboard, isEmbedded }: QuarantinePageProps) => {
-  const [records, setRecords] = useState<QuarantineRecord[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [searchQuery, setSearchQuery] = useState<string>('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'quarantined' | 'restored'>('all');
-  const [copiedPath, setCopiedPath] = useState<string | null>(null);
-  const [actionLoadingId, setActionLoadingId] = useState<number | null>(null);
-  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
-  const [confirmClearRestoredOpen, setConfirmClearRestoredOpen] = useState(false);
-
-  const loadRecords = async () => {
-    setLoading(true);
-    try {
-      const res: any = await apiRequest({ path: '/webcare-pro-security/v1/quarantine' });
-      if (res && res.success && Array.isArray(res.records)) {
-        setRecords(res.records);
-      } else {
-        setRecords([]);
-      }
-    } catch (err) {
-      console.error('Failed to load quarantine records', err);
-      setFeedback({ type: 'error', message: 'Failed to retrieve quarantine records from server.' });
-    } finally {
-      setLoading(false);
-    }
-  };
+export function QuarantinePage({ apiRequest, onChange }: Props) {
+  const [filters, setFilters] = useState(initial);
+  const [search, setSearch] = useState('');
+  const [data, setData] = useState<Page | null>(null);
+  const [busy, setBusy] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [notice, setNotice] = useState<{ message: string; error?: boolean } | null>(null);
+  const [action, setAction] = useState<Action | null>(null);
+  const [pending, setPending] = useState(false);
+  const [checking, setChecking] = useState(0);
+  const preview = useRef<AbortController | null>(null);
+  const saving = useRef(false);
+  const mounted = useRef(false);
+  const result = useRef<HTMLParagraphElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    loadRecords();
+    mounted.current = true;
+    return () => { mounted.current = false; preview.current?.abort(); };
   }, []);
-
-  const handleRestore = async (record: QuarantineRecord) => {
-    setActionLoadingId(record.id);
-    try {
-      const res: any = await apiRequest({
-        path: `/webcare-pro-security/v1/quarantine/${record.id}/restore`,
-        method: 'POST',
-      });
-      if (res && res.success) {
-        setFeedback({ type: 'success', message: res.message || 'File successfully decrypted and restored to disk!' });
-        loadRecords();
-      } else {
-        setFeedback({ type: 'error', message: res?.message || 'Failed to restore file.' });
-      }
-    } catch (err: any) {
-      console.error(err);
-      setFeedback({ type: 'error', message: err?.message || 'Server error while attempting file restoration.' });
-    } finally {
-      setActionLoadingId(null);
-    }
-  };
-
-  const handleClearAllRestored = async () => {
-    setLoading(true);
-    try {
-      const res: any = await apiRequest({
-        path: '/webcare-pro-security/v1/quarantine/restored',
-        method: 'DELETE',
-      });
-      if (res && res.success) {
-        setFeedback({ type: 'success', message: res.message || 'Restored history records successfully cleared.' });
-        loadRecords();
-      } else {
-        setFeedback({ type: 'error', message: res?.message || 'Failed to clear restored records.' });
-      }
-    } catch (err: any) {
-      console.error(err);
-      setFeedback({ type: 'error', message: err?.message || 'Server error while clearing restored records.' });
-    } finally {
-      setLoading(false);
-      setConfirmClearRestoredOpen(false);
-    }
-  };
-
-  const handleDelete = async (record: QuarantineRecord) => {
-    const isRestored = record.status === 'restored';
-    setActionLoadingId(record.id);
-    try {
-      const res: any = await apiRequest({
-        path: `/webcare-pro-security/v1/quarantine/${record.id}`,
-        method: 'DELETE',
-      });
-      if (res && res.success) {
-        setFeedback({
-          type: 'success',
-          message:
-            res.message ||
-            (isRestored
-              ? 'Vault history entry removed. (Live site file remains untouched).'
-              : 'Quarantined file permanently deleted from vault.'),
+  useEffect(() => {
+    const request = new AbortController();
+    setBusy(true);
+    setFailed(false);
+    void (async () => {
+      try {
+        const response = await apiRequest({
+          ...(filters.search ? { path: base + '/search', method: 'POST', data: filters }
+            : { path: filters.status === 'all' && filters.page === 1 ? base : base + `?page=${filters.page}&status=${filters.status}` }),
+          signal: request.signal,
         });
-        loadRecords();
-      } else {
-        setFeedback({ type: 'error', message: res?.message || 'Failed to delete quarantined record.' });
+        if (!validPage(response)) throw Error('unavailable');
+        if (!request.signal.aborted) setData(response);
+      } catch {
+        if (!request.signal.aborted) setFailed(true);
+      } finally {
+        if (!request.signal.aborted) setBusy(false);
       }
-    } catch (err: any) {
-      console.error(err);
-      setFeedback({ type: 'error', message: err?.message || 'Server error while attempting file deletion.' });
+    })();
+    return () => request.abort();
+  }, [filters, apiRequest]);
+
+  const change = (patch: Partial<Filters>) => {
+    preview.current?.abort();
+    setChecking(0);
+    setNotice(null);
+    setFilters(previous => ({ ...previous, ...patch }));
+  };
+  function announce(message: string, error = false) {
+    setNotice({message, error});
+    window.requestAnimationFrame(() => result.current?.focus());
+  }
+
+  async function review(file: RecordItem) {
+    preview.current?.abort();
+    const controller = new AbortController();
+    preview.current = controller;
+    setChecking(file.id);
+    setNotice(null);
+    try {
+      const res = await apiRequest({ path: `${base}/${file.id}/preview`, signal: controller.signal });
+      if (controller.signal.aborted) return;
+      if (res?.success === false && typeof res.message === 'string') return announce(res.message, true);
+      if (res?.success !== true || res.id !== file.id || res.sha256 !== file.sha256
+        || res.original_path !== file.original_path || res.file_size !== file.file_size
+        || !digest(res.revision) || !validDate(res.checked_at)) throw Error('stale');
+      setAction({ kind: 'restore', file, revision: res.revision, checked: res.checked_at });
+    } catch {
+      if (!controller.signal.aborted) announce(__('Preview unavailable. Refresh the vault and check the file again.', 'webcare-pro-security'), true);
     } finally {
-      setActionLoadingId(null);
+      if (!controller.signal.aborted) setChecking(0);
     }
-  };
+  }
 
-  const copyToClipboard = (text: string) => {
-    void copyTextToClipboard(text).then((copied) => {
-      if (copied) {
-        setCopiedPath(text);
-        setTimeout(() => setCopiedPath(null), 2000);
+  async function confirm() {
+    if (!action || saving.current) return;
+    saving.current = true;
+    setPending(true);
+    try {
+      const res = await apiRequest(action.kind === 'restore'
+        ? { path: `${base}/${action.file.id}/restore`, method: 'POST', data: { revision: action.revision } }
+        : action.kind === 'remove'
+          ? { path: `${base}/${action.file.id}`, method: 'DELETE', data: {status: action.file.status, sha256: action.file.sha256} }
+          : { path: base + '/restored', method: 'DELETE', data: {ids: action.files.map(file => file.id)} });
+      if (!mounted.current) return;
+      if (action.kind === 'restore') {
+        if (!validDate(res?.checked_at)) throw Error('unconfirmed');
+        const verified = res.success === true && res.id === action.file.id && res.sha256 === action.file.sha256 && res.verification === 'verified';
+        const status = verified ? __('Verified', 'webcare-pro-security')
+          : res.success === false && res.verification === 'rolled_back'
+            ? __('Rolled back', 'webcare-pro-security') : __('Verification incomplete', 'webcare-pro-security');
+        const next = verified ? __('The restored file and vault record match. Check the affected page and run a new scan.', 'webcare-pro-security')
+          : res.success === false && typeof res.message === 'string' ? res.message : __('Check the destination and vault record.', 'webcare-pro-security');
+        announce(`${status} · ${timestamp(res.checked_at)} · ${action.file.original_path} — ${next}`, !verified);
+      } else {
+        if (res?.success !== true || (action.kind === 'clear' && res.removed !== action.files.length)) throw Error('unconfirmed');
+        announce(res.message || __('Removal confirmed.', 'webcare-pro-security'));
       }
-    });
-  };
+    } catch {
+      if (mounted.current) announce(__('Verification incomplete. Check the current file and vault record before trying again.', 'webcare-pro-security'), true);
+    } finally {
+      saving.current = false;
+      if (mounted.current) {
+        setPending(false);
+        setAction(null);
+        setFilters(previous => ({ ...previous, page: data?.page ?? 1 }));
+        onChange?.();
+      }
+    }
+  }
 
-  const activeCount = useMemo(() => records.filter((r) => r.status === 'quarantined').length, [records]);
-  const restoredCount = useMemo(() => records.filter((r) => r.status === 'restored').length, [records]);
-
-  const filteredRecords = useMemo(() => {
-    return records.filter((r) => {
-      const matchesStatus = statusFilter === 'all' || r.status === statusFilter;
-      const q = searchQuery.toLowerCase().trim();
-      const matchesSearch =
-        !q ||
-        r.original_path.toLowerCase().includes(q) ||
-        r.quarantine_filename.toLowerCase().includes(q) ||
-        (r.sha256 && r.sha256.toLowerCase().includes(q));
-      return matchesStatus && matchesSearch;
-    });
-  }, [records, statusFilter, searchQuery]);
-
+  const restored = data?.records.filter(row => row.status === 'restored') ?? [];
+  const pages = data ? Math.ceil(data.total / data.limit) : 0;
+  const disabled = busy || failed || !!checking || pending;
+  const removeCopy = action?.kind === 'remove' && action.file.status === 'quarantined';
   return (
-    <div className="webcare-container" style={{ width: '100%', maxWidth: '100%', margin: '0', paddingBottom: isEmbedded ? '20px' : '60px' }}>
-      {/* Top Header Card */}
-      {!isEmbedded && (
-        <div className="webcare-card" style={{ marginBottom: '24px', padding: '28px 32px' }}>
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '20px' }}>
+    <section className="webcare-quarantine-review webcare-waf-table-card" aria-label={__('Quarantined files', 'webcare-pro-security')}>
+      <header>
+        <div>
+          <h2>{__('Quarantined files', 'webcare-pro-security')}</h2>
+          <p>{__('Review a private copy before returning it to your site. Times on file records use the site time zone.', 'webcare-pro-security')}</p>
+        </div>
+        <button type="button" className="webcare-btn webcare-btn-secondary" onClick={() => change({})} disabled={busy}>
+          {failed ? __('Retry', 'webcare-pro-security') : __('Refresh', 'webcare-pro-security')}
+        </button>
+      </header>
+      <form onSubmit={event => { event.preventDefault(); change({ search: search.trim(), page: 1 }); }}>
+        <label>{__('File name or path', 'webcare-pro-security')}
+          <input type="search" ref={searchRef} className="webcare-input" value={search} autoComplete="off"
+            maxLength={128} onChange={event => setSearch(event.target.value)} />
+        </label>
+        <label>{__('Status', 'webcare-pro-security')}
+          <select className="webcare-input" value={filters.status} onChange={event => change({status: event.target.value, search: search.trim(), page: 1})}>
+            <option value="all">{__('All records', 'webcare-pro-security')}</option>
+            <option value="quarantined">{__('In quarantine', 'webcare-pro-security')}</option>
+            <option value="restored">{__('Restored', 'webcare-pro-security')}</option>
+          </select>
+        </label>
+        <button type="submit" className="webcare-btn webcare-btn-secondary">{__('Search files', 'webcare-pro-security')}</button>
+        {(search || filters.search || filters.status !== 'all') && <button type="button" className="webcare-btn webcare-btn-secondary"
+          onClick={() => { setSearch(''); change(initial); searchRef.current?.focus(); }}>{__('Clear filters', 'webcare-pro-security')}</button>}
+      </form>
+      {notice && <p className="webcare-report-message" ref={result} tabIndex={-1}
+        role={notice.error ? 'alert' : 'status'}>{notice.message}</p>}
+      {failed && <p role="alert">{__('Quarantine records unavailable. Check private storage and retry.', 'webcare-pro-security')}</p>}
+      {busy && <p role="status">{__('Loading quarantine…', 'webcare-pro-security')}</p>}
+      {data && <>
+        <p role="status">
+          {failed || busy ? __('Last confirmed list', 'webcare-pro-security') : __('Matching records', 'webcare-pro-security')}
+          {' · '}{data.total.toLocaleString()}{' · '}{timestamp(data.checked_at)}
+        </p>
+        {!data.total && !busy && !failed && <p>{filters.search || filters.status !== 'all'
+          ? __('No records match these filters.', 'webcare-pro-security') : __('No files are recorded in this vault.', 'webcare-pro-security')}</p>}
+        <ul>
+          {data.records.map(file => {
+            const isolated = file.status === 'quarantined';
+            return <li key={file.id}>
               <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '14px', marginBottom: '10px' }}>
-                  <div style={{ background: 'var(--webcare-badge-clean-bg, #ecfdf5)', padding: '12px', borderRadius: '12px', border: '1px solid var(--webcare-badge-clean-border, #a7f3d0)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                    <Archive size={28} color="#059669" />
-                  </div>
-                  <div>
-                    <h1 style={{ margin: 0, fontSize: '24px', fontWeight: 800, color: 'inherit', display: 'flex', alignItems: 'center', gap: '12px', letterSpacing: '-0.02em' }}>
-                      Quarantine Vault &amp; File Isolation
-                    </h1>
-                    <p style={{ margin: '4px 0 0 0', fontSize: '14px', color: 'var(--webcare-text-secondary, #64748b)' }}>
-                      Cryptographic storage vault for isolated backdoors, neutralized webshells, and quarantined malware.
-                    </p>
-                  </div>
-                </div>
-
-                {/* Security Posture Chips */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginTop: '16px' }}>
-                  <span className="webcare-badge-clean">
-                    <Lock size={13} />
-                    AES-256-GCM AEAD Encrypted at Rest
-                  </span>
-                  <span className="webcare-badge-purple">
-                    <FolderLock size={13} />
-                    Execution Defanged (__halt_compiler)
-                  </span>
-                  <span className="webcare-badge-info">
-                    <ShieldCheck size={13} />
-                    Safety Snapshot Retained for 14 Days
-                  </span>
-                  <span className="webcare-badge-neutral">
-                    Storage: <code>uploads/webcare-pro-security/.vault/</code>
-                  </span>
-                </div>
+                <span className={`webcare-badge-pill ${isolated ? 'webcare-badge-warn' : 'webcare-badge-info'}`}>
+                  {isolated ? __('In quarantine', 'webcare-pro-security') : __('Restored', 'webcare-pro-security')}
+                </span>
+                <code dir="ltr">{file.original_path}</code>
+                <small>{(isolated ? file.quarantined_at : file.restored_at) || __('Time unavailable', 'webcare-pro-security')}
+                  {' · '}{file.file_size.toLocaleString()} {__('bytes', 'webcare-pro-security')}</small>
+                <details><summary>{__('File fingerprint', 'webcare-pro-security')}</summary><code dir="ltr">SHA-256 {file.sha256}</code></details>
               </div>
-
-              {/* Header Right Actions */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                {onNavigateToDashboard && (
-                  <button
-                    type="button"
-                    className="webcare-btn-secondary"
-                    onClick={onNavigateToDashboard}
-                  >
-                    <ArrowLeft size={15} />
-                    Dashboard
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="webcare-btn-primary"
-                  onClick={loadRecords}
-                  disabled={loading}
-                >
-                  <RefreshCw size={15} className={loading ? 'webcare-spin-icon' : ''} />
-                  Refresh Vault
+              <div className="webcare-quarantine-actions">
+                {isolated && <button type="button" className="webcare-btn webcare-btn-primary" disabled={disabled}
+                  onClick={() => review(file)}>
+                  {checking === file.id ? __('Checking…', 'webcare-pro-security') : __('Preview restore', 'webcare-pro-security')}
+                  <span className="screen-reader-text"> {file.original_path}</span>
+                </button>}
+                <button type="button" className="webcare-btn webcare-btn-secondary" disabled={disabled}
+                  onClick={() => setAction({kind: 'remove', file})}>
+                  {isolated ? __('Delete copy', 'webcare-pro-security') : __('Remove record', 'webcare-pro-security')}
+                  <span className="screen-reader-text"> {file.original_path}</span>
                 </button>
               </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Feedback Banner */}
-      {feedback && (
-        <div
-          style={{
-            marginBottom: '20px',
-            padding: '14px 20px',
-            borderRadius: '10px',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            background: feedback.type === 'success' ? '#ecfdf5' : '#fef2f2',
-            color: feedback.type === 'success' ? '#065f46' : '#991b1b',
-            border: `1px solid ${feedback.type === 'success' ? '#a7f3d0' : '#fecaca'}`,
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '13.5px', fontWeight: 600 }}>
-            {feedback.type === 'success' ? <CheckCircle2 size={18} color="#10b981" /> : <AlertTriangle size={18} color="#ef4444" />}
-            <span>{feedback.message}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'inherit', fontWeight: 700 }}
-          >
-            ✕
-          </button>
-        </div>
-      )}
-
-      {/* Cyber Metric Cards */}
-      <div className="webcare-quarantine-metrics-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '16px', marginBottom: '24px' }}>
-        {/* Card 1: Active Quarantined */}
-        <div className="webcare-quarantine-kpi-card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-            <div>
-              <div className="webcare-quarantine-kpi-label">
-                Active Quarantined Files
-              </div>
-              <div style={{ fontSize: '28px', fontWeight: 800, color: activeCount > 0 ? '#ef4444' : '#10b981', marginTop: '6px' }}>
-                {activeCount}
-              </div>
-              <div className="webcare-quarantine-kpi-sub" style={{ marginTop: '4px' }}>
-                {activeCount > 0 ? 'Threats isolated & locked in vault' : 'Zero active quarantined threats'}
-              </div>
-            </div>
-            <div className={`webcare-quarantine-kpi-icon ${activeCount > 0 ? 'is-danger' : 'is-success'}`}>
-              <ShieldAlert size={22} color={activeCount > 0 ? '#dc2626' : '#10b981'} />
-            </div>
-          </div>
-        </div>
-
-        {/* Card 2: Restored Files */}
-        <div className="webcare-quarantine-kpi-card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-            <div>
-              <div className="webcare-quarantine-kpi-label">
-                Restored Files
-              </div>
-              <div style={{ fontSize: '28px', fontWeight: 800, color: '#0284c7', marginTop: '6px' }}>
-                {restoredCount}
-              </div>
-              <div className="webcare-quarantine-kpi-sub" style={{ marginTop: '4px' }}>
-                Safely recovered & decrypted to disk
-              </div>
-            </div>
-            <div className="webcare-quarantine-kpi-icon is-info">
-              <RotateCcw size={22} color="#0284c7" />
-            </div>
-          </div>
-        </div>
-
-        {/* Card 3: Total Vault Records */}
-        <div className="webcare-quarantine-kpi-card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-            <div>
-              <div className="webcare-quarantine-kpi-label">
-                Total Vault History
-              </div>
-              <div className="webcare-quarantine-kpi-val" style={{ fontSize: '28px', fontWeight: 800, marginTop: '6px' }}>
-                {records.length}
-              </div>
-              <div className="webcare-quarantine-kpi-sub" style={{ marginTop: '4px' }}>
-                All-time historical quarantine events
-              </div>
-            </div>
-            <div className="webcare-quarantine-kpi-icon is-neutral">
-              <Archive size={22} color="#64748b" />
-            </div>
-          </div>
-        </div>
-
-        {/* Card 4: Vault Encryption Status */}
-        <div className="webcare-quarantine-kpi-card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-            <div>
-              <div className="webcare-quarantine-kpi-label">
-                Vault Cryptography
-              </div>
-              <div style={{ fontSize: '20px', fontWeight: 800, color: '#059669', marginTop: '10px' }}>
-                AES-256-GCM
-              </div>
-              <div className="webcare-quarantine-kpi-sub" style={{ marginTop: '4px' }}>
-                AEAD cipher with execution barrier
-              </div>
-            </div>
-            <div className="webcare-quarantine-kpi-icon is-success">
-              <ShieldCheck size={22} color="#059669" />
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Main Table Container Card */}
-      <div className="webcare-quarantine-main-card">
-        {/* Toolbar: Filter Tabs & Search */}
-        <div className="webcare-quarantine-toolbar">
-          {/* Status Tabs */}
-          <div className="webcare-quarantine-tab-pill-track">
-            <button
-              type="button"
-              onClick={() => setStatusFilter('all')}
-              className={`webcare-quarantine-filter-tab ${statusFilter === 'all' ? 'is-active is-all' : ''}`}
-            >
-              All Records ({records.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setStatusFilter('quarantined')}
-              className={`webcare-quarantine-filter-tab ${statusFilter === 'quarantined' ? 'is-active is-quarantined' : ''}`}
-            >
-              Quarantined ({activeCount})
-            </button>
-            <button
-              type="button"
-              onClick={() => setStatusFilter('restored')}
-              className={`webcare-quarantine-filter-tab ${statusFilter === 'restored' ? 'is-active is-restored' : ''}`}
-            >
-              Restored ({restoredCount})
-            </button>
-          </div>
-
-          {/* Right Toolbar Controls */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flex: '1', maxWidth: '600px', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-            {restoredCount > 0 && (
-              <button
-                type="button"
-                className="webcare-btn webcare-quarantine-btn-clear"
-                onClick={() => setConfirmClearRestoredOpen(true)}
-                disabled={loading}
-                title="Remove all restored audit log entries. Live website files remain completely untouched."
-              >
-                <Trash2 size={13} />
-                <span>Clear Restored History ({restoredCount})</span>
-              </button>
-            )}
-
-            {/* Search Box */}
-            <div style={{ position: 'relative', minWidth: '260px', flex: '1', maxWidth: '360px' }}>
-              <Search size={16} color="#94a3b8" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
-              <input
-                type="text"
-                placeholder="Search by path, vault file, or SHA-256..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="webcare-quarantine-search-input"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  style={{ position: 'absolute', right: '10px', top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', fontSize: '12px' }}
-                >
-                  ✕
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Content Table */}
-        {loading ? (
-          <div style={{ padding: '60px', textAlign: 'center', color: '#64748b' }}>
-            <RefreshCw size={28} className="webcare-spin-icon" style={{ margin: '0 auto 12px auto' }} />
-            <div style={{ fontSize: '14px', fontWeight: 600 }}>Loading encrypted vault records...</div>
-          </div>
-        ) : filteredRecords.length === 0 ? (
-          <EmptyStateCard
-            icon={ShieldCheck}
-            title={searchQuery || statusFilter !== 'all' ? 'No Matching Quarantine Records' : 'Quarantine vault is empty — no isolated files need attention.'}
-            description={searchQuery || statusFilter !== 'all'
-              ? 'Try clearing your search query or switching status filters to view records.'
-              : 'Zero active threats or suspicious scripts are currently quarantined. When suspicious files or webshells are detected, you can safely isolate them with 1-click while retaining 14-day safety snapshots in WebCare Vault.'}
-            badge="Vault Clean"
-            badgeType="clean"
-            actionLabel={(searchQuery || statusFilter !== 'all') ? 'Reset Filters' : undefined}
-            onAction={() => {
-              setSearchQuery('');
-              setStatusFilter('all');
-            }}
-          />
-        ) : (
-          <div className="webcare-quarantine-table-wrap">
-            <table className="webcare-quarantine-table">
-              <thead>
-                <tr>
-                  <th style={{ padding: '12px 20px', width: 'auto' }}>
-                    Quarantined File & Hash
-                  </th>
-                  <th style={{ padding: '12px 16px', width: '110px' }}>
-                    Size
-                  </th>
-                  <th style={{ padding: '12px 16px', width: '160px' }}>
-                    Quarantined At
-                  </th>
-                  <th style={{ padding: '12px 16px', width: '130px' }}>
-                    Status
-                  </th>
-                  <th style={{ padding: '12px 20px', textAlign: 'right', width: '220px' }}>
-                    Actions
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredRecords.map((q, idx) => {
-                  const isBusy = actionLoadingId === q.id;
-                  return (
-                    <tr
-                      key={q.id}
-                      className={`webcare-quarantine-row is-${q.status}`}
-                    >
-                      <td style={{ padding: '16px 20px' }}>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                            <div className="webcare-quarantine-path-chip">
-                              <span>{q.original_path}</span>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  copyToClipboard(q.original_path);
-                                }}
-                                style={{
-                                  background: 'none',
-                                  border: 'none',
-                                  padding: '2px',
-                                  cursor: 'pointer',
-                                  color: copiedPath === q.original_path ? '#16a34a' : 'inherit',
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                }}
-                                title="Copy original file path"
-                              >
-                                {copiedPath === q.original_path ? <Check size={12} color="#16a34a" /> : <Copy size={12} />}
-                              </button>
-                            </div>
-                          </div>
-
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '11px', color: '#64748b', flexWrap: 'wrap' }}>
-                            <span
-                              className="webcare-quarantine-vault-file-chip"
-                              title={`Isolated Vault Filename: ${q.quarantine_filename}`}
-                            >
-                              <Archive size={11} color="#64748b" />
-                              <span>{q.quarantine_filename}</span>
-                            </span>
-
-                            {q.sha256 && (
-                              <span
-                                style={{
-                                  fontFamily: 'monospace',
-                                  fontSize: '10px',
-                                  background: '#0f172a',
-                                  color: '#38bdf8',
-                                  padding: '2px 6px',
-                                  borderRadius: '4px',
-                                }}
-                                title={`Cryptographic SHA-256: ${q.sha256}`}
-                              >
-                                SHA: {q.sha256.substring(0, 16)}...
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </td>
-
-                      <td style={{ padding: '16px 16px', fontSize: '12.5px', color: '#334155', fontWeight: 600, whiteSpace: 'nowrap' }}>
-                        {(q.file_size / 1024).toFixed(1)} KB
-                      </td>
-
-                      <td style={{ padding: '16px 16px', fontSize: '12px', color: '#64748b', whiteSpace: 'nowrap' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-                          <Clock size={12} color="#94a3b8" />
-                          <span>{q.quarantined_at}</span>
-                        </div>
-                        {q.restored_at && (
-                          <div style={{ fontSize: '11px', color: '#059669', marginTop: '2px' }}>
-                            Restored: {q.restored_at}
-                          </div>
-                        )}
-                      </td>
-
-                      <td style={{ padding: '16px 16px', whiteSpace: 'nowrap' }}>
-                        <span className={`webcare-status-chip webcare-status-chip-${q.status === 'quarantined' ? 'quarantined' : 'repaired'}`}>
-                          {q.status === 'quarantined' ? (
-                            <>
-                              <Archive size={11} />
-                              <span>QUARANTINED</span>
-                            </>
-                          ) : (
-                            <>
-                              <Check size={11} />
-                              <span>RESTORED</span>
-                            </>
-                          )}
-                        </span>
-                      </td>
-
-                      <td style={{ padding: '16px 20px', textAlign: 'right', whiteSpace: 'nowrap' }}>
-                        <div style={{ display: 'inline-flex', gap: '8px', alignItems: 'center', justifyContent: 'flex-end' }}>
-                          {q.status === 'quarantined' ? (
-                            <>
-                              <InlineConfirmPopover
-                                buttonLabel="Restore"
-                                buttonIcon={<RotateCcw size={12} className={isBusy ? 'webcare-spin-icon' : ''} />}
-                                buttonClass="webcare-btn webcare-quarantine-btn-restore"
-                                disabled={isBusy}
-                                variant="primary"
-                                question={`Restore "${q.original_path.split('/').pop() || q.original_path}"?`}
-                                consequence={`Will decrypt and write this file back to ${q.original_path}`}
-                                confirmLabel="Restore File"
-                                onConfirm={() => handleRestore(q)}
-                              />
-
-                              <InlineConfirmPopover
-                                buttonLabel="Delete"
-                                buttonIcon={<Trash2 size={12} />}
-                                buttonClass="webcare-btn webcare-quarantine-btn-delete"
-                                disabled={isBusy}
-                                variant="danger"
-                                question={`Delete isolated vault file?`}
-                                consequence="This will permanently delete this quarantined file from storage vault. This cannot be undone."
-                                confirmLabel="Delete Vault File"
-                                onConfirm={() => handleDelete(q)}
-                              />
-                            </>
-                          ) : (
-                            <InlineConfirmPopover
-                              buttonLabel="Clear Log"
-                              buttonIcon={<Trash2 size={12} />}
-                              buttonClass="webcare-btn webcare-quarantine-btn-clear-log"
-                              disabled={isBusy}
-                              variant="warning"
-                              question="Remove entry from vault history?"
-                              consequence="The restored file on your website will remain active. Only the audit entry is removed."
-                              confirmLabel="Remove Entry"
-                              onConfirm={() => handleDelete(q)}
-                            />
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
-      <ConfirmDialog
-        isOpen={confirmClearRestoredOpen}
-        title="Clear Restored Vault History"
-        message="Are you sure you want to clear all restored records from the vault history? All restored files on your website will remain active and completely untouched. This only cleans up historical audit log records."
-        targetItem={`${restoredCount} Restored History Records`}
-        confirmLabel="Clear Vault History"
-        variant="warning"
-        isLoading={loading}
-        onConfirm={handleClearAllRestored}
-        onClose={() => setConfirmClearRestoredOpen(false)}
-      />
-    </div>
+            </li>;
+          })}
+        </ul>
+        <footer>
+          {pages > 1 && <nav aria-label={__('Quarantine pages', 'webcare-pro-security')}>
+            <button className="webcare-btn webcare-btn-secondary" type="button" disabled={busy || failed || data.page <= 1}
+              onClick={() => change({page: data.page - 1})}>{__('Previous', 'webcare-pro-security')}</button>
+            {/* translators: 1: current page, 2: number of pages. */}
+            <span>{sprintf(__('Page %1$d of %2$d', 'webcare-pro-security'), data.page, pages)}</span>
+            <button className="webcare-btn webcare-btn-secondary" type="button" disabled={busy || failed || data.page >= pages}
+              onClick={() => change({page: data.page + 1})}>{__('Next', 'webcare-pro-security')}</button>
+          </nav>}
+          {restored.length > 1 && <button className="webcare-btn webcare-btn-secondary" type="button" disabled={disabled}
+            onClick={() => setAction({kind: 'clear', files: restored})}>
+            {__('Remove restored history on this page', 'webcare-pro-security')} ({restored.length})
+          </button>}
+        </footer>
+      </>}
+      {action && <ConfirmDialog isOpen isLoading={pending} onClose={() => setAction(null)} onConfirm={confirm}
+        title={action.kind === 'restore' ? __('Preview restore', 'webcare-pro-security')
+          : removeCopy ? __('Permanently delete this copy?', 'webcare-pro-security') : __('Remove restored history?', 'webcare-pro-security')}
+        variant={removeCopy ? 'danger' : 'warning'}
+        confirmLabel={action.kind === 'restore' ? __('Restore file', 'webcare-pro-security')
+          : removeCopy ? __('Delete permanently', 'webcare-pro-security') : __('Remove history', 'webcare-pro-security')}
+        message={action.kind === 'restore' ? <div className="webcare-restore-preview">
+          <p>{__('File in quarantine', 'webcare-pro-security')} · {action.file.quarantined_at} · {action.file.file_size.toLocaleString()} {__('bytes', 'webcare-pro-security')}</p>
+          <code dir="ltr">{action.file.original_path}</code>
+          <p>{__('Private copy found. Original location is free.', 'webcare-pro-security')} {timestamp(action.checked)}</p>
+          <p>{__('Restore only if you recognize this file. It will become available on your site. No existing file will be replaced.', 'webcare-pro-security')}</p>
+          <p>{__('WebCare Pro checks the fingerprint before placing the file, then verifies the restored bytes and vault record before removing the copy.', 'webcare-pro-security')}</p>
+          <code dir="ltr">SHA-256 {action.file.sha256}</code>
+          <p>{__('To isolate it again, review the reopened finding in Scanner.', 'webcare-pro-security')}</p>
+        </div> : <>
+          <p>{removeCopy ? __('This permanently removes the private file and its record. You cannot undo this action.', 'webcare-pro-security')
+            : __('This removes only the history shown below. Restored files stay in place.', 'webcare-pro-security')}</p>
+          {(action.kind === 'clear' ? action.files : [action.file]).map(file => <p key={file.id}><code dir="ltr">{file.original_path}</code></p>)}
+        </>} />}
+    </section>
   );
-};
-
-export default QuarantinePage;
+}

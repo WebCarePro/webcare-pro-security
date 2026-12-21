@@ -69,6 +69,12 @@ final class RuntimeConfigCache {
                 'webcareproscan_storage_vault_token',
                 'webcareproscan_settings',
                 'webcareproscan_caf_stack_snapshot',
+                // These fixed keys are read during settings hydration or request evaluation.
+                // Keep the sealed keyring in the request-local option cache only.
+                'webcareproscan_vault_keyring',
+                'webcareproscan_vault_keyring_active',
+                'webcareproscan_whitelisted_ips_meta',
+                'webcareproscan_hp_salt',
             ]);
         } catch (\Throwable) {
             // A database drop-in can be unavailable this early. Keep ordinary reads.

@@ -589,8 +589,11 @@ class ScanVaultManager {
             return [];
         }
 
+        // Stop on malformed or oversized inventories rather than searching the whole file.
+        $limit = min(100, max(0, $limit));
+        $remaining = $limit + 4;
         if ($is_temp) {
-            while (($line = fgets($fp)) !== false && count($items) < $limit) {
+            while ($remaining-- > 0 && count($items) < $limit && ($line = fgets($fp, self::MAX_RECORD_BYTES + 1)) !== false) {
                 $line = trim($line);
                 if (!empty($line)) {
                     $dec = json_decode($line, true);
@@ -602,7 +605,7 @@ class ScanVaultManager {
         } else {
             // Finalized JSON: locate "files": [ and extract objects line-by-line
             $in_files_block = false;
-            while (($line = fgets($fp)) !== false && count($items) < $limit) {
+            while ($remaining-- > 0 && count($items) < $limit && ($line = fgets($fp, self::MAX_RECORD_BYTES + 12)) !== false) {
                 if (!$in_files_block) {
                     if (strpos($line, '"files": [') !== false) {
                         $in_files_block = true;

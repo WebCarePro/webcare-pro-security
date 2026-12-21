@@ -51,7 +51,7 @@ export const DeveloperDeepDive: React.FC<DeveloperDeepDiveProps> = ({
               height: '28px',
               borderRadius: '8px',
               background: 'rgba(79, 70, 229, 0.08)',
-              color: 'var(--webcare-primary, #4f46e5)',
+              color: 'var(--webcare-action-text)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -71,7 +71,7 @@ export const DeveloperDeepDive: React.FC<DeveloperDeepDiveProps> = ({
                 padding: '2px 8px',
                 borderRadius: '9999px',
                 background: 'rgba(79, 70, 229, 0.08)',
-                color: 'var(--webcare-primary, #4f46e5)',
+                color: 'var(--webcare-action-text)',
                 border: '1px solid rgba(79, 70, 229, 0.2)',
               }}
             >

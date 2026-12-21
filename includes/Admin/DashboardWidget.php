@@ -1,13 +1,5 @@
 <?php
-/**
- * DashboardWidget - WebCare Pro Security & Firewall Overview Widget
- *
- * Renders a lightweight, high-contrast, zero-DB bloat security status card
- * directly on the WordPress admin dashboard (wp-admin/index.php).
- *
- * @package WebCareProScanner\Admin
- * @since 3.24.0
- */
+/** WordPress dashboard overview for administrators. */
 
 declare(strict_types=1);
 
@@ -17,7 +9,8 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-use WebCareProScanner\Firewall\Core\WafVaultManager;
+use WebCareProScanner\Scan\ScanOutcome;
+use WebCareProScanner\System\SettingsManager;
 use WebCareProScanner\Firewall\WafFileLogger;
 use WebCareProScanner\Firewall\RescueAssistantManager;
 
@@ -35,7 +28,7 @@ final class DashboardWidget {
 
         wp_add_dashboard_widget(
             'webcareproscan_security_overview',
-            esc_html__('WebCare Pro — Security Overview', 'webcare-pro-security'),
+            esc_html__('WebCare Pro Security Overview', 'webcare-pro-security'),
             [self::class, 'render']
         );
     }
@@ -82,14 +75,15 @@ final class DashboardWidget {
 }
 .webcare-privacy-tag {
     font-size: 11px;
-    color: #64748b;
+    color: #475569;
     display: inline-flex;
     align-items: center;
     gap: 4px;
 }
 .webcare-kpi-grid {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 100px), 1fr));
+    overflow-wrap: anywhere;
     gap: 8px;
     margin-bottom: 14px;
 }
@@ -108,7 +102,7 @@ final class DashboardWidget {
 }
 .webcare-kpi-label {
     font-size: 11px;
-    color: #64748b;
+    color: #475569;
     font-weight: 500;
     line-height: 1.3;
 }
@@ -154,31 +148,16 @@ CSS;
         $is_safe_mode = !empty($pause_state['paused']);
         $safe_mode_remaining = (int) ($pause_state['seconds_remaining'] ?? 0);
 
-        // 2. Metrics (O(1) JSON file/vault lookups, zero heavy SQL)
-        $today_stats = class_exists(WafFileLogger::class) ? WafFileLogger::get_log_stats('today') : [];
-        $blocks_today = (int) ($today_stats['blocked_24h'] ?? 0);
-
-        $week_stats = class_exists(WafFileLogger::class) ? WafFileLogger::get_log_stats('7days') : [];
-        $blocks_7days = (int) ($week_stats['blocked_24h'] ?? 0);
-        if ($blocks_7days < $blocks_today) {
-            $blocks_7days = $blocks_today;
-        }
-
-        // 3. Last Scan Finding Summary
-        $last_scan = get_option('webcareproscan_last_scan_summary', []);
-        $total_findings = 0;
-        $scan_date = '';
-        if (is_array($last_scan)) {
-            $total_findings = (int) ($last_scan['total_issues'] ?? ($last_scan['issues_count'] ?? 0));
-            if (!empty($last_scan['completed_at'])) {
-                $scan_date = date_i18n(get_option('date_format'), (int) $last_scan['completed_at']);
-            }
-        }
-
-        // URLs
-        $dashboard_url = \WebCareProScanner\Admin\RouteRegistry::url('webcare-pro-security');
-        $waf_logs_url  = \WebCareProScanner\Admin\RouteRegistry::url('webcare-pro-logs');
-        $scanner_url   = \WebCareProScanner\Admin\RouteRegistry::url('webcare-pro-scanner');
+        $today = WafFileLogger::get_log_stats('today');
+        $settings = SettingsManager::get_settings();
+        $enabled = !empty($settings['waf_enabled']) && ($settings['waf_mode'] ?? '') !== 'disabled';
+        $mode = !$enabled ? __('Firewall off', 'webcare-pro-security')
+            : (($settings['waf_mode'] ?? '') === 'learning'
+                ? __('Firewall learning', 'webcare-pro-security')
+                : __('Firewall enabled', 'webcare-pro-security'));
+        $dashboard_url = RouteRegistry::url('webcare-pro-security');
+        $waf_logs_url = RouteRegistry::url('webcare-pro-logs', 'firewall');
+        $history_url = RouteRegistry::url('webcare-pro-logs', 'scans');
 
         ?>
         <div class="webcare-widget-wrapper" style="margin: -6px -12px -12px; padding: 14px 16px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen-Sans, Ubuntu, Cantarell, sans-serif;">
@@ -197,9 +176,8 @@ CSS;
                             ?>
                         </span>
                     <?php else : ?>
-                        <span class="webcare-status-pill webcare-status-protected">
-                            <span class="dashicons dashicons-shield-alt" style="font-size: 14px; line-height: 1;"></span>
-                            <?php esc_html_e('Your Site is Protected · Firewall Active', 'webcare-pro-security'); ?>
+                        <span class="webcare-status-pill <?php echo esc_attr($enabled ? 'webcare-status-protected' : 'webcare-status-safe'); ?>">
+                            <?php echo esc_html($mode); ?>
                         </span>
                     <?php endif; ?>
                 </div>
@@ -208,57 +186,24 @@ CSS;
                     <?php esc_html_e('Local scanning', 'webcare-pro-security'); ?>
                 </div>
             </div>
-
-            <!-- 2. 3-Column Metric Row -->
             <div class="webcare-kpi-grid">
                 <div class="webcare-kpi-box">
-                    <div class="webcare-kpi-num" style="color: #0f172a;">
-                        <?php echo esc_html(number_format_i18n($blocks_today)); ?>
+                    <div class="webcare-kpi-num">
+                        <?php echo esc_html(isset($today['blocked']) ? number_format_i18n($today['blocked']) : __('Unavailable', 'webcare-pro-security')); ?>
                     </div>
-                    <div class="webcare-kpi-label">
-                        <?php esc_html_e('Blocked Today', 'webcare-pro-security'); ?>
-                        <div style="font-size: 9.5px; color: #94a3b8;"><?php esc_html_e('Automated probes stopped', 'webcare-pro-security'); ?></div>
-                    </div>
+                    <div class="webcare-kpi-label"><?php esc_html_e('Blocked Today (UTC)', 'webcare-pro-security'); ?></div>
                 </div>
-
                 <div class="webcare-kpi-box">
-                    <div class="webcare-kpi-num" style="color: #4f46e5;">
-                        <?php echo esc_html(number_format_i18n($blocks_7days)); ?>
+                    <div class="webcare-kpi-num">
+                        <?php echo esc_html(isset($today['total_intercepted']) ? number_format_i18n($today['total_intercepted']) : __('Unavailable', 'webcare-pro-security')); ?>
                     </div>
-                    <div class="webcare-kpi-label">
-                        <?php esc_html_e('7-Day Protection', 'webcare-pro-security'); ?>
-                        <div style="font-size: 9.5px; color: #94a3b8;"><?php esc_html_e('Shoppers unaffected', 'webcare-pro-security'); ?></div>
-                    </div>
+                    <div class="webcare-kpi-label"><?php esc_html_e('Logged events today (UTC)', 'webcare-pro-security'); ?></div>
                 </div>
-
                 <div class="webcare-kpi-box">
-                    <?php if ($total_findings === 0) : ?>
-                        <div class="webcare-kpi-num" style="color: #059669; font-size: 15px; margin-top: 2px;">
-                            <span class="dashicons dashicons-yes-alt" style="font-size: 16px; line-height: 1; vertical-align: -2px;"></span>
-                            <?php esc_html_e('All Clear', 'webcare-pro-security'); ?>
-                        </div>
-                        <div class="webcare-kpi-label">
-                            <?php esc_html_e('Last Site Check', 'webcare-pro-security'); ?>
-                            <?php if ($scan_date) : ?>
-                                <div style="font-size: 9.5px; color: #94a3b8;"><?php echo esc_html($scan_date); ?></div>
-                            <?php endif; ?>
-                        </div>
-                    <?php else : ?>
-                        <div class="webcare-kpi-num" style="color: #d97706; font-size: 15px; margin-top: 2px;">
-                            <?php
-                            /* translators: %d: number of findings */
-                            echo esc_html(sprintf(_n('%d Item to Review', '%d Items to Review', $total_findings, 'webcare-pro-security'), $total_findings));
-                            ?>
-                        </div>
-                        <div class="webcare-kpi-label">
-                            <?php esc_html_e('Last Site Check', 'webcare-pro-security'); ?>
-                            <div style="font-size: 9.5px; color: #94a3b8;"><?php esc_html_e('Action optional', 'webcare-pro-security'); ?></div>
-                        </div>
-                    <?php endif; ?>
+                    <div class="webcare-kpi-label"><?php esc_html_e('Latest scan', 'webcare-pro-security'); ?></div>
+                    <a href="<?php echo esc_url($history_url); ?>"><?php echo esc_html(ScanOutcome::latestLabel()); ?></a>
                 </div>
             </div>
-
-            <!-- 3. 1-Click Action Footer -->
             <div class="webcare-widget-footer">
                 <a href="<?php echo esc_url($dashboard_url); ?>" class="button button-primary" style="background: #4f46e5; border-color: #4338ca; font-weight: 600; font-size: 12px; height: 30px; line-height: 28px;">
                     <?php esc_html_e('Open Security Dashboard', 'webcare-pro-security'); ?>
@@ -269,8 +214,8 @@ CSS;
                         <?php esc_html_e('View Firewall Logs', 'webcare-pro-security'); ?>
                     </a>
                     <span>·</span>
-                    <a href="<?php echo esc_url($scanner_url); ?>">
-                        <?php esc_html_e('Run Quick Check', 'webcare-pro-security'); ?>
+                    <a href="<?php echo esc_url($history_url); ?>">
+                        <?php esc_html_e('Review Scan History', 'webcare-pro-security'); ?>
                     </a>
                 </div>
             </div>

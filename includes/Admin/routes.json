@@ -3,21 +3,136 @@
   "pillars": [
     {
       "id": "webcare-pro-security",
-      "title": "Dashboard",
-      "menu_title": "Dashboard",
-      "page_title": "WebCare Pro Security — Dashboard",
+      "title": "Overview",
+      "menu_title": "Overview",
+      "page_title": "Overview",
       "description": "Site protection status, recent blocks, and quick actions.",
       "bundle": "index",
       "icon": "shield",
       "default_tab": "",
       "mode": "all",
-      "tabs": []
+      "tabs": [],
+      "aliases": {},
+      "search": ["overview", "dashboard", "is my site safe", "site status"],
+      "actions": [
+        {
+          "id": "rescue",
+          "label": "Safe Mode",
+          "search": ["safe mode", "pause", "pause firewall", "rescue", "safe mode review", "temporary pause"],
+          "extra": {
+            "rescue": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "webcare-pro-scanner",
+      "title": "Scan",
+      "menu_title": "Scan",
+      "page_title": "Scan",
+      "description": "Scan files for malware, plugin vulnerabilities, and core changes.",
+      "bundle": "scan",
+      "icon": "scanner",
+      "default_tab": "malware",
+      "mode": "all",
+      "tabs": [
+        {
+          "id": "malware",
+          "label": "Malware Scan",
+          "mode": "all",
+          "description": "Full file scanner, heuristic analysis, webshell detection, and threat quarantine.",
+          "default_section": "issues",
+          "sections": [
+            {
+              "id": "issues",
+              "label": "Findings",
+              "mode": "all"
+            },
+            {
+              "id": "quarantine",
+              "label": "Quarantine",
+              "mode": "all"
+            },
+            {
+              "id": "files",
+              "label": "Files",
+              "mode": "all"
+            },
+            {
+              "id": "whitelist",
+              "label": "Exceptions",
+              "mode": "all"
+            },
+            {
+              "id": "baseline",
+              "label": "Baseline",
+              "mode": "all"
+            },
+            {
+              "id": "transactions",
+              "label": "Repair history",
+              "mode": "all"
+            },
+            {
+              "id": "attack_chain",
+              "label": "Related findings",
+              "mode": "all"
+            },
+            {
+              "id": "persistence",
+              "label": "Startup scripts",
+              "mode": "all"
+            }
+          ],
+          "search": ["first scan", "cancel scan", "scan", "run scan", "check for malware", "scan site", "stop scan", "malware", "virus", "trojan", "webshell", "security scan", "antivirus", "core", "plugins", "themes", "detector", "clean", "check website for malware", "scan plugins for backdoor"]
+        },
+        {
+          "id": "risks",
+          "label": "Plugin & Theme Risks",
+          "mode": "all",
+          "description": "Known CVE vulnerabilities in active plugins, themes, and WordPress core.",
+          "search": ["cve", "vulnerabilities", "updates", "vulnerability", "exploit", "known bugs", "advisory", "patch", "nist", "nvd", "security updates", "cisa kev", "virtual patch", "check plugin vulnerabilities", "review cve alerts", "unpatched plugins"]
+        },
+        {
+          "id": "file-changes",
+          "label": "Core File Changes",
+          "mode": "all",
+          "description": "File integrity monitoring (FIM), official checksum diffs, and permissions.",
+          "default_section": "checksums",
+          "sections": [
+            {
+              "id": "checksums",
+              "label": "File Verification",
+              "mode": "all"
+            },
+            {
+              "id": "permissions",
+              "label": "File Permissions",
+              "mode": "all"
+            }
+          ],
+          "search": ["fim", "integrity", "checksum", "core diff", "tamper", "file diff", "hash verification", "modified files", "wordpress core", "check core file changes", "verify wordpress files against checksums"]
+        },
+        {
+          "id": "targeted",
+          "label": "Targeted Checks",
+          "mode": "developer",
+          "description": "Focused directory scans, database content inspection, and custom signatures.",
+          "search": ["targeted", "audit", "database", "admin check", "sensitive files", "obfuscation", "custom scan", "run targeted audit", "check admin accounts", "scan database for spam"]
+        }
+      ],
+      "aliases": {
+        "file-integrity": "file-changes",
+        "fim": "file-changes",
+        "vulnerabilities": "risks",
+        "scan": "malware"
+      }
     },
     {
       "id": "webcare-pro-firewall",
       "title": "Firewall",
       "menu_title": "Firewall",
-      "page_title": "Firewall & Traffic Defense",
+      "page_title": "Firewall",
       "description": "Block attacks, manage rules, bots, AI crawlers, and Cloudflare.",
       "bundle": "firewall",
       "icon": "firewall",
@@ -28,19 +143,22 @@
           "id": "rules",
           "label": "Protection & Rules",
           "mode": "all",
-          "description": "Core firewall rules, inspection modes, and attack defense."
+          "description": "Core firewall rules, inspection modes, and attack defense.",
+          "search": ["firewall", "waf", "rules", "sqli", "xss", "rce", "block", "traffic", "filter", "lfi", "upload shield", "whitelist", "presets", "allowlist", "configure firewall rules", "whitelist ip address", "turn on sqli protection"]
         },
         {
           "id": "traffic",
           "label": "Live Traffic",
           "mode": "all",
-          "description": "Real-time traffic stream, inspection inspector, and IP lookups."
+          "description": "Real-time traffic stream, inspection inspector, and IP lookups.",
+          "search": ["traffic", "stream", "live", "telemetry", "real-time", "packets", "requests", "monitor", "live stream", "live traffic", "view real time traffic", "see incoming attacks live"]
         },
         {
           "id": "cloudflare",
           "label": "Cloudflare",
           "mode": "all",
-          "description": "Cloudflare Edge sync, Turnstile, and edge rule synchronization."
+          "description": "Cloudflare Edge sync, Turnstile, and edge rule synchronization.",
+          "search": ["cloudflare", "edge", "sync", "turnstile", "api", "cdn", "firewall rule", "ip list", "edge defense", "sync blocked ips with cloudflare", "manage cloudflare waf rules"]
         },
         {
           "id": "bots",
@@ -49,11 +167,35 @@
           "description": "Search engine bots, AI scrapers, bad bots, and crawler policies.",
           "default_section": "rate-limits",
           "sections": [
-            { "id": "rate-limits", "label": "Rate Limits", "mode": "all" },
-            { "id": "learning", "label": "Auto-Learning", "mode": "all" },
-            { "id": "velocity", "label": "Attack Surge Shield", "mode": "all" },
-            { "id": "traps", "label": "Bot Traps", "mode": "all" }
-          ]
+            {
+              "id": "rate-limits",
+              "label": "Rate Limits",
+              "mode": "all",
+              "view": "ratelimit",
+              "search": ["rate limit", "throttling", "token bucket", "http 429", "anti abuse", "burst control", "limit request rates", "prevent brute-force flood"]
+            },
+            {
+              "id": "learning",
+              "label": "Auto-Learning",
+              "mode": "all",
+              "search": ["learning mode", "route profile", "adaptive", "schema observation", "graduation", "safe mode", "view route parameters in learning mode"]
+            },
+            {
+              "id": "velocity",
+              "label": "Attack Surge Shield",
+              "mode": "all",
+              "view": "distributed",
+              "search": ["surge", "distributed"]
+            },
+            {
+              "id": "traps",
+              "label": "Bot Traps",
+              "mode": "all",
+              "view": "honeytoken",
+              "search": ["phantom bot", "honeytoken", "form trap", "honeypot", "auto ban", "bot trap", "blocked", "configure bot traps", "set up honeypot form fields"]
+            }
+          ],
+          "search": ["behavioral waf", "route profile", "learning mode", "adaptive learning", "benign traffic", "profiler", "bot", "behavior", "tune bot behavioral rules", "inspect route learning mode"]
         },
         {
           "id": "crawlers",
@@ -62,9 +204,21 @@
           "description": "View verified built-in search crawlers and add your own custom search engines with IP/CIDR or FCrDNS origin verification.",
           "default_section": "custom",
           "sections": [
-            { "id": "custom", "label": "Custom Search Engines", "mode": "all" },
-            { "id": "directory", "label": "Built-In Verified Directory", "mode": "all" },
-            { "id": "tester", "label": "Live Verification Tester", "mode": "all" }
+            {
+              "id": "custom",
+              "label": "Custom Search Engines",
+              "mode": "all"
+            },
+            {
+              "id": "directory",
+              "label": "Built-In Verified Directory",
+              "mode": "all"
+            },
+            {
+              "id": "tester",
+              "label": "Live Verification Tester",
+              "mode": "all"
+            }
           ]
         },
         {
@@ -80,23 +234,47 @@
           "description": "Author custom CIDR, header, path, query, and user-agent WAF rules.",
           "default_section": "list",
           "sections": [
-            { "id": "list", "label": "My Rules", "mode": "developer" },
-            { "id": "dossier", "label": "Behavior Dossier", "mode": "developer" },
-            { "id": "builder", "label": "Visual Rule Builder", "mode": "developer" },
-            { "id": "packs", "label": "Protection Packs", "mode": "developer" }
-          ]
+            {
+              "id": "list",
+              "label": "My Rules",
+              "mode": "developer",
+              "view": "rules"
+            },
+            {
+              "id": "dossier",
+              "label": "Behavior Dossier",
+              "mode": "developer",
+              "search": ["behavioral dossier", "component inventory", "checksum forensics", "plugin trace", "theme trace", "taint", "inspect component behavioral dossier"]
+            },
+            {
+              "id": "builder",
+              "label": "Visual Rule Builder",
+              "mode": "developer",
+              "search": ["custom firewall rules", "custom rules", "ai firewall", "wirefilter", "cloudflare edge", "simulate", "pow challenge", "custom rule", "visual rule builder", "create custom firewall rule", "use wirefilter rule builder"]
+            },
+            {
+              "id": "packs",
+              "label": "Protection Packs",
+              "mode": "developer",
+              "view": "nextgen",
+              "search": ["module sdk", "next-gen", "sql rasp", "intent chain", "graphql", "checkout skimmer", "dlp", "delta", "checkout", "configure next-gen sentinel engines"]
+            }
+          ],
+          "search": ["custom rules", "modular waf", "ast", "synthesizer", "guest ajax", "permissive rest", "direct script", "cve shield", "export json", "autopilot", "open custom rules studio"]
         },
         {
           "id": "adaptive",
           "label": "Adaptive Shield",
           "mode": "developer",
-          "description": "Context-adaptive stack profiling, WooCommerce safeguards, and auto-tuning."
+          "description": "Context-adaptive stack profiling, WooCommerce safeguards, and auto-tuning.",
+          "search": ["caf", "adaptive", "stackguard", "profiles", "smart protection", "ecommerce preset", "membership", "tune adaptive firewall", "enable stackguard"]
         },
         {
           "id": "virtual-patches",
           "label": "Virtual Patches",
           "mode": "developer",
-          "description": "0-day hotfixes, declarative CVE mitigations, and targeted shields."
+          "description": "0-day hotfixes, declarative CVE mitigations, and targeted shields.",
+          "search": ["vpatch", "virtual patch", "zero day", "0day", "exploit shield", "studio", "hotfix", "activate zero day virtual patches"]
         },
         {
           "id": "ai-defense",
@@ -105,15 +283,61 @@
           "description": "Honeypots, prompt injection defense, outbound egress, and AI scraper blocks.",
           "default_section": "honeypots",
           "sections": [
-            { "id": "honeypots", "label": "Honeypot Traps", "mode": "developer" },
-            { "id": "prompt-guard", "label": "AI Prompt Guard", "mode": "developer" },
-            { "id": "outbound", "label": "Outbound Traffic", "mode": "developer" },
-            { "id": "geo-blocking", "label": "Country Blocking", "mode": "developer" },
-            { "id": "credentials", "label": "Credential Guard", "mode": "developer" },
-            { "id": "code-taint", "label": "Code Taint Guard", "mode": "developer" },
-            { "id": "api-surface", "label": "API Attack Surface", "mode": "developer" },
-            { "id": "blocked-agents", "label": "Blocked AI Agents", "mode": "developer" }
-          ]
+            {
+              "id": "honeypots",
+              "label": "Honeypot Traps",
+              "mode": "developer",
+              "view": "ghost",
+              "search": ["ghost routes", "canary bot", "synthetic endpoints", "bot trap", "decoy routes", "enable ghost routes"]
+            },
+            {
+              "id": "prompt-guard",
+              "label": "AI Prompt Guard",
+              "mode": "developer",
+              "view": "prompt",
+              "search": ["prompt injection", "jailbreak", "llm defense", "prompt guard", "delimiter hijacking", "neutralize prompt injections"]
+            },
+            {
+              "id": "outbound",
+              "label": "Outbound Traffic",
+              "mode": "developer",
+              "view": "egress",
+              "search": ["egress", "ssrf", "outbound firewall", "ai exfiltration", "network egress", "block ssrf and internal ip scanning"]
+            },
+            {
+              "id": "geo-blocking",
+              "label": "AI search visibility",
+              "mode": "developer",
+              "view": "geo"
+            },
+            {
+              "id": "credentials",
+              "label": "Credential Guard",
+              "mode": "developer",
+              "search": ["api key scanner", "credential leak", "secret scanner", "openai key", "gemini key", "scan for exposed api keys"]
+            },
+            {
+              "id": "code-taint",
+              "label": "Code Taint Guard",
+              "mode": "developer",
+              "view": "taint"
+            },
+            {
+              "id": "api-surface",
+              "label": "API Attack Surface",
+              "mode": "developer",
+              "view": "surface",
+              "search": ["attack surface", "rest api", "ajax actions", "route audit", "endpoint security", "view rest api attack surface"]
+            },
+            {
+              "id": "blocked-agents",
+              "label": "WordPress blocks and interactivity",
+              "mode": "developer",
+              "view": "blocks",
+              "search": ["gutenberg", "blocks", "interactivity api"]
+            }
+          ],
+          "search": ["ai defense", "prompt injection", "decoy", "llm bot", "chatgpt bot", "ai scraping", "honeypot", "mcp", "block ai scrapers", "prevent prompt injection"]
         },
         {
           "id": "supply-chain",
@@ -122,12 +346,40 @@
           "description": "Software inventory, lockfiles, external scripts, and install gatekeeper.",
           "default_section": "inventory",
           "sections": [
-            { "id": "inventory", "label": "Software Inventory", "mode": "developer" },
-            { "id": "lockfiles", "label": "Dependency Check", "mode": "developer" },
-            { "id": "scripts", "label": "External Scripts", "mode": "developer" },
-            { "id": "install-guard", "label": "Install Advisor", "mode": "developer" },
-            { "id": "gatekeeper", "label": "Update Guard", "mode": "developer" }
-          ]
+            {
+              "id": "inventory",
+              "label": "Software Inventory",
+              "mode": "developer",
+              "view": "sbom",
+              "search": ["drop-in", "mu-plugin", "sbom ledger", "object-cache", "db.php", "advanced-cache", "baseline hash", "sbom", "view drop-in file hashes"]
+            },
+            {
+              "id": "lockfiles",
+              "label": "Dependency Check",
+              "mode": "developer",
+              "search": ["composer.lock", "package-lock.json", "vendor", "dependencies", "cve lockfile", "npm", "audit vendor lockfiles"]
+            },
+            {
+              "id": "scripts",
+              "label": "External Scripts",
+              "mode": "developer",
+              "search": ["client js", "hostname drift", "script inventory", "cdn", "magecart", "skimmer", "checkout", "detect client side magecart skimmers"]
+            },
+            {
+              "id": "install-guard",
+              "label": "Install Advisor",
+              "mode": "developer",
+              "view": "advisor",
+              "search": ["risk analyzer", "shift left", "plugin safety", "trust score", "reputation", "abandoned", "score plugin safety"]
+            },
+            {
+              "id": "gatekeeper",
+              "label": "Update Guard",
+              "mode": "developer",
+              "search": ["update gatekeeper", "sandbox", "pre-install", "diff", "update inspection", "rollback", "inspect updates before installing"]
+            }
+          ],
+          "search": ["supply chain", "sbom", "drop-in", "mu-plugin", "lockfile", "gatekeeper", "dependency", "inspect software bill of materials", "check supply chain security"]
         },
         {
           "id": "server",
@@ -136,30 +388,156 @@
           "description": "Server rules (.htaccess/Nginx), attack tests, and threat feeds.",
           "default_section": "server-rules",
           "sections": [
-            { "id": "server-rules", "label": "Server Rules (.htaccess / Nginx)", "mode": "developer" },
-            { "id": "attack-test", "label": "Firewall Self-Test", "mode": "developer" },
-            { "id": "threat-feeds", "label": "Public Threat Feeds", "mode": "developer" }
-          ]
+            {
+              "id": "server-rules",
+              "label": "Server Rules (.htaccess / Nginx)",
+              "mode": "developer"
+            }
+          ],
+          "search": ["server security", "nginx", "apache", "htaccess", "user.ini", "upload protection", "web server", "headers", "harden web server configs"]
         },
         {
           "id": "drill",
           "label": "Attack Drill",
           "mode": "developer",
-          "description": "Simulated WAF self-test attacks and rule response verification."
+          "description": "Simulated WAF self-test attacks and rule response verification.",
+          "search": ["attack drill", "red team", "simulation", "stress test", "exploit test", "waf verification", "run red team attack drill", "verify waf detection"]
         },
         {
           "id": "intel",
           "label": "Cloud Threat Intel",
           "mode": "developer",
-          "description": "Public threat intelligence feeds, KEV catalog, NVD delta, and IP reputation lookup."
+          "description": "Public threat intelligence feeds, KEV catalog, NVD delta, and IP reputation lookup.",
+          "search": ["threat intel", "blacklist", "botnet", "honeypot", "bad ips", "feed", "reputation", "blocked", "view cloud threat intelligence feeds"]
         }
-      ]
+      ],
+      "aliases": {
+        "waf-rules": "rules",
+        "waf_rules": "rules",
+        "protection": "rules",
+        "stream": "traffic",
+        "caf": "adaptive",
+        "behavioral": "bots",
+        "search-engines": "crawlers",
+        "search_engines": "crawlers",
+        "custom-crawlers": "crawlers",
+        "form_quarantine": "form-quarantine",
+        "quarantine-forms": "form-quarantine",
+        "spam-quarantine": "form-quarantine",
+        "custom-waf-rules": "custom-rules",
+        "custom_waf_rules": "custom-rules",
+        "rule-builder": "custom-rules",
+        "builder": "custom-rules",
+        "custom": "custom-rules",
+        "modular-waf": "custom-rules",
+        "custom_rules": "custom-rules",
+        "modular_waf": "custom-rules",
+        "dossier": "custom-rules",
+        "nextgen": "custom-rules",
+        "vpatch": "virtual-patches",
+        "supply_chain": "supply-chain",
+        "ai_defense": "ai-defense",
+        "server_sec": "server",
+        "attack-test": "drill",
+        "threat-intel": "intel",
+        "threat_intel": "intel"
+      }
+    },
+    {
+      "id": "webcare-pro-login",
+      "title": "Login",
+      "menu_title": "Login",
+      "page_title": "Login",
+      "description": "Protect wp-admin with 2FA, passkeys, and brute-force limits.",
+      "bundle": "auth",
+      "icon": "lock",
+      "default_tab": "2fa",
+      "mode": "all",
+      "tabs": [
+        {
+          "id": "2fa",
+          "label": "Two-Factor (2FA)",
+          "mode": "all",
+          "description": "TOTP authenticator app enforcement, user enrolment, and recovery codes.",
+          "search": ["2fa", "totp", "mfa", "two factor", "authenticator", "google authenticator", "authy", "login", "passkey", "set up two-factor authentication", "generate 2fa backup codes"]
+        },
+        {
+          "id": "passkeys",
+          "label": "Passkeys",
+          "mode": "all",
+          "description": "FIDO2 / WebAuthn biometric passkeys, hardware security keys, and instant sign-in.",
+          "search": ["passkey", "webauthn", "fido2", "biometric", "touch id", "face id", "yubikey", "hardware key", "2fa", "register hardware passkey", "login with touch id"]
+        },
+        {
+          "id": "lockouts",
+          "label": "Blocked Logins",
+          "mode": "all",
+          "description": "Brute-force lockout status, failed attempt telemetry, and instant unblock.",
+          "search": ["blocked login", "lockout", "locked out", "cannot log in", "brute force", "xml-rpc", "failed login", "login protection", "rate limit", "blocked", "configure login lockout thresholds"]
+        },
+        {
+          "id": "rules",
+          "label": "Login Rules",
+          "mode": "all",
+          "description": "Brute-force thresholds, lockout durations, custom login URL, and reCAPTCHA/Turnstile.",
+          "search": ["login settings", "login security", "limit login attempts", "identity settings", "session timeout", "password policy", "login rules", "auth config", "configure login session timeouts"]
+        },
+        {
+          "id": "sessions",
+          "label": "Active Sessions",
+          "mode": "developer",
+          "description": "Inspect and revoke active user login sessions across devices and IP addresses.",
+          "default_section": "live-sessions",
+          "sections": [
+            {
+              "id": "live-sessions",
+              "label": "Logged-In Users",
+              "mode": "developer",
+              "view": "sessions",
+              "search": ["session", "forensics", "travel", "geo", "concurrent", "login session", "ip directory", "velocity", "inspect active user sessions", "view impossible travel alerts"]
+            },
+            {
+              "id": "password-leaks",
+              "label": "Breached Password Check",
+              "mode": "developer",
+              "view": "breach",
+              "search": ["hibp", "haveibeenpwned", "password", "compromised", "leaked", "breached", "credential leak", "check compromised passwords", "reject pwned passwords"]
+            },
+            {
+              "id": "devices",
+              "label": "Signed-in devices",
+              "mode": "developer",
+              "search": ["active sessions", "sentinel", "cookie hijack", "session guard", "remote logout", "terminate suspicious active sessions"]
+            }
+          ]
+        },
+        {
+          "id": "admins",
+          "label": "Admin Watch",
+          "mode": "developer",
+          "description": "Monitor administrator accounts, unauthorized role escalations, and newly created admins.",
+          "search": ["2fa", "admin", "policy", "enforcement", "mfa", "user audit", "require 2fa", "enforce 2fa for all administrators"]
+        },
+        {
+          "id": "app-passwords",
+          "label": "App Passwords",
+          "mode": "developer",
+          "description": "Manage application passwords for REST API and external integrations safely.",
+          "search": ["application passwords", "rest auth", "app pass", "api keys", "audit application passwords"]
+        }
+      ],
+      "aliases": {
+        "app_passwords": "app-passwords",
+        "settings": "rules",
+        "zero_trust": "sessions",
+        "zero-trust": "sessions"
+      }
     },
     {
       "id": "webcare-pro-logs",
-      "title": "Logs & Bans",
-      "menu_title": "Logs & Bans",
-      "page_title": "Security Logs & Bans",
+      "title": "Activity",
+      "menu_title": "Activity",
+      "page_title": "Activity",
       "description": "See blocked visitors, unban IPs, and review admin changes.",
       "bundle": "waf-logs",
       "icon": "logs",
@@ -170,13 +548,15 @@
           "id": "firewall",
           "label": "Blocked Traffic & Bans",
           "mode": "all",
-          "description": "Blocked requests, active bans, temporary IP lockouts, and unban controls."
+          "description": "Blocked requests, active bans, temporary IP lockouts, and unban controls.",
+          "search": ["blocked checkout", "checkout broken", "blocked request", "blocked order", "false positive", "request blocked", "waf logs", "blocked", "incident", "attack log", "forensic", "fail2ban", "403", "whitelist", "visitor blocked", "unban ip", "unban ip address", "unblock customer", "inspect blocked visitor request"]
         },
         {
           "id": "bans-allow-lists",
           "label": "Bans & Allowlists",
           "mode": "all",
-          "description": "Comprehensive access control matrix: manage banned IPs, trusted admin allowlists, and targeted bypass rules."
+          "description": "Comprehensive access control matrix: manage banned IPs, trusted admin allowlists, and targeted bypass rules.",
+          "search": ["unban", "allow list", "allowlist", "unblock ip", "remove ban", "whitelist", "bans", "blocked", "blocked ip", "allowlisted urls", "progressive enforcement", "soft block", "bypass rules", "visitor blocked", "unban ip", "safe ip", "manage blocked ip addresses", "unban visitor", "add whitelisted ip", "allowlist url endpoint"]
         },
         {
           "id": "cloudflare-waf-logs",
@@ -188,123 +568,24 @@
           "id": "activity",
           "label": "Admin Activity",
           "mode": "all",
-          "description": "Immutable 7-day administrative activity logs, user logins, and setting changes."
+          "description": "Immutable 7-day administrative activity logs, user logins, and setting changes.",
+          "search": ["plugin activity", "audit logs", "activity logs", "audit ledger", "forensic trail", "tamper evident", "sha-256 chain", "immutability", "event history", "admin actions", "who changed firewall settings", "view administrator action audit log"]
         },
         {
           "id": "scans",
           "label": "Scan History",
           "mode": "all",
-          "description": "Historical malware and integrity scan reports and audit logs."
+          "description": "Historical malware and integrity scan reports and audit logs.",
+          "search": ["scan history", "reports", "past scans", "logs", "history", "archive", "scan log", "csv", "audit trail", "view previous scan reports", "download scan history"]
         }
-      ]
-    },
-    {
-      "id": "webcare-pro-scanner",
-      "title": "Malware & Scanner",
-      "menu_title": "Malware & Scanner",
-      "page_title": "Malware Scanner & Integrity Verification",
-      "description": "Scan files for malware, plugin vulnerabilities, and core changes.",
-      "bundle": "scan",
-      "icon": "scanner",
-      "default_tab": "malware",
-      "mode": "all",
-      "tabs": [
-        {
-          "id": "malware",
-          "label": "Malware Scan",
-          "mode": "all",
-          "description": "Full file scanner, heuristic analysis, webshell detection, and threat quarantine."
-        },
-        {
-          "id": "risks",
-          "label": "Plugin & Theme Risks",
-          "mode": "all",
-          "description": "Known CVE vulnerabilities in active plugins, themes, and WordPress core."
-        },
-        {
-          "id": "file-changes",
-          "label": "Core File Changes",
-          "mode": "all",
-          "description": "File integrity monitoring (FIM), official checksum diffs, and permissions.",
-          "default_section": "checksums",
-          "sections": [
-            { "id": "checksums", "label": "File Verification", "mode": "all" },
-            { "id": "permissions", "label": "File Permissions", "mode": "all" }
-          ]
-        },
-        {
-          "id": "targeted",
-          "label": "Targeted Checks",
-          "mode": "developer",
-          "description": "Focused directory scans, database content inspection, and custom signatures."
-        }
-      ]
-    },
-    {
-      "id": "webcare-pro-login",
-      "title": "Login & Access",
-      "menu_title": "Login & Access",
-      "page_title": "Login Security & Access Control",
-      "description": "Protect wp-admin with 2FA, passkeys, and brute-force limits.",
-      "bundle": "auth",
-      "icon": "lock",
-      "default_tab": "2fa",
-      "mode": "all",
-      "tabs": [
-        {
-          "id": "2fa",
-          "label": "Two-Factor (2FA)",
-          "mode": "all",
-          "description": "TOTP authenticator app enforcement, user enrolment, and recovery codes."
-        },
-        {
-          "id": "passkeys",
-          "label": "Passkeys",
-          "mode": "all",
-          "description": "FIDO2 / WebAuthn biometric passkeys, hardware security keys, and instant sign-in."
-        },
-        {
-          "id": "lockouts",
-          "label": "Blocked Logins",
-          "mode": "all",
-          "description": "Brute-force lockout status, failed attempt telemetry, and instant unblock."
-        },
-        {
-          "id": "rules",
-          "label": "Login Rules",
-          "mode": "all",
-          "description": "Brute-force thresholds, lockout durations, custom login URL, and reCAPTCHA/Turnstile."
-        },
-        {
-          "id": "sessions",
-          "label": "Active Sessions",
-          "mode": "developer",
-          "description": "Inspect and revoke active user login sessions across devices and IP addresses.",
-          "default_section": "live-sessions",
-          "sections": [
-            { "id": "live-sessions", "label": "Logged-In Users", "mode": "developer" },
-            { "id": "password-leaks", "label": "Breached Password Check", "mode": "developer" }
-          ]
-        },
-        {
-          "id": "admins",
-          "label": "Admin Watch",
-          "mode": "developer",
-          "description": "Monitor administrator accounts, unauthorized role escalations, and newly created admins."
-        },
-        {
-          "id": "app-passwords",
-          "label": "App Passwords",
-          "mode": "developer",
-          "description": "Manage application passwords for REST API and external integrations safely."
-        }
-      ]
+      ],
+      "aliases": {}
     },
     {
       "id": "webcare-pro-backups",
-      "title": "Backups & Vault",
-      "menu_title": "Backups & Vault",
-      "page_title": "Backups, Quarantine & Recovery Vault",
+      "title": "Recovery",
+      "menu_title": "Recovery",
+      "page_title": "Recovery",
       "description": "Database backups, quarantined files, rollbacks, and diagnostics.",
       "bundle": "vault",
       "icon": "archive",
@@ -315,31 +596,36 @@
           "id": "database",
           "label": "Database Backups",
           "mode": "all",
-          "description": "One-click atomic database snapshots, download SQL dumps, and point-in-time restore."
+          "description": "Create a local database backup, check its progress and download the SQL file.",
+          "search": ["backups", "download backup", "sql", "database", "backup", "dump", "snapshot", "recovery", "table backup", "export db", "backup database", "create sql snapshot", "restore database"]
         },
         {
           "id": "quarantine",
           "label": "Quarantined Files",
           "mode": "all",
-          "description": "Isolated infected files, safe code preview, restoration, and permanent deletion."
+          "description": "Review isolated files, check whether a restore is possible or remove a stored copy.",
+          "search": ["quarantine", "vault", "isolate", "malware", "purge", "neutralize", "undo quarantine", "restore quarantined file", "purge quarantine"]
         },
         {
           "id": "rollback",
           "label": "Undo & Rollback",
           "mode": "all",
-          "description": "Revert recent security interventions, restored files, and automated changes."
+          "description": "Review saved repair transactions and undo eligible changes.",
+          "search": ["undo", "restore", "rollback", "undo changes", "repair history", "revert", "revert file repair", "view rollback ledger"]
         },
         {
           "id": "server",
           "label": "Server Health",
           "mode": "developer",
-          "description": "PHP environment, OPcache status, file permissions, open ports, and memory telemetry."
+          "description": "PHP environment, OPcache status, file permissions, open ports, and memory telemetry.",
+          "search": ["server", "telemetry", "php", "sapi", "opcache", "memory", "disk", "host", "environment", "check php memory limit and opcache"]
         },
         {
           "id": "secrets",
           "label": "Encryption Keys",
           "mode": "developer",
-          "description": "SecretVault HMAC rotation, encryption keys, and cryptographic integrity tokens."
+          "description": "Preview, rotate or recover the data key for saved credentials and private archives.",
+          "search": ["secrets", "vault", "encryption", "key rotation", "aes-256", "offline recovery", "api keys", "restore keyring", "manage secrets vault"]
         },
         {
           "id": "diagnostics",
@@ -348,26 +634,94 @@
           "description": "Persistence mechanisms, watchdog integrity, cron integrity, and attack chain inspection.",
           "default_section": "persistence",
           "sections": [
-            { "id": "persistence", "label": "Hidden Backdoors", "mode": "developer" },
-            { "id": "watchdog", "label": "Startup Watchdog", "mode": "developer" },
-            { "id": "preloaders", "label": "MU-Plugins & Drop-ins", "mode": "developer" },
-            { "id": "snapshots", "label": "System Snapshots", "mode": "developer" },
-            { "id": "baseline", "label": "Behavior Baseline", "mode": "developer" },
-            { "id": "files", "label": "Suspicious Files", "mode": "developer" },
-            { "id": "attack-chains", "label": "Attack Chains", "mode": "developer" },
-            { "id": "correlation", "label": "Threat Correlation", "mode": "developer" },
-            { "id": "allowlist", "label": "Allowlist & Safe Files", "mode": "developer" },
-            { "id": "transactions", "label": "Remediation History", "mode": "developer" },
-            { "id": "self_defense", "label": "Plugin Self-Defense", "mode": "developer" }
+            {
+              "id": "persistence",
+              "label": "Hidden Backdoors",
+              "mode": "developer",
+              "search": ["persistence", "cron", "mu-plugin", "stealth", "backdoor", "hook", "cronjob", "scan for stealth persistence backdoors"]
+            },
+            {
+              "id": "watchdog",
+              "label": "Startup Watchdog",
+              "mode": "developer",
+              "search": ["reinfection", "watchdog", "resurrection", "72 hour", "persistence", "clean path", "monitor reinfection watchdog"]
+            },
+            {
+              "id": "preloaders",
+              "label": "MU-Plugins & Drop-ins",
+              "mode": "developer",
+              "search": ["preloaders", "auto_prepend_file", "server cron", "system crons", "bootstrap injection", "cron", "check auto_prepend_file injectors"]
+            },
+            {
+              "id": "snapshots",
+              "label": "System Snapshots",
+              "mode": "developer",
+              "search": ["snapshots", "time machine", "differential", "restore snapshot", "theme backup", "diff", "backup", "compare against time-machine snapshot"]
+            },
+            {
+              "id": "baseline",
+              "label": "Behavior Baseline",
+              "mode": "developer",
+              "search": ["baseline", "behavioral", "anomaly", "schema mutation", "tamper", "core files", "audit database schema modifications"]
+            },
+            {
+              "id": "files",
+              "label": "Suspicious Files",
+              "mode": "developer",
+              "search": ["audited files", "file ledger", "hash catalog", "file inspection", "file list", "view audited files ledger"]
+            },
+            {
+              "id": "attack-chains",
+              "label": "Related findings",
+              "mode": "developer",
+              "view": "attack_chain",
+              "search": ["attack chain", "timeline", "correlation", "infection vector", "lateral", "killchain", "reconstruct attack kill chain"]
+            },
+            {
+              "id": "correlation",
+              "label": "Compare activity",
+              "mode": "developer",
+              "search": ["correlation", "threat hierarchy", "multi-stage", "campaign", "clustering", "view threat correlation hierarchy"]
+            },
+            {
+              "id": "allowlist",
+              "label": "Allowlist & Safe Files",
+              "mode": "developer",
+              "view": "whitelist",
+              "search": ["whitelist", "ignore", "false positive", "allowlist", "approved", "whitelist false positive file"]
+            },
+            {
+              "id": "transactions",
+              "label": "Remediation History",
+              "mode": "developer",
+              "search": ["remediation", "transactions", "atomic undo", "audit ledger", "repair log", "audit remediation transactions"]
+            },
+            {
+              "id": "self_defense",
+              "label": "Plugin Self-Defense",
+              "mode": "developer",
+              "search": ["self defense", "plugin defense", "tamper check", "manifest integrity", "anti-tamper", "verify plugin self defense status"]
+            },
+            {
+              "id": "reputation",
+              "label": "Reputation",
+              "mode": "developer",
+              "search": ["domain reputation", "ssl monitor", "dns blacklist", "certificate expiry", "ssl check", "check domain reputation and ssl certificate"]
+            }
           ]
         }
-      ]
+      ],
+      "aliases": {
+        "backup": "database",
+        "forensics": "diagnostics",
+        "db": "database"
+      }
     },
     {
       "id": "webcare-pro-settings",
-      "title": "Settings & Doctor",
-      "menu_title": "Settings & Doctor",
-      "page_title": "Settings & Site Doctor",
+      "title": "Settings",
+      "menu_title": "Settings",
+      "page_title": "Settings",
       "description": "Health check, alerts, schedules, hardening, AI, and support.",
       "bundle": "settings",
       "icon": "settings",
@@ -376,144 +730,217 @@
       "tabs": [
         {
           "id": "doctor",
-          "label": "Site Doctor & Rescue",
+          "label": "Site Doctor",
           "mode": "all",
-          "group": "Health & Rescue",
-          "description": "System health diagnostics, configuration auditor, and 15-minute emergency safe mode."
+          "group": "Troubleshooting",
+          "description": "System health diagnostics, configuration auditor, and 15-minute emergency safe mode.",
+          "default_section": "health",
+          "sections": [
+            {
+              "id": "health",
+              "label": "Site health",
+              "mode": "all"
+            },
+            {
+              "id": "conflicts",
+              "label": "Plugin Conflict Checker",
+              "mode": "all",
+              "search": ["conflicts", "plugin conflict checker", "conflict", "plugin clash", "troubleshoot plugins", "overlap"]
+            }
+          ],
+          "search": ["doctor", "get help", "fix my site", "troubleshoot", "site health"]
         },
         {
           "id": "lockdown",
           "label": "Emergency Lockdown",
           "mode": "developer",
-          "group": "Health & Rescue",
-          "description": "Immediate site-wide freeze, admin-only access lockdown, and breach containment."
+          "group": "Troubleshooting",
+          "description": "Immediate site-wide freeze, admin-only access lockdown, and breach containment.",
+          "search": ["emergency", "containment", "lockdown", "panic", "incident response", "freeze", "panic button", "activate emergency containment", "panic lockdown website"]
         },
         {
           "id": "alerts",
           "label": "Notification Center",
           "mode": "all",
-          "group": "Alerts & Automation",
-          "description": "Security email notifications, threat alert thresholds, and recipient settings."
+          "group": "Notifications",
+          "description": "Security email notifications, threat alert thresholds, and recipient settings.",
+          "search": ["notification center", "notifications", "alert ledger", "broadcast", "security alerts", "email alerts", "webhook matrix", "slack", "discord", "view recent notification dispatches"]
         },
         {
           "id": "email",
           "label": "Email Notifications",
           "mode": "all",
-          "group": "Alerts & Automation",
-          "description": "Configure email delivery and recipients."
+          "group": "Notifications",
+          "description": "Configure email delivery and recipients.",
+          "search": ["email", "alert", "smtp", "digest", "notification", "security email", "configure email security alerts"]
         },
         {
           "id": "schedules",
           "label": "Scan Schedule",
           "mode": "all",
-          "group": "Alerts & Automation",
-          "description": "Automated background scan frequencies, daily schedules, and maintenance windows."
+          "group": "Schedule",
+          "description": "Automated background scan frequencies, daily schedules, and maintenance windows.",
+          "search": ["scan schedule", "automatic scan", "scheduled scans", "schedule", "cron", "automated", "timer", "daily scan", "weekly scan", "general", "schedule daily scans", "configure automated scanning"]
         },
         {
           "id": "webhooks",
           "label": "Webhooks",
           "mode": "developer",
-          "group": "Alerts & Automation",
-          "description": "Slack, Discord, Telegram, and generic HTTPS egress webhook integrations."
+          "group": "Notifications",
+          "description": "Slack, Discord, Telegram, and generic HTTPS egress webhook integrations.",
+          "search": ["webhooks", "slack", "discord", "telegram", "email", "alerts", "notifications", "notify", "send security alerts to slack or discord"]
         },
         {
           "id": "threat_intel",
           "label": "Threat Intel & NIST Sync",
           "mode": "developer",
-          "group": "Alerts & Automation",
+          "group": "Privacy and connections",
           "description": "Public Threat Intelligence Feeds and NIST NVD background CVE sync & API key."
         },
         {
           "id": "cron",
           "label": "Scheduled Tasks (Cron)",
           "mode": "all",
-          "group": "Alerts & Automation",
-          "description": "WordPress cron schedules, background worker status, and scheduled task runner."
+          "group": "Schedule",
+          "description": "WordPress cron schedules, background worker status, and scheduled task runner.",
+          "default_section": "tasks",
+          "sections": [
+            {
+              "id": "tasks",
+              "label": "Tasks",
+              "mode": "all"
+            },
+            {
+              "id": "logs",
+              "label": "Task history",
+              "mode": "all"
+            }
+          ],
+          "search": ["cron", "schedule", "task", "wp-cron", "scheduler", "timer", "automation", "cron logs", "background worker", "manage plugin crons", "run scheduled task manually"]
         },
         {
           "id": "headers",
           "label": "Security Headers",
           "mode": "developer",
-          "group": "Hardening & AI",
-          "description": "HTTP security headers: CSP, HSTS, X-Frame-Options, Permissions-Policy."
+          "group": "Advanced controls",
+          "description": "HTTP security headers: CSP, HSTS, X-Frame-Options, Permissions-Policy.",
+          "search": ["headers", "csp", "hsts", "x-frame-options", "cors", "security headers", "htaccess", "enable hsts and csp headers"]
         },
         {
           "id": "cloudflare",
           "label": "Cloudflare Connection",
           "mode": "all",
-          "group": "Hardening & AI",
-          "description": "Create, verify, and save a scoped Cloudflare API token."
+          "group": "Privacy and connections",
+          "description": "Create, verify, and save a scoped Cloudflare API token.",
+          "search": ["connect cloudflare", "api token", "configure cloudflare", "cloudflare api", "edge sync settings", "zone id", "cloudflare config", "enter cloudflare api token"]
         },
         {
           "id": "privacy",
-          "label": "Privacy & Outbound Gate",
+          "label": "Privacy",
           "mode": "all",
-          "group": "System & Data",
-          "description": "Review Strict Local Mode and optional outbound connections."
+          "group": "Privacy and connections",
+          "description": "Review Strict Local Mode and optional outbound connections.",
+          "search": ["privacy", "consent", "local mode", "external services", "outbound"]
         },
         {
           "id": "ai",
           "label": "AI Assistant",
           "mode": "developer",
-          "group": "Hardening & AI",
-          "description": "Multi-provider AI security assistant configuration (OpenAI, Gemini, Anthropic)."
+          "group": "Privacy and connections",
+          "description": "Multi-provider AI security assistant configuration (OpenAI, Gemini, Anthropic).",
+          "search": ["ai", "copilot", "openai", "gemini", "anthropic", "assistant", "prompt guard", "llm", "mcp", "configure openai or gemini api keys"]
         },
         {
           "id": "mcp",
           "label": "AI Agents (MCP)",
           "mode": "developer",
-          "group": "Hardening & AI",
-          "description": "Model Context Protocol server configuration, tools, and autonomous agent safety."
+          "group": "Privacy and connections",
+          "description": "Model Context Protocol server configuration, tools, and autonomous agent safety.",
+          "search": ["mcp", "model context protocol", "agent", "claude code", "cursor", "autonomous", "configure mcp server token"]
         },
         {
           "id": "performance",
           "label": "Speed & Limits",
           "mode": "developer",
-          "group": "System & Data",
-          "description": "Engine performance tuning, scan rate limits, memory allocations, and chunk sizing."
+          "group": "Advanced controls",
+          "description": "Engine performance tuning, scan rate limits, memory allocations, and chunk sizing.",
+          "search": ["performance", "engine tuning", "chunk size", "memory limit", "threads", "low resource", "speed", "timeout", "speed up malware scan", "increase memory limit for scan", "exclude", "exclusions", "ignore path", "ignore folder", "skip folder", "skip file", "ignore pattern", "cache", "node_modules", "whitelist path", "omit", "exclude folder from scan", "ignore cache directory"]
         },
         {
           "id": "import-export",
           "label": "Import & Export",
           "mode": "developer",
-          "group": "System & Data",
-          "description": "Export plugin configuration to encrypted JSON or import policy templates."
+          "group": "Data",
+          "description": "Export plugin configuration to encrypted JSON or import policy templates.",
+          "search": ["import", "export", "migration", "backup policy", "configuration json", "export security configuration", "import settings json"]
         },
         {
           "id": "activity_logs",
-          "label": "Plugin Activity & Audit Logs",
+          "label": "Activity and retention",
           "mode": "developer",
-          "group": "Logs & Activity",
-          "description": "Review the audit ledger and configure activity retention."
+          "group": "Data",
+          "description": "Review the audit ledger and configure activity retention.",
+          "search": ["retention", "audit log", "delete logs", "keep logs"]
         },
         {
           "id": "data",
-          "label": "Data & Reset",
+          "label": "Uninstall and data removal",
           "mode": "all",
-          "group": "System & Data",
-          "description": "Database tables size, log pruning retention periods, and uninstall purge options."
+          "group": "Data",
+          "description": "Database tables size, log pruning retention periods, and uninstall purge options.",
+          "search": ["cleanup", "purge", "maintenance", "clear logs", "flush cache", "transients", "purge old scan cache", "clean database transients"]
         },
         {
           "id": "support",
           "label": "Help & About",
           "mode": "all",
-          "group": "Help",
-          "description": "Plugin documentation, expert 1-on-1 assistance with Mir Alamin, and diagnostics."
+          "group": "Troubleshooting",
+          "description": "Plugin documentation, expert 1-on-1 assistance with Mir Alamin, and diagnostics.",
+          "search": ["about", "support", "mir alamin", "webcare pro", "freelancer", "help", "contact", "contact mir alamin", "get 1-on-1 security support"]
         }
-      ]
+      ],
+      "aliases": {
+        "health": "doctor",
+        "troubleshooter": "doctor",
+        "emergency": "lockdown",
+        "containment": "lockdown",
+        "notifications": "alerts",
+        "activity-logs": "activity_logs",
+        "threat-intel": "threat_intel",
+        "schedule": "schedules",
+        "cron-manager": "cron",
+        "import_export": "import-export",
+        "cleanup": "data",
+        "about": "support"
+      }
     },
     {
       "id": "webcare-pro-setup",
       "title": "Quick Setup",
       "menu_title": "Quick Setup",
-      "page_title": "Protection Quickstart Setup Studio",
-      "description": "Guided 30-second express or custom protection setup.",
+      "page_title": "Quick Setup",
+      "description": "Choose local protection, review connections and start a scan.",
       "bundle": "wizard",
       "icon": "wizard",
-      "default_tab": "",
+      "default_tab": "studio",
       "mode": "all",
       "hidden": true,
-      "tabs": []
+      "tabs": [
+        {
+          "id": "studio",
+          "label": "Setup",
+          "mode": "all",
+          "description": "Choose protection and review the first scan.",
+          "search": ["first visit", "quick setup", "wizard", "getting started", "onboarding"]
+        },
+        {
+          "id": "privacy",
+          "label": "Setup privacy help",
+          "mode": "all",
+          "description": "Choose which optional services may connect."
+        }
+      ],
+      "aliases": {}
     }
   ]
 }

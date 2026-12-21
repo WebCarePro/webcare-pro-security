@@ -1,5 +1,4 @@
 import { Component, createRoot, render } from '@wordpress/element';
-import './utils/domPatch';
 import App from './App';
 import ToastProvider from './components/ui/ToastProvider';
 import ConfirmModalHost from './components/ui/ConfirmModal';

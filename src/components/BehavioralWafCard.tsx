@@ -1093,12 +1093,13 @@ export const BehavioralWafCard = ({
                 <div style={{ marginBottom: '12px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
                     <span style={{ fontSize: '12px', fontWeight: 600 }}>Graduation Request Threshold</span>
-                    <span style={{ fontSize: '12px', fontWeight: 700, color: '#4f46e5' }}>
+                <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--webcare-action-text)' }}>
                       {learningSettings.graduation_threshold} requests
                     </span>
                   </div>
                   <input
-                    type="range"
+                        type="range" aria-label="Graduation Request Threshold"
+                        aria-valuetext={`${learningSettings.graduation_threshold ?? 25} requests`}
                     min="10"
                     max="100"
                     step="5"
@@ -1111,12 +1112,13 @@ export const BehavioralWafCard = ({
                 <div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
                     <span style={{ fontSize: '12px', fontWeight: 600 }}>Required Confidence Score</span>
-                    <span style={{ fontSize: '12px', fontWeight: 700, color: '#4f46e5' }}>
+                <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--webcare-action-text)' }}>
                       {learningSettings.graduation_confidence}%
                     </span>
                   </div>
                   <input
-                    type="range"
+                        type="range" aria-label="Required Confidence Score"
+                        aria-valuetext={`${learningSettings.graduation_confidence ?? 85} percent`}
                     min="50"
                     max="95"
                     step="5"
@@ -1506,7 +1508,8 @@ export const BehavioralWafCard = ({
                   </span>
                 </div>
                 <input
-                  type="range"
+                        type="range" aria-label="Sign-in request limit"
+                        aria-valuetext={`${rateLimiterData.settings?.auth_limit_per_min ?? 12} requests per minute`}
                   min="5"
                   max="60"
                   step="1"
@@ -1533,7 +1536,8 @@ export const BehavioralWafCard = ({
                   </span>
                 </div>
                 <input
-                  type="range"
+                        type="range" aria-label="AJAX request limit"
+                        aria-valuetext={`${rateLimiterData.settings?.ajax_limit_per_min ?? 60} requests per minute`}
                   min="20"
                   max="240"
                   step="10"
@@ -1560,7 +1564,8 @@ export const BehavioralWafCard = ({
                   </span>
                 </div>
                 <input
-                  type="range"
+                        type="range" aria-label="REST API request limit"
+                        aria-valuetext={`${rateLimiterData.settings?.rest_limit_per_min ?? 120} requests per minute`}
                   min="30"
                   max="300"
                   step="10"
@@ -1587,7 +1592,8 @@ export const BehavioralWafCard = ({
                   </span>
                 </div>
                 <input
-                  type="range"
+                        type="range" aria-label="Site-wide request limit"
+                        aria-valuetext={`${rateLimiterData.settings?.global_limit_per_min ?? 240} requests per minute`}
                   min="60"
                   max="600"
                   step="20"

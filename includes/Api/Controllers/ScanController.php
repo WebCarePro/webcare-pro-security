@@ -4,6 +4,8 @@ declare(strict_types=1);
 namespace WebCareProScanner\Api\Controllers;
 
 use WebCareProScanner\Core\MemoryGuard;
+use WebCareProScanner\Scan\ScanOutcome;
+use WebCareProScanner\Scan\ScanReportPage;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -67,7 +69,7 @@ final class ScanController extends AbstractApiController {
         ]);
 
         register_rest_route($namespace, '/scan/latest', [
-            'methods'             => 'GET',
+            'methods'             => ['GET', 'POST'],
             'callback'            => [self::class, 'get_latest_scan'],
             'permission_callback' => $permission,
         ]);
@@ -103,14 +105,8 @@ final class ScanController extends AbstractApiController {
         ]);
 
         register_rest_route($namespace, '/scan/history/(?P<id>\d+)', [
-            'methods'             => 'GET',
-            'callback'            => [self::class, 'get_scan_log_detail'],
-            'permission_callback' => $permission,
-        ]);
-
-        register_rest_route($namespace, '/scan/export', [
             'methods'             => ['GET', 'POST'],
-            'callback'            => [self::class, 'export_scan_results'],
+            'callback'            => [self::class, 'get_scan_log_detail'],
             'permission_callback' => $permission,
         ]);
 
@@ -150,74 +146,11 @@ final class ScanController extends AbstractApiController {
             'permission_callback' => $permission,
         ]);
 
-        register_rest_route($namespace, '/issues/(?P<id>\d+)', [
-            'methods'             => 'POST',
-            'callback'            => [self::class, 'update_issue'],
-            'permission_callback' => $permission,
-        ]);
-
-        register_rest_route($namespace, '/vulnerabilities/virtual-shield', [
-            'methods'             => 'POST',
-            'callback'            => [self::class, 'activate_vulnerability_virtual_shield'],
-            'permission_callback' => $permission,
-        ]);
-
-        register_rest_route($namespace, '/vulnerabilities/safe-update', [
-            'methods'             => 'POST',
-            'callback'            => [self::class, 'execute_safe_plugin_update'],
-            'permission_callback' => $permission,
-        ]);
-
-        register_rest_route($namespace, '/vulnerabilities/safe-rollback', [
-            'methods'             => 'POST',
-            'callback'            => [self::class, 'execute_safe_plugin_rollback'],
-            'permission_callback' => $permission,
-        ]);
-
         register_rest_route($namespace, '/advisor/recommendations', [
             'methods'             => 'GET',
             'callback'            => [self::class, 'get_local_advisor_recommendations'],
             'permission_callback' => $permission,
         ]);
-
-        register_rest_route($namespace, '/scanner/delete-user', [
-            'methods'             => 'POST',
-            'callback'            => [self::class, 'delete_flagged_user'],
-            'permission_callback' => $permission,
-        ]);
-
-    }
-
-    /**
-     * Safely delete a flagged WordPress user account from a security finding.
-     */
-    public static function delete_flagged_user(\WP_REST_Request $request): \WP_REST_Response {
-        if (!current_user_can('delete_users')) {
-            return new \WP_REST_Response(['success' => false, 'message' => __('Insufficient permissions to delete users.', 'webcare-pro-security')], 403);
-        }
-
-        $user_id  = absint($request->get_param('user_id'));
-        $issue_id = absint($request->get_param('issue_id'));
-        if ($user_id <= 0) {
-            return new \WP_REST_Response(['success' => false, 'message' => __('Invalid user ID.', 'webcare-pro-security')], 400);
-        }
-        if ($user_id === get_current_user_id()) {
-            return new \WP_REST_Response(['success' => false, 'message' => __('You cannot delete your own currently logged-in account.', 'webcare-pro-security')], 400);
-        }
-
-        if (!function_exists('wp_delete_user')) {
-            require_once ABSPATH . 'wp-admin/includes/user.php';
-        }
-        $deleted = wp_delete_user($user_id, get_current_user_id());
-        if (!$deleted) {
-            return new \WP_REST_Response(['success' => false, 'message' => __('Failed to delete user.', 'webcare-pro-security')], 500);
-        }
-
-        if ($issue_id > 0) {
-            \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $issue_id, ['status' => 'resolved']);
-        }
-
-        return new \WP_REST_Response(['success' => true, 'user_id' => $user_id], 200);
     }
 
     /**
@@ -304,6 +237,13 @@ final class ScanController extends AbstractApiController {
             }
         }
 
+        $target = $request->get_param('target');
+        $operation = $request->get_param('operation_id') ?? bin2hex(random_bytes(16));
+        if (!is_string($operation) || !preg_match('/^[0-9a-f]{32}$/D', $operation)
+            || !is_string($target) || !in_array($target, \WebCareProScanner\Scan\ScanOutcome::SCOPES, true)) {
+            return new \WP_Error('invalid_scan_scope', __('Choose a valid scan scope.', 'webcare-pro-security'), ['status' => 400]);
+        }
+
         // Check for concurrent active scan lock
         $locked_id = ScanLock::get_locked_scan_id();
         if ($locked_id) {
@@ -316,8 +256,12 @@ final class ScanController extends AbstractApiController {
                     // Stored lease is corrupted or missing token -> force release and allow fresh scan
                     ScanLock::force_release($locked_id);
                 } else {
+                    if (($existing_scan['operation_id'] ?? null) !== $operation || $existing_scan['scan_target'] !== $target) {
+                        return new \WP_Error('scan_in_progress', __('Another scan is active. Open Scanner to review it.', 'webcare-pro-security'), ['status' => 409]);
+                    }
                     $remaining = \WebCareProScanner\Scan\ScanQueueManager::get_remaining_count($locked_id);
                     return rest_ensure_response([
+                        'operation_id'  => $operation,
                         'success'       => true,
                         'scan_id'       => $locked_id,
                         'lease_token'   => $existing_token,
@@ -332,7 +276,6 @@ final class ScanController extends AbstractApiController {
             }
         }
 
-        $target = sanitize_text_field($request->get_param('target') ?: 'plugins_themes');
         $custom_options = $request->get_param('custom_options');
         if (!is_array($custom_options)) {
             $settings = \WebCareProScanner\System\SettingsManager::get_settings();
@@ -403,6 +346,7 @@ final class ScanController extends AbstractApiController {
         $scan_id = \WebCareProScanner\Vault\SqliteVault::insertScan([
             'status'           => 'running',
             'generation_token' => $generation_token,
+            'operation_id'     => $operation,
             'scan_target'      => $target,
             'trigger_type'     => $scheduled ? 'scheduled' : 'manual',
             'scanned_files'    => 0,
@@ -520,6 +464,8 @@ final class ScanController extends AbstractApiController {
             'success'         => true,
             'scan_id'         => $scan_id,
             'lease_token'     => $lease_token,
+            'operation_id'    => $operation,
+            'scan_target'     => $target,
             'total_files'     => $total_files,
             'status'          => 'running',
             'started_at'      => $now_exact,
@@ -1558,6 +1504,7 @@ final class ScanController extends AbstractApiController {
             $final_fields = array_intersect_key($completed_scan_row, array_flip([
                 'status', 'issues_found', 'risk_score', 'duration', 'duration_ms', 'started_at', 'completed_at',
             ]));
+            $final_fields['report_summary'] = ScanOutcome::capture($scan_id, $diagnostics, (int) $summary['all_total']);
             if (\WebCareProScanner\Vault\SqliteVault::updateScanIfOwned($scan_id, $lease_token, $final_fields) === 0) {
                 ScanLock::release($scan_id, $lease_token);
                 return new \WP_Error('scan_ownership_lost', __('Scan finalization rejected: scan aborted or generation token mismatch.', 'webcare-pro-security'), ['status' => 409]);
@@ -1676,10 +1623,46 @@ final class ScanController extends AbstractApiController {
     }
 
     public static function get_latest_scan(\WP_REST_Request $request) {
-        global $wpdb;
+        $raw_id = $request->get_param('scan_id');
+        if ($raw_id !== null && ((!is_string($raw_id) && !is_int($raw_id)) || !preg_match('/^[1-9][0-9]{0,14}$/D', (string) $raw_id))) {
+            return new \WP_Error('invalid_scan_request', __('Choose a valid scan.', 'webcare-pro-security'), ['status' => 400]);
+        }
+        if (in_array($request->get_param('files_only'), [1, '1'], true)) {
+            // Diagnostics needs a bounded preview only. Never expand findings or recalculate scores here.
+            try {
+                $row = $raw_id === null
+                    ? (\WebCareProScanner\Vault\SqliteVault::listScans(1, null, true)[0] ?? null)
+                    : \WebCareProScanner\Vault\SqliteVault::getScan((int) $raw_id);
+            } catch (\RuntimeException $error) {
+                return self::findings_read_unavailable();
+            }
+            if (!$row && $raw_id !== null) {
+                return new \WP_Error('scan_not_found', __('The selected scan is unavailable.', 'webcare-pro-security'), ['status' => 404]);
+            }
+            if (!$row) {
+                return rest_ensure_response(['has_scan' => false, 'files' => [], 'total_files' => null]);
+            }
+            $id = (int) $row['id'];
+            $manifest = \WebCareProScanner\Scan\ScanVaultManager::get_manifest_summary($id, false);
+            $total = isset($manifest['coverage']) ? $manifest['files_count'] : null;
+            $files = $manifest ? \WebCareProScanner\Scan\ScanVaultManager::get_manifest_sample($id, 100) : [];
+            if (is_int($total) && count($files) !== min($total, 100)) {
+                return self::findings_read_unavailable();
+            }
+            $fields = array_flip(['path', 'size', 'status', 'coverage_status', 'audited_at']);
+            return rest_ensure_response([
+                'has_scan' => true, 'scan_id' => $id, 'total_files' => $total,
+                'files' => array_map(static fn (array $file): array => array_intersect_key($file, $fields), $files),
+            ]);
+        }
+
 
         // Retrieve available scans for the Dashboard scan ID switcher (comprehensive, custom & targeted scans)
-        $available_scans_raw = \WebCareProScanner\Vault\SqliteVault::listScans(50);
+        try {
+            $available_scans_raw = \WebCareProScanner\Vault\SqliteVault::listScans(51, null, true);
+        } catch (\RuntimeException $error) {
+            return self::findings_read_unavailable();
+        }
         $available_scans = [];
         if (!empty($available_scans_raw)) {
             foreach ($available_scans_raw as $as_row) {
@@ -1689,74 +1672,53 @@ final class ScanController extends AbstractApiController {
                 $as_row['scan_target_category'] = $as_meta['category'];
                 $as_row['scan_category'] = $as_meta['category'];
                 $as_row['target_meta'] = $as_meta;
-                $available_scans[] = $as_row;
+                $available_scans[] = ScanOutcome::forDisplay($as_row);
             }
         }
 
-        $requested_scan_id = (int) $request->get_param('scan_id');
-        if (!$requested_scan_id && !empty($_SERVER['REQUEST_URI'])) {
-            $raw_req_uri = sanitize_text_field((string) wp_unslash($_SERVER['REQUEST_URI']));
-            if (preg_match('/[?&]scan_id=(\d+)/', $raw_req_uri, $m)) {
-                $requested_scan_id = (int) $m[1];
+        $target = $request->get_param('target');
+        if ($target !== null && (!is_string($target) || !preg_match('/^[a-z0-9_]{1,60}$/D', $target))) {
+            return new \WP_Error('invalid_scan_request', __('Choose a valid scan and scope.', 'webcare-pro-security'), ['status' => 400]);
+        }
+        $latest_scan = null;
+        $scopes = $target !== null ? [$target] : ['plugins_themes', 'full', 'custom'];
+        foreach ($available_scans_raw as $candidate) {
+            if ($raw_id !== null ? (int) $candidate['id'] === (int) $raw_id : in_array($candidate['scan_target'] ?? '', $scopes, true)) {
+                $latest_scan = $candidate;
+                break;
             }
         }
-        $target_filter = sanitize_text_field($request->get_param('target'));
-
-        if ($requested_scan_id > 0) {
-            // Specific scan ID requested via dashboard switcher
-            $latest_scan = \WebCareProScanner\Vault\SqliteVault::getScan($requested_scan_id);
-        } elseif ($target_filter) {
-            $latest_scan = \WebCareProScanner\Vault\SqliteVault::getLatestScan([$target_filter]);
-        } else {
-            // Prefer comprehensive or custom scan for main dashboard view
-            $latest_scan = \WebCareProScanner\Vault\SqliteVault::getLatestScan(['plugins_themes', 'full', 'custom']);
-            if (!$latest_scan) {
-                // Fallback to any latest scan if no standard/custom scan exists
-                $latest_scan = \WebCareProScanner\Vault\SqliteVault::getLatestScan();
-            }
+        if (!$latest_scan && $raw_id !== null) {
+            return new \WP_Error('scan_not_found', __('The selected report is no longer available. Open Scan History.', 'webcare-pro-security'), ['status' => 404]);
         }
-
+        if (!$latest_scan && $target === null) {
+            $latest_scan = $available_scans_raw[0] ?? null;
+        }
         if (!$latest_scan) {
             return rest_ensure_response([
                 'has_scan'        => false,
                 'scan'            => null,
                 'summary'         => null,
                 'issues'          => [],
-                'files'           => [],
                 'available_scans' => $available_scans ?: [],
             ]);
         }
 
-        try {
-            $issues = \WebCareProScanner\Vault\SqliteVault::listFindingsByScan((int) $latest_scan['id'], 0, 0, true, 'DESC');
-        } catch (\RuntimeException $error) {
+        $scan_id = (int) $latest_scan['id'];
+        $page = self::read_report_page($request, $scan_id);
+        if ($page instanceof \WP_Error) {
+            return $page;
+        }
+        $abbreviated = false;
+        $issues = self::enrich_issues($page['issues'], $abbreviated, true);
+        if ($abbreviated || count($issues) !== $page['returned']) {
             return self::findings_read_unavailable();
         }
-        $issues = self::enrich_issues($issues);
-
-        // Recalculate true active open issues count for latest scan record
-        $open_issues_count = count(array_filter($issues, function ($i) {
-            return ($i['status'] ?? 'open') === 'open' && empty($i['is_whitelisted']);
-        }));
-        if ((int) $latest_scan['issues_found'] !== $open_issues_count) {
-            \WebCareProScanner\Vault\SqliteVault::updateScan((int) $latest_scan['id'], ['issues_found' => $open_issues_count]);
-            $latest_scan['issues_found'] = $open_issues_count;
-        }
-
-        $scanned_files    = [];
-        $manifest_summary = null;
-        if (class_exists('\\WebCareProScanner\\Scan\\ScanVaultManager')) {
-            $manifest_summary = \WebCareProScanner\Scan\ScanVaultManager::get_manifest_summary((int) $latest_scan['id']);
-            if (!empty($manifest_summary)) {
-                $scanned_files = \WebCareProScanner\Scan\ScanVaultManager::get_manifest_sample((int) $latest_scan['id'], 100);
-            }
-        }
-
-        $scorer = new RiskScorer();
-        $summary = $scorer->calculate($issues);
-        if ((int) $latest_scan['risk_score'] !== (int) $summary['score']) {
-            \WebCareProScanner\Vault\SqliteVault::updateScan((int) $latest_scan['id'], ['risk_score' => (int) $summary['score']]);
-            $latest_scan['risk_score'] = (int) $summary['score'];
+        $latest_scan['issues_found'] = $page['summary']['total'];
+        $latest_scan['risk_score'] = $page['summary']['score'];
+        $manifest_summary = \WebCareProScanner\Scan\ScanVaultManager::get_manifest_summary($scan_id, false);
+        if (is_array($manifest_summary)) {
+            unset($manifest_summary['file_path']);
         }
         $latest_target_meta = self::format_scan_target_meta($latest_scan['scan_target'] ?? 'plugins_themes');
         $latest_scan['target_meta'] = $latest_target_meta;
@@ -1764,55 +1726,37 @@ final class ScanController extends AbstractApiController {
         $latest_scan['scan_target_short'] = $latest_target_meta['short_name'];
         $latest_scan['scan_target_category'] = $latest_target_meta['category'];
 
-        $diagnostics = self::build_scan_diagnostics($latest_scan);
+        $latest_scan = ScanOutcome::forDisplay($latest_scan);
+        $diagnostics = $latest_scan['diagnostics'];
 
         return rest_ensure_response([
             'has_scan'         => true,
             'scan'             => $latest_scan,
-            'summary'          => $summary,
+            'enrichment_truncated' => false,
+            'truncated'        => $page['has_more'],
+            'files_count'      => isset($manifest_summary['coverage']) ? ($manifest_summary['files_count'] ?? null) : null,
             'issues'           => $issues,
-            'files'            => $scanned_files ?: [],
             'manifest_summary' => $manifest_summary,
             'diagnostics'      => $diagnostics,
             'available_scans'  => $available_scans ?: [],
-        ]);
-    }
-
-    public static function update_issue(\WP_REST_Request $request) {
-        $issue_id = (int) $request->get_param('id');
-        $status = sanitize_text_field($request->get_param('status') ?: 'ignored');
-
-        $issue_arr = \WebCareProScanner\Vault\SqliteVault::getFinding($issue_id);
-        $issue     = is_array($issue_arr) ? (object) $issue_arr : null;
-
-        if ($status === 'open' && $issue && !empty($issue->file_path)) {
-            \WebCareProScanner\Findings\WhitelistManager::revoke_rules_for_target($issue->file_path, $issue->type ?? '');
-        }
-
-        $updated = \WebCareProScanner\Vault\SqliteVault::updateFinding($issue_id, ['status' => $status]);
-
-        if ($issue && !empty($issue->scan_id)) {
-            $open_issues = \WebCareProScanner\Vault\SqliteVault::countFindings((int) $issue->scan_id, 'open');
-            \WebCareProScanner\Vault\SqliteVault::updateScan((int) $issue->scan_id, ['issues_found' => $open_issues]);
-        }
-
-        return rest_ensure_response([
-            'success' => $updated,
-            'id'      => $issue_id,
-            'status'  => $status,
-        ]);
+        ] + $page);
     }
 
     public static function get_scan_history(\WP_REST_Request $request) {
-        $limit   = (int) ($request->get_param('limit') ?: 50);
-        $history = \WebCareProScanner\Vault\SqliteVault::listScans($limit);
+        $limit = max(1, min(100, (int) ($request->get_param('limit') ?: 51)));
+        try {
+            $history = \WebCareProScanner\Vault\SqliteVault::listScans($limit + 1, null, true);
+        } catch (\RuntimeException $error) {
+            return new \WP_Error('scan_history_unavailable', __('Scan history is unavailable. Please try again.', 'webcare-pro-security'), ['status' => 503]);
+        }
+        $has_more = count($history) > $limit;
+        $history = array_slice($history, 0, $limit);
 
         $scans = [];
         if (!empty($history)) {
             foreach ($history as $row) {
-                $diag = self::build_scan_diagnostics($row);
-                $row['diagnostics'] = $diag;
-                $row['duration_formatted'] = $diag['duration_formatted'] ?? ($row['duration'] . 's');
+                $row = ScanOutcome::forDisplay($row);
+                $row['duration_formatted'] = $row['diagnostics']['duration_formatted'] ?? ($row['duration'] . 's');
                 if (empty($row['trigger_type'])) {
                     $row['trigger_type'] = 'manual';
                 }
@@ -1828,10 +1772,6 @@ final class ScanController extends AbstractApiController {
                 $row['duration'] = is_numeric($row['duration'] ?? null) ? (float) $row['duration'] : 0.0;
                 $row = self::enrich_scan_row_timestamps($row);
 
-                if (in_array($row['status'], ['interrupted', 'aborted', 'failed'], true)) {
-                    $row['interruption'] = \WebCareProScanner\Scan\ScanInterruptionForensics::get($row['id']);
-                }
-
                 $scans[] = $row;
             }
         }
@@ -1839,6 +1779,10 @@ final class ScanController extends AbstractApiController {
         return rest_ensure_response([
             'success' => true,
             'scans'   => $scans,
+            'returned' => count($scans),
+            'has_more' => $has_more,
+            'retention' => 50,
+            'timezone' => wp_timezone_string(),
         ]);
     }
 
@@ -1925,34 +1869,70 @@ final class ScanController extends AbstractApiController {
         );
     }
 
+    /** @return array<string,mixed>|\WP_Error */
+    private static function read_report_page(\WP_REST_Request $request, int $scan_id): array|\WP_Error {
+        $arg = static function (string $key, string $default = 'all') use ($request): string {
+            $value = $request->get_param($key) ?? $default;
+            if (!is_string($value) && !is_int($value)) {
+                throw new \InvalidArgumentException('Invalid report parameter.');
+            }
+            return (string) $value;
+        };
+        try {
+            $offset = $arg('offset', '0');
+            $limit = $arg('limit', '100');
+            if (!preg_match('/^[0-9]{1,9}$/D', $offset) || !preg_match('/^[0-9]{1,3}$/D', $limit)) {
+                throw new \InvalidArgumentException('Invalid page.');
+            }
+            $report = new ScanReportPage(
+                (int) $offset, (int) $limit, $arg('status'), $arg('severity'), $arg('category'),
+                sanitize_text_field($arg('search', ''))
+            );
+            $snapshot = $arg('snapshot', '');
+            $page = $report->read($scan_id);
+            if ($snapshot !== '' && !hash_equals($page['snapshot'], $snapshot)) {
+                return new \WP_Error('report_changed', __('The report changed. Refresh to review the latest results.', 'webcare-pro-security'), ['status' => 409]);
+            }
+        } catch (\InvalidArgumentException $error) {
+            return new \WP_Error('report_filter', __('Choose a valid report page and filters.', 'webcare-pro-security'), ['status' => 400]);
+        } catch (\RuntimeException $error) {
+            return self::findings_read_unavailable();
+        }
+        return $page;
+    }
+
     public static function get_scan_log_detail(\WP_REST_Request $request) {
         $scan_id = (int) $request->get_param('id');
         $scan    = \WebCareProScanner\Vault\SqliteVault::getScan($scan_id);
         if (!$scan) {
             return new \WP_Error('scan_not_found', 'Scan log not found', ['status' => 404]);
         }
-
-        $limit = min(2000, max(1, (int) ($request->get_param('limit') ?: 2000)));
-        $offset = max(0, (int) ($request->get_param('offset') ?: 0));
-        try {
-            $counts = \WebCareProScanner\Vault\SqliteVault::countFindingsBySeverity($scan_id);
-            $total_issues_count = array_sum($counts);
-            $issues = $offset < $total_issues_count
-                ? \WebCareProScanner\Vault\SqliteVault::listFindingsByScan($scan_id, $limit, $offset, true, 'DESC')
-                : [];
-        } catch (\RuntimeException $error) {
-            return self::findings_read_unavailable();
+        $page = self::read_report_page($request, $scan_id);
+        if ($page instanceof \WP_Error) {
+            return $page;
         }
-        $severity_counts = ['critical' => 0, 'high' => 0, 'medium' => 0, 'low' => 0, 'info' => 0];
-        $severity_counts = array_replace($severity_counts, array_intersect_key($counts, $severity_counts));
 
-        $enrichment_truncated = false;
-        $issues               = self::enrich_issues($issues, $enrichment_truncated);
+        // Report reads must not run live remediation or deduplicate different records on a page.
+        $abbreviated = false;
+        foreach ($page['issues'] as &$finding) {
+            if (MemoryGuard::is_over_budget(0.65)) {
+                $abbreviated = true;
+                break;
+            }
+            $finding['plain_english'] = \WebCareProScanner\Findings\FindingTranslator::translate($finding);
+        }
+        unset($finding);
+        $scan = ScanOutcome::forDisplay($scan);
+        $scan['issues_found'] = $page['summary']['total'];
+        $scan['risk_score'] = $page['summary']['score'];
 
         $files_count      = (int) ($scan['scanned_files'] ?? 0);
         $manifest_summary = null;
         if (class_exists('\\WebCareProScanner\\Scan\\ScanVaultManager')) {
-            $manifest_summary = \WebCareProScanner\Scan\ScanVaultManager::get_manifest_summary($scan_id);
+            $manifest_summary = \WebCareProScanner\Scan\ScanVaultManager::get_manifest_summary($scan_id, false);
+            if (is_array($manifest_summary)) {
+                unset($manifest_summary['file_path']);
+            }
             if (!empty($manifest_summary['files_count'])) {
                 $files_count = (int) $manifest_summary['files_count'];
             }
@@ -1968,9 +1948,7 @@ final class ScanController extends AbstractApiController {
         $scan['scan_target_category'] = $detail_target_meta['category'];
         $scan = self::enrich_scan_row_timestamps($scan);
 
-        $scorer = new RiskScorer();
-        $summary = $scorer->calculate($issues);
-        $diagnostics = self::build_scan_diagnostics($scan);
+        $diagnostics = $scan['diagnostics'];
 
         $interruption = null;
         if (in_array($scan['status'], ['interrupted', 'aborted', 'failed'], true)) {
@@ -1985,233 +1963,14 @@ final class ScanController extends AbstractApiController {
         return rest_ensure_response([
             'success'          => true,
             'scan'             => $scan,
-            'summary'          => $summary,
-            'severity_counts'  => $severity_counts,
-            'total_issues'     => $total_issues_count,
-            'truncated'        => $enrichment_truncated || ($total_issues_count > count($issues)),
-            'issues'           => $issues,
+            'enrichment_truncated' => $abbreviated,
+            'truncated'        => $abbreviated || $page['has_more'],
             'files_count'      => $files_count,
             'manifest_summary' => $manifest_summary,
             'diagnostics'      => $diagnostics,
             'interruption'     => $interruption,
             'execution_trace'  => $execution_trace,
-        ]);
-    }
-
-    public static function export_scan_results(\WP_REST_Request $request) {
-        $scan_id = (int) $request->get_param('scan_id');
-        $format  = sanitize_key($request->get_param('format') ?: 'json');
-
-        $scan = $scan_id > 0
-            ? \WebCareProScanner\Vault\SqliteVault::getScan($scan_id)
-            : \WebCareProScanner\Vault\SqliteVault::getLatestScan();
-
-        if (!$scan) {
-            return new \WP_Error('scan_not_found', 'No scan record found to export.', ['status' => 404]);
-        }
-
-        $issues = \WebCareProScanner\Vault\SqliteVault::listFindingsByScan((int) $scan['id'], 0, 0, true, 'DESC');
-        $issues = self::enrich_issues($issues);
-
-        $scorer  = new RiskScorer();
-        $summary = $scorer->calculate($issues);
-        $diagnostics = self::build_scan_diagnostics($scan);
-
-        $include_system_info = !empty($request->get_param('include_system_info'));
-
-        if ($format === 'csv') {
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Writing to in-memory temporary stream for REST CSV export
-            $output  = fopen('php://temp', 'r+');
-            // Sysadmin Telemetry & Environment comments header
-            $site_url = get_site_url();
-            $site_name = get_bloginfo('name');
-
-            if ($include_system_info) {
-                $peak_ram = $diagnostics['peak_memory_fmt'] . ' / ' . $diagnostics['memory_limit_raw'] . ' (' . $diagnostics['memory_percent'] . '%)';
-                $throughput = $diagnostics['files_per_second'] . ' files/sec';
-                $cpu_str = !empty($diagnostics['cpu_load'])
-                    ? '1m: ' . ($diagnostics['cpu_load']['1m'] ?? '-') . ', 5m: ' . ($diagnostics['cpu_load']['5m'] ?? '-') . ', 15m: ' . ($diagnostics['cpu_load']['15m'] ?? '-')
-                    : 'N/A';
-                if (!empty($diagnostics['cpu_cores'])) {
-                    $cpu_str .= ' (' . $diagnostics['cpu_cores'] . ' Cores)';
-                }
-                $server_soft = $diagnostics['server_software'] ?? 'Unknown';
-                $server_os = $diagnostics['server_os'] . ' (' . ($diagnostics['server_arch'] ?? 'x86_64') . ')';
-                $php_info = 'PHP ' . $diagnostics['php_version'] . ' (' . $diagnostics['php_sapi'] . ') | Max Execution: ' . ($diagnostics['php_max_execution_time'] ?? '30') . 's';
-                $db_info = 'MySQL ' . ($diagnostics['database_version'] ?? 'N/A');
-
-                $telemetry = class_exists('\\WebCareProScanner\\System\\TelemetrySnapshot') ? \WebCareProScanner\System\TelemetrySnapshot::get_snapshot() : null;
-                $cf_text = !empty($telemetry['edge_network']['powered_by_cloudflare']) ? 'YES (' . ($telemetry['edge_network']['cloudflare_status'] ?? 'Cloudflare Edge') . ')' : 'NO (Direct Origin)';
-                $act_plugins = !empty($telemetry['plugins']['active_plugins']) ? array_column($telemetry['plugins']['active_plugins'], 'name') : [];
-                $act_plugins_str = implode(', ', array_slice($act_plugins, 0, 15)) . (count($act_plugins) > 15 ? sprintf(' ... (+%d more)', count($act_plugins) - 15) : '');
-
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                fwrite($output, "# ====================================================================\r\n");
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                fwrite($output, "# WebCare Pro Security & Firewall - Audit Findings Report\r\n");
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                fwrite($output, "# Auditor: Mir Alamin (WebCare Pro) - Senior Linux SysAdmin & WordPress Security Engineer\r\n");
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                fwrite($output, "# Target: {$site_name} ({$site_url})\r\n");
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                fwrite($output, "# Real Server IP: " . ($telemetry['server']['real_ip'] ?? 'Unknown') . " | Cloudflare: {$cf_text}\r\n");
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                fwrite($output, "# Peak RAM: {$peak_ram}\r\n");
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                fwrite($output, "# Throughput: {$throughput}\r\n");
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                fwrite($output, "# CPU Load: {$cpu_str}\r\n");
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                fwrite($output, "# Server Software: {$server_soft}\r\n");
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                fwrite($output, "# Platform & OS: {$server_os}\r\n");
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                fwrite($output, "# PHP Environment: {$php_info}\r\n");
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                fwrite($output, "# Database: {$db_info}\r\n");
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                fwrite($output, "# Active Theme: " . ($telemetry['theme']['active_theme']['name'] ?? 'Unknown') . " (v" . ($telemetry['theme']['active_theme']['version'] ?? 'Unknown') . ")\r\n");
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                fwrite($output, "# Active Plugins (" . count($act_plugins) . "): {$act_plugins_str}\r\n");
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                fwrite($output, "# Active Engines: " . ($diagnostics['engines_active'] ?? 23) . " Core Security Engines\r\n");
-                if (!empty($diagnostics['degraded_engines'])) {
-                    $deg_labels = implode(', ', array_map(static fn(array $d): string => (string) ($d['label'] ?? $d['engine'] ?? 'unknown'), $diagnostics['degraded_engines']));
-                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                    fwrite($output, "# Engine Diagnostics: DEGRADED ({$deg_labels})\r\n");
-                }
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                fwrite($output, "# Exported: " . current_time('mysql') . "\r\n");
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                fwrite($output, "# ====================================================================\r\n");
-            }
-
-            $headers = [
-                'ID',
-                'Severity',
-                'Engine',
-                'Threat Type',
-                'File / Target',
-                'Line Number',
-                'SHA-256 Hash',
-                'File Permissions',
-                'Owner:Group',
-                'File Size',
-                'Created Time (ctime)',
-                'Last Edited (mtime)',
-                'Last Accessed (atime)',
-                'MIME Type',
-                'Is Writable',
-                'Status',
-                'Description & Remediation',
-            ];
-            fputcsv($output, $headers);
-
-            foreach ($issues as $issue) {
-                $fs = $issue['fs_forensics'] ?? [];
-                $sha256 = $issue['sha256'] ?? ($issue['file_sha256'] ?? ($fs['sha256'] ?? ''));
-                $perms = !empty($fs['current_permissions']) ? $fs['current_permissions'] . ' (' . ($fs['symbolic_permissions'] ?? '') . ')' : '';
-                $owner_group = (!empty($fs['owner']) || !empty($fs['group'])) ? ($fs['owner'] ?? 'unknown') . ':' . ($fs['group'] ?? 'unknown') : '';
-                $size = $fs['file_size_formatted'] ?? (!empty($fs['file_size']) ? $fs['file_size'] . ' B' : '');
-                $ctime = $fs['created_time'] ?? '';
-                $mtime = $fs['modified_time'] ?? '';
-                $atime = $fs['accessed_time'] ?? '';
-                $mime = $fs['mime_type'] ?? '';
-                $writable = isset($fs['is_writable']) ? ($fs['is_writable'] ? 'Yes' : 'No') : '';
-
-                fputcsv($output, [
-                    $issue['id'] ?? '',
-                    strtoupper($issue['severity'] ?? 'low'),
-                    $issue['engine'] ?? '',
-                    $issue['display_title'] ?? ($issue['type'] ?? ''),
-                    $issue['file_path'] ?? '',
-                    $issue['line_number'] ?? '',
-                    $sha256,
-                    $perms,
-                    $owner_group,
-                    $size,
-                    $ctime,
-                    $mtime,
-                    $atime,
-                    $mime,
-                    $writable,
-                    $issue['status'] ?? 'open',
-                    $issue['description'] ?? '',
-                ]);
-            }
-
-            rewind($output);
-            $csv_data = stream_get_contents($output);
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-            fclose($output);
-
-            $host_raw   = wp_parse_url(get_site_url(), PHP_URL_HOST) ?: 'site';
-            $domain     = strtolower(preg_replace('/[^a-z0-9]/i', '-', preg_replace('/^www\./i', '', $host_raw)));
-            $date_token = gmdate('Y-m-d');
-            $time_token = gmdate('His');
-            $rand_token = substr(wp_generate_password(8, false), 0, 5);
-            $filename   = "scan-report-{$date_token}-{$time_token}-{$domain}-{$rand_token}.csv";
-
-            return rest_ensure_response([
-                'success'     => true,
-                'format'      => 'csv',
-                'filename'    => $filename,
-                'csv_data'    => $csv_data,
-                'diagnostics' => $diagnostics,
-            ]);
-        }
-
-        $host_raw   = wp_parse_url(get_site_url(), PHP_URL_HOST) ?: 'site';
-        $domain     = strtolower(preg_replace('/[^a-z0-9]/i', '-', preg_replace('/^www\./i', '', $host_raw)));
-        $date_token = gmdate('Y-m-d');
-        $time_token = gmdate('His');
-        $rand_token = substr(wp_generate_password(8, false), 0, 5);
-        $filename   = "scan-report-{$date_token}-{$time_token}-{$domain}-{$rand_token}.json";
-
-        $response_data = [
-            'success'            => true,
-            'format'             => 'json',
-            'filename'           => $filename,
-            'report_generator'   => 'WebCare Pro Security & Firewall',
-            'specialist'         => 'Mir Alamin (WebCare Pro)',
-            'specialist_role'    => 'Senior Linux SysAdmin & WordPress Security Engineer',
-            'site_url'           => get_site_url(),
-            'site_name'          => get_bloginfo('name'),
-            'exported_at'        => current_time('mysql'),
-            'scan'               => $scan,
-            'summary'            => $summary,
-            'diagnostics'        => $diagnostics,
-            'server_diagnostics' => [
-                'peak_ram'               => $diagnostics['peak_memory_fmt'],
-                'peak_ram_mb'            => $diagnostics['peak_memory_mb'],
-                'memory_limit'           => $diagnostics['memory_limit_raw'],
-                'memory_usage_percent'   => $diagnostics['memory_percent'] . '%',
-                'throughput'             => $diagnostics['files_per_second'] . ' files/sec',
-                'files_per_second'       => $diagnostics['files_per_second'],
-                'cpu_load'               => $diagnostics['cpu_load'],
-                'cpu_cores'              => $diagnostics['cpu_cores'] ?? null,
-                'server_software'        => $diagnostics['server_software'] ?? 'Unknown',
-                'server_os'              => $diagnostics['server_os'],
-                'server_architecture'    => $diagnostics['server_arch'] ?? 'x86_64',
-                'php_version'            => $diagnostics['php_version'],
-                'php_sapi'               => $diagnostics['php_sapi'],
-                'php_max_execution_time' => ($diagnostics['php_max_execution_time'] ?? 30) . 's',
-                'database_version'       => $diagnostics['database_version'] ?? 'N/A',
-                'database_name'          => $diagnostics['database_name'] ?? 'N/A',
-                'wordpress_version'      => $diagnostics['wordpress_version'] ?? 'N/A',
-                'ssl_active'             => !empty($diagnostics['ssl_active']) ? 'Active (HTTPS)' : 'Inactive (HTTP)',
-                'opcache'                => $diagnostics['opcache_status'] ?? 'Disabled',
-                'active_engines'         => $diagnostics['engines_active'] ?? 23,
-            ],
-            'findings_count'     => count($issues),
-            'findings'           => $issues,
-        ];
-
-        if ($include_system_info && class_exists('\\WebCareProScanner\\System\\TelemetrySnapshot')) {
-            $response_data['environment_snapshot'] = \WebCareProScanner\System\TelemetrySnapshot::get_snapshot();
-        }
-
-        return rest_ensure_response($response_data);
+        ] + $page);
     }
 
     /**
@@ -2272,68 +2031,14 @@ final class ScanController extends AbstractApiController {
     }
 
     public static function get_vulnerabilities_report(\WP_REST_Request $request) {
-        $report = UpdateScanner::get_detailed_report();
-
-        $shielded_slugs = [];
-        if (class_exists('\\WebCareProScanner\\Firewall\\CustomRules\\ModularFirewallSynthesizer')) {
-            foreach (\WebCareProScanner\Firewall\CustomRules\ModularFirewallSynthesizer::get_active_rules() as $mr) {
-                if (($mr['category'] ?? '') === 'cve_patch' && ($mr['current_mode'] ?? '') === 'enforce' && !empty($mr['component_slug'])) {
-                    $shielded_slugs[$mr['component_slug']] = $mr['id'];
-                }
-            }
+        try {
+            $report = UpdateScanner::get_detailed_report();
+        } catch (\RuntimeException $error) {
+            return new \WP_Error('inventory_unavailable', __('Component inventory incomplete. Check memory and private storage, then retry.', 'webcare-pro-security'), ['status' => 503]);
         }
-        $safe_backups = get_option(\WebCareProScanner\Firewall\RescueAssistantManager::OPTION_SAFE_UPDATES, []);
 
-        return rest_ensure_response([
-            'success'             => true,
-            'report'              => $report,
-            'virtual_shields'     => $shielded_slugs,
-            'safe_update_backups' => is_array($safe_backups) ? $safe_backups : [],
-        ]);
+        return rest_ensure_response(['success' => true, 'report' => $report]);
     }
-
-    /**
-     * Activate 1-click Virtual Shield (MOD-CVE-*) for an outdated or vulnerable component without updating.
-     */
-    public static function activate_vulnerability_virtual_shield(\WP_REST_Request $request) {
-        if (!class_exists('\\WebCareProScanner\\Firewall\\CustomRules\\ModularFirewallSynthesizer')) {
-            return new \WP_REST_Response(['success' => false, 'message' => __('Virtual shield synthesizer unavailable.', 'webcare-pro-security')], 500);
-        }
-        $params = $request->get_json_params() ?: [];
-        $slug   = sanitize_key($params['slug'] ?? '');
-        $type   = sanitize_key($params['type'] ?? 'plugin');
-        $res    = \WebCareProScanner\Firewall\CustomRules\ModularFirewallSynthesizer::activate_cve_shield($slug, $type);
-        return new \WP_REST_Response($res, !empty($res['success']) ? 200 : 400);
-    }
-
-    /**
-     * Safely back up a plugin to Gatekeeper storage and run WordPress Plugin_Upgrader.
-     */
-    public static function execute_safe_plugin_update(\WP_REST_Request $request) {
-        if (!class_exists('\\WebCareProScanner\\Firewall\\RescueAssistantManager')) {
-            return new \WP_REST_Response(['success' => false, 'message' => __('Safe update manager unavailable.', 'webcare-pro-security')], 500);
-        }
-        $params      = $request->get_json_params() ?: [];
-        $plugin_file = sanitize_text_field(wp_unslash($params['plugin_file'] ?? ''));
-        $slug        = sanitize_key($params['slug'] ?? '');
-        $name        = sanitize_text_field(wp_unslash($params['name'] ?? ''));
-        $res         = \WebCareProScanner\Firewall\RescueAssistantManager::safe_update_plugin($plugin_file, $slug, $name);
-        return new \WP_REST_Response($res, !empty($res['success']) ? 200 : 400);
-    }
-
-    /**
-     * Roll back a safely updated plugin to its Gatekeeper pre-update backup snapshot.
-     */
-    public static function execute_safe_plugin_rollback(\WP_REST_Request $request) {
-        if (!class_exists('\\WebCareProScanner\\Firewall\\RescueAssistantManager')) {
-            return new \WP_REST_Response(['success' => false, 'message' => __('Safe update manager unavailable.', 'webcare-pro-security')], 500);
-        }
-        $params      = $request->get_json_params() ?: [];
-        $snapshot_id = sanitize_text_field(wp_unslash($params['snapshot_id'] ?? ''));
-        $res         = \WebCareProScanner\Firewall\RescueAssistantManager::rollback_safe_update($snapshot_id);
-        return new \WP_REST_Response($res, !empty($res['success']) ? 200 : 400);
-    }
-
     /** Keep the running checkpoint and its display on the same ordered list of stages. */
     private static function audit_stages(string $target, array $custom_options): array {
         $has_full_audit = in_array($target, ['full', 'full_filesystem', 'plugins_themes'], true);
@@ -2568,6 +2273,7 @@ final class ScanController extends AbstractApiController {
             'scan_id'        => $locked_id,
             'lease_token'    => ScanLock::get_active_lease_token($locked_id),
             'scan_target'    => $running_scan['scan_target'],
+            'operation_id'   => $running_scan['operation_id'] ?? null,
             'trigger_type'   => $trigger_type,
             'status'         => 'running',
             'scanned_files'  => $scanned,
@@ -2641,112 +2347,57 @@ final class ScanController extends AbstractApiController {
     }
 
     public static function abort_scan(\WP_REST_Request $request) {
-        $explicit_scan_id = (int) $request->get_param('scan_id');
-        $scan_id = $explicit_scan_id > 0 ? $explicit_scan_id : (int) (ScanLock::get_locked_scan_id() ?? 0);
-        $actor_context = class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')
-            ? \WebCareProScanner\Scan\ScanExecutionTrace::capture_actor_context($explicit_scan_id > 0 ? 'rest_abort_explicit' : 'rest_abort_active_lock')
-            : [];
-
-        $now_exact = self::now_fractional_mysql();
-
-        if ($scan_id) {
-            if (class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')) {
-                \WebCareProScanner\Scan\ScanExecutionTrace::log($scan_id, 'abort_requested', sprintf('Abort called by %s via %s.', (string) ($actor_context['user_login'] ?? 'unknown'), (string) ($actor_context['source'] ?? 'rest_api')), [
-                    'actor'          => (string) ($actor_context['user_login'] ?? 'unknown'),
-                    'request_method' => (string) ($actor_context['request_method'] ?? ''),
-                    'request_uri'    => (string) ($actor_context['request_uri'] ?? ''),
-                ]);
-            }
-
-            // Retrieve generation_token for targeted release and cancellation marking
-            $target_scan = \WebCareProScanner\Vault\SqliteVault::getScan($scan_id);
-            $gen_token   = is_array($target_scan) ? ($target_scan['generation_token'] ?? null) : null;
-
-            // Set durable cancellation marker transient
-            set_transient("webcareproscan_scan_cancelled_{$scan_id}", true, 3600);
-
-            // Atomically mark status = 'aborted' before releasing lock
-            \WebCareProScanner\Vault\SqliteVault::updateScan($scan_id, [
-                'status'       => 'aborted',
-                'completed_at' => $now_exact,
-            ]);
-
-            $aborted = ScanLock::force_release($scan_id, is_string($gen_token) ? $gen_token : null);
-            if (class_exists('\\WebCareProScanner\\Scan\\ScanBackgroundWorker')) {
-                \WebCareProScanner\Scan\ScanBackgroundWorker::unschedule_continuation();
-            }
-            delete_transient("webcareproscan_active_scan_last_browser_touch_{$scan_id}");
-            delete_transient("webcareproscan_scan_last_activity_{$scan_id}");
-            delete_transient("webcareproscan_bg_last_tick_{$scan_id}");
-            delete_transient("webcareproscan_bg_advance_cooldown_{$scan_id}");
-            delete_transient("webcareproscan_bg_handoff_at_{$scan_id}");
-            delete_transient("webcareproscan_bg_conflict_retries_{$scan_id}");
-            if (!$aborted) {
-                return new \WP_Error(
-                    'abort_failed',
-                    esc_html__('Failed to forcefully release active scan lock due to database mutex timeout or storage persistence error.', 'webcare-pro-security'),
-                    ['status' => 500]
-                );
-            }
-
-            $start_micro = get_transient("webcareproscan_scan_start_micro_{$scan_id}");
-            $duration_ms = 0;
-            $duration_sec = 0;
-            if ($start_micro && is_numeric($start_micro)) {
-                $calc_diff = microtime(true) - (float) $start_micro;
-                if ($calc_diff > 0) {
-                    $duration_ms = (int) round($calc_diff * 1000);
-                    $duration_sec = max(1, (int) round($calc_diff));
-                }
-            }
-            $last_file = \WebCareProScanner\Scan\ScanQueueManager::get_active_file($scan_id)
-                ?: (get_transient("webcareproscan_active_scan_file_{$scan_id}") ?: '');
-            delete_transient("webcareproscan_scan_start_micro_{$scan_id}");
-
-            // Record manual abort forensic details including actor context & execution trace
-            \WebCareProScanner\Scan\ScanInterruptionForensics::record($scan_id, \WebCareProScanner\Scan\ScanInterruptionForensics::REASON_MANUAL_ABORT, [
-                'last_file'      => $last_file,
-                'abort_actor'    => $actor_context,
-                'trigger_source' => (string) ($actor_context['source'] ?? 'rest_api'),
-            ]);
-
-            // Update final status to aborted and record duration
-            \WebCareProScanner\Vault\SqliteVault::updateScan($scan_id, [
-                'status'      => 'aborted',
-                'duration'    => $duration_sec,
-                'duration_ms' => $duration_ms,
-            ]);
-            \WebCareProScanner\Scan\ScanQueueManager::cleanup($scan_id);
+        $scan_id = $request->get_param('scan_id');
+        if (!is_int($scan_id) || $scan_id < 1) {
+            return new \WP_Error('scan_id_required', __('Choose the running scan to stop.', 'webcare-pro-security'), ['status' => 400]);
+        }
+        $changed = new \WP_Error('scan_changed', __('The selected scan is no longer running. Refresh the scan status.', 'webcare-pro-security'), ['status' => 409]);
+        $lease = ScanLock::get_active_lease_token($scan_id);
+        if (!$lease || !\WebCareProScanner\Vault\SqliteVault::isScanOwnedAndRunning($scan_id, $lease)) {
+            return $changed;
         }
 
-        // Also release any active scan lock and ensure any orphan running scans receive abort dossiers
-        if (ScanLock::is_locked() && !ScanLock::force_release()) {
-            return new \WP_Error(
-                'abort_failed',
-                esc_html__('Failed to forcefully release active scan lock due to database mutex timeout or storage persistence error.', 'webcare-pro-security'),
-                ['status' => 500]
-            );
+        $started = get_transient("webcareproscan_scan_start_micro_{$scan_id}");
+        $elapsed = is_numeric($started) ? max(0.0, microtime(true) - (float) $started) : 0.0;
+        $last_file = \WebCareProScanner\Scan\ScanQueueManager::get_active_file($scan_id)
+            ?: (get_transient("webcareproscan_active_scan_file_{$scan_id}") ?: '');
+
+        // Only one worker can publish the terminal state. Finalization may win during confirmation.
+        $updated = \WebCareProScanner\Vault\SqliteVault::updateScanIfOwned($scan_id, $lease, [
+            'status'       => 'aborted',
+            'completed_at' => self::now_fractional_mysql(),
+            'duration'     => $elapsed > 0 ? max(1, (int) round($elapsed)) : 0,
+            'duration_ms'  => (int) round($elapsed * 1000),
+        ]);
+        if ($updated !== 1) {
+            return $changed;
         }
-        $orphan_rows = \WebCareProScanner\Vault\SqliteVault::listScans(100, 'running');
-        $orphan_ids  = array_map(static fn(array $r): int => (int) ($r['id'] ?? 0), $orphan_rows);
-        \WebCareProScanner\Vault\SqliteVault::abortRunningScans(null, $now_exact);
-        foreach ($orphan_ids as $orphan_id_raw) {
-            $orphan_id = (int) $orphan_id_raw;
-            if ($orphan_id <= 0 || $orphan_id === $scan_id) {
-                continue;
-            }
-            if (class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')) {
-                \WebCareProScanner\Scan\ScanExecutionTrace::log($orphan_id, 'orphan_abort_sweep', 'Swept to aborted during /scan/abort.');
-            }
-            \WebCareProScanner\Scan\ScanInterruptionForensics::record($orphan_id, \WebCareProScanner\Scan\ScanInterruptionForensics::REASON_ORPHAN_ABORT, [
-                'abort_actor'    => $actor_context,
-                'trigger_source' => 'rest_abort_sweep',
-            ]);
+
+        set_transient("webcareproscan_scan_cancelled_{$scan_id}", true, HOUR_IN_SECONDS);
+        $actor = \WebCareProScanner\Scan\ScanExecutionTrace::capture_actor_context('rest_abort_explicit');
+        \WebCareProScanner\Scan\ScanExecutionTrace::log($scan_id, 'abort_requested', 'Owner stopped the selected scan.');
+        \WebCareProScanner\Scan\ScanInterruptionForensics::record($scan_id, \WebCareProScanner\Scan\ScanInterruptionForensics::REASON_MANUAL_ABORT, [
+            'last_file'      => $last_file,
+            'abort_actor'    => $actor,
+            'trigger_source' => 'rest_abort_explicit',
+        ]);
+
+        // The continuation hook is shared. A new owner may already be relying on it.
+        $released = ScanLock::force_release($scan_id, $lease);
+        foreach (['active_scan_last_browser_touch', 'scan_last_activity', 'bg_last_tick', 'bg_advance_cooldown',
+            'bg_handoff_at', 'bg_conflict_retries', 'scan_start_micro'] as $name) {
+            delete_transient("webcareproscan_{$name}_{$scan_id}");
+        }
+        \WebCareProScanner\Scan\ScanQueueManager::cleanup($scan_id);
+        $saved = \WebCareProScanner\Vault\SqliteVault::getScan($scan_id);
+        if (!$released || ($saved['status'] ?? null) !== 'aborted' || ($saved['generation_token'] ?? null) !== $lease) {
+            return new \WP_Error('abort_unconfirmed', __('Stop requested. Check scan history and worker status before retrying.', 'webcare-pro-security'), ['status' => 503]);
         }
 
         return rest_ensure_response([
             'success' => true,
-            'message' => 'Scan successfully aborted and lock released.',
+            'scan_id' => $scan_id,
+            'message' => __('Scan stopped.', 'webcare-pro-security'),
         ]);
     }
 
@@ -3539,29 +3190,32 @@ final class ScanController extends AbstractApiController {
      * @param array $issues
      * @return array
      */
-    public static function enrich_issues(array $issues, bool &$truncated = false) {
+    public static function enrich_issues(array $issues, bool &$truncated = false, bool $stored_page = false) {
         $truncated = false;
         if (empty($issues)) {
             return $issues;
         }
 
-        // Deduplicate BEFORE heavy forensics / translation allocation to prevent OOM on large issue sets
-        $deduped = [];
-        $seen_signatures = [];
-        foreach ($issues as $entry) {
-            $norm_path = self::normalize_finding_path($entry['file_path'] ?? ($entry['target'] ?? ''));
-            $type = strtolower(trim($entry['type'] ?? ''));
-            $line = (int) ($entry['line_number'] ?? 0);
-            $sig = $type . '|' . $norm_path . '|' . $line;
-            if (isset($seen_signatures[$sig])) {
-                continue;
+        // Stored reports retain individual IDs and order, even when two engines flagged the same line.
+        if (!$stored_page) {
+            // Deduplicate BEFORE heavy forensics / translation allocation to prevent OOM on large issue sets
+            $deduped = [];
+            $seen_signatures = [];
+            foreach ($issues as $entry) {
+                $norm_path = self::normalize_finding_path($entry['file_path'] ?? ($entry['target'] ?? ''));
+                $type = strtolower(trim($entry['type'] ?? ''));
+                $line = (int) ($entry['line_number'] ?? 0);
+                $sig = $type . '|' . $norm_path . '|' . $line;
+                if (isset($seen_signatures[$sig])) {
+                    continue;
+                }
+                $seen_signatures[$sig] = true;
+                $deduped[] = $entry;
             }
-            $seen_signatures[$sig] = true;
-            $deduped[] = $entry;
+            unset($issues, $seen_signatures);
+            $issues = $deduped;
+            unset($deduped);
         }
-        unset($issues, $seen_signatures);
-        $issues = $deduped;
-        unset($deduped);
 
         // Build fast lookup of files independently flagged by malware / uploads engines in this scan
         // so integrity findings for extra plugin/theme files can distinguish confirmed threats from
@@ -3601,8 +3255,6 @@ final class ScanController extends AbstractApiController {
 
         $wp_roots = \WebCareProScanner\Filesystem\PathValidator::get_wordpress_roots();
         $is_parent_wp_config_real = realpath(dirname(ABSPATH) . '/wp-config.php');
-        $db_mgr = null;
-        $pk_cache = [];
         $admin_options_cache = null;
         $prev_suspend_cache = function_exists('wp_suspend_cache_addition') ? wp_suspend_cache_addition(true) : null;
 
@@ -3913,7 +3565,7 @@ final class ScanController extends AbstractApiController {
                         $sampleId = (int) $sm[1];
                     }
 
-                    if ($sampleId > 0) {
+                    if ($sampleId > 0 && current_user_can('edit_post', $sampleId)) {
                         $samplePost = get_post($sampleId);
                         if ($samplePost) {
                             $item['sample_post_id'] = $sampleId;
@@ -3929,7 +3581,7 @@ final class ScanController extends AbstractApiController {
                         }
                     }
 
-                    // Provide current admin info and all active administrator choices for reassignment
+                    // Keep the administrator selector bounded and omit contact details.
                     $currId = function_exists('get_current_user_id') ? get_current_user_id() : 0;
                     $currUser = $currId > 0 ? get_userdata($currId) : null;
                     $item['reassign_target_id'] = $currId;
@@ -3940,7 +3592,8 @@ final class ScanController extends AbstractApiController {
                             'role'    => 'administrator',
                             'orderby' => 'display_name',
                             'order'   => 'ASC',
-                            'fields'  => ['ID', 'user_login', 'display_name', 'user_email'],
+                            'number'  => 50,
+                            'fields'  => ['ID', 'user_login', 'display_name'],
                         ]);
                         $admin_options_cache = [];
                         foreach ($admin_users_raw as $adm) {
@@ -3948,7 +3601,6 @@ final class ScanController extends AbstractApiController {
                                 'id'           => (int) $adm->ID,
                                 'user_login'   => $adm->user_login,
                                 'display_name' => $adm->display_name ?: $adm->user_login,
-                                'user_email'   => $adm->user_email,
                                 'is_current'   => ((int) $adm->ID === $currId),
                             ];
                         }
@@ -3957,7 +3609,7 @@ final class ScanController extends AbstractApiController {
                 }
             } 
             // 4. Check if finding is a Database Table Row
-            elseif ($engine === 'database-table' || preg_match('/^([a-zA-Z0-9_]+)\.([a-zA-Z0-9_]+)(?:\s*\[ID:\s*(\d+)\])?/i', $filePath)) {
+            elseif ($engine === 'database-table') {
                 $tableName = '';
                 $columnName = '';
                 $rowId = null;
@@ -3987,18 +3639,9 @@ final class ScanController extends AbstractApiController {
                 $item['row_id'] = $rowId;
                 $item['is_log_table'] = (bool) preg_match('/(log|logs|redirection|audit|history|stat|stats|traffic|404)/i', $tableName);
 
-                // Never eagerly SELECT * entire DB rows in bulk enrich_issues(); UI DbRowInspector fetches db_row on demand.
                 if ($tableName && $rowId) {
-                    if ($db_mgr === null) {
-                        $db_mgr = new \WebCareProScanner\Database\DatabaseRemediationManager();
-                    }
-                    if (!array_key_exists($tableName, $pk_cache)) {
-                        $pk_cache[$tableName] = $db_mgr->get_primary_key($tableName);
-                    }
-                    $item['db_primary_key'] = $pk_cache[$tableName];
-
-                    // Check if table is WordPress Posts table (lightweight metadata only)
-                    if (preg_match('/(?:^|_)posts$/i', $tableName)) {
+                    $item['db_primary_key'] = \WebCareProScanner\Database\DatabaseRemediationManager::primary_key((string) $tableName, (string) $columnName);
+                    if ($item['db_primary_key'] === 'ID' && current_user_can('edit_post', (int) $rowId)) {
                         $post = get_post($rowId);
                         if ($post) {
                             $item['is_post'] = true;
@@ -4431,10 +4074,12 @@ final class ScanController extends AbstractApiController {
             if ($matched_rule !== null) {
                 $item['is_whitelisted'] = true;
                 $item['whitelist_rule'] = $matched_rule;
-                if (!empty($item['id']) && ($item['status'] ?? '') === 'open') {
-                    \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $item['id'], ['status' => 'ignored']);
+                if (!$stored_page) {
+                    if (!empty($item['id']) && ($item['status'] ?? '') === 'open') {
+                        \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $item['id'], ['status' => 'ignored']);
+                    }
+                    $item['status'] = 'ignored';
                 }
-                $item['status']         = 'ignored';
             } else {
                 $item['is_whitelisted'] = false;
             }
@@ -5066,7 +4711,7 @@ final class ScanController extends AbstractApiController {
                 'short_name'     => 'Targeted: User Accounts',
                 'category'       => 'targeted',
                 'category_label' => 'Targeted Scan',
-                'description'    => 'Targeted scan inspecting rogue administrator privileges, ghost users, and weak credentials.',
+                'description'    => 'Review administrator privileges, account roles and public display names.',
             ],
             'outdated_software' => [
                 'name'           => 'Targeted: Outdated Software & Vulnerability Audit',
@@ -5230,8 +4875,7 @@ final class ScanController extends AbstractApiController {
 
         $duration_fmt = self::format_duration_precise($duration_sec, $duration_ms);
         $scanned_files = (int) ($scan['scanned_files'] ?? ($scan['total_files'] ?? 0));
-        $effective_sec = max(0.1, $duration_sec);
-        $files_per_sec = round($scanned_files / $effective_sec, 1);
+        $files_per_sec = $duration_sec > 0 ? round($scanned_files / $duration_sec, 1) : null;
 
         // CPU Load Average
         $cpu_load = null;
@@ -5748,7 +5392,7 @@ final class ScanController extends AbstractApiController {
         if (!empty($custom_options['scan_rogue_admins'])) {
             self::run_isolated_audit_engine($scan_id, 'rogue_admins', 'Rogue Administrator Anomaly Audit', static function () use ($scan_id, $lease_token) {
                 $rogue_findings = (new \WebCareProScanner\Database\RogueAdminAnomalyDetector())->scan((string) $scan_id);
-                $user_findings  = (new UserScanner())->scan((string) $scan_id, true, $lease_token, false);
+                $user_findings  = (new UserScanner())->scan((string) $scan_id, true, $lease_token);
                 return array_merge($rogue_findings, $user_findings);
             }, $findings, $engine_diagnostics);
         }

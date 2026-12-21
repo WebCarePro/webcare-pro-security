@@ -51,7 +51,7 @@ export function reportCoverage(response: any) {
   const scan = response?.scan;
   const report = response?.manifest_summary;
   const counts = report?.coverage;
-  if (scan?.status !== 'completed' || !Number.isSafeInteger(counts?.scan_id)
+  if (scan?.status !== 'completed' || report?.is_finalized !== true || !Number.isSafeInteger(counts?.scan_id)
       || counts.scan_id <= 0 || counts.scan_id !== Number(scan.id)
       || report.files_count !== Number(scan.total_files) || report.files_count <= 0) return null;
   const buckets = ['complete_files', 'partial_files', 'error_files', 'skipped_files',
@@ -61,4 +61,48 @@ export function reportCoverage(response: any) {
   ) || buckets.reduce((n, key) => n + counts[key], 0) !== report.files_count
     || counts.token_budget_files + counts.token_size_files > counts.partial_files) return null;
   return counts;
+}
+
+export type ScanState = 'running' | 'stopped' | 'unknown' | 'partial' | 'review' | 'clear';
+export interface ScanOutcome {
+  state: ScanState;
+  complete: boolean;
+  unchecked: number | null;
+  open: number | null;
+}
+
+const measurement = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+
+/** History carries the final compact counts. Detail views must confirm them against the actual report. */
+export function scanOutcome(scan: any, detail?: any): ScanOutcome {
+  const total = measurement(scan?.total_files);
+  const checked = measurement(scan?.scanned_files);
+  const open = measurement(scan?.issues_found);
+  const unchecked = total && checked !== null && checked <= total ? total - checked : null;
+  const result = (state: ScanState, complete = false): ScanOutcome => ({ state, complete, unchecked, open });
+  if (!scan) return result('unknown');
+  if (['running', 'pending', 'queued'].includes(scan.status)) return result('running');
+  if (['aborted', 'interrupted', 'failed', 'cancelled'].includes(scan.status)) return result('stopped');
+  if (scan.status !== 'completed' || !scan.completed_at || !total || unchecked === null) return result('unknown');
+
+  const diag = detail?.diagnostics ?? scan.diagnostics;
+  const coverage = detail ? reportCoverage(detail) : reportCoverage({
+    scan, manifest_summary: { is_finalized: true, files_count: total, coverage: scan.coverage },
+  });
+  if (!coverage || !diag || diag.engine_status === 'unknown') return result('unknown');
+  if (unchecked || coverage.complete_files !== total || coverage.incomplete_engines !== 0 ||
+      diag.is_complete !== true || diag.engine_status !== 'complete' || !measurement(diag.engines_completed)) {
+    return result('partial');
+  }
+  if (open === null) return result('unknown');
+  if (detail) {
+    const count = measurement(detail.total_issues);
+    if (String(detail.scan?.id) !== String(scan.id) || detail.issues_available === false ||
+        !Array.isArray(detail.issues) || count === null || count < detail.issues.length || count < open) {
+      return result('unknown');
+    }
+    if (count > 0) return result('review', true);
+    if (detail.truncated || detail.has_more || detail.enrichment_truncated) return result('partial');
+  }
+  return result(open > 0 ? 'review' : 'clear', true);
 }

@@ -197,6 +197,7 @@ final class SqliteVault {
         $row    = [
             'status'           => (string) ($data['status'] ?? 'pending'),
             'generation_token' => isset($data['generation_token']) ? (string) $data['generation_token'] : null,
+            'operation_id'     => isset($data['operation_id']) ? (string) $data['operation_id'] : null,
             'scan_target'      => (string) ($data['scan_target'] ?? 'plugins_themes'),
             'trigger_type'     => (string) ($data['trigger_type'] ?? 'manual'),
             'scanned_files'    => (int) ($data['scanned_files'] ?? 0),
@@ -220,11 +221,11 @@ final class SqliteVault {
                 $row['id'] = $explicitId;
                 $stmt      = $pdo->prepare(
                     'INSERT OR REPLACE INTO scans (
-                        id, status, generation_token, scan_target, trigger_type, scanned_files,
+                        id, status, generation_token, operation_id, scan_target, trigger_type, scanned_files,
                         total_files, issues_found, risk_score, duration, duration_ms,
                         created_at, created_at_gmt, started_at, completed_at
                     ) VALUES (
-                        :id, :status, :generation_token, :scan_target, :trigger_type, :scanned_files,
+                        :id, :status, :generation_token, :operation_id, :scan_target, :trigger_type, :scanned_files,
                         :total_files, :issues_found, :risk_score, :duration, :duration_ms,
                         :created_at, :created_at_gmt, :started_at, :completed_at
                     )'
@@ -234,16 +235,19 @@ final class SqliteVault {
             } else {
                 $stmt = $pdo->prepare(
                     'INSERT INTO scans (
-                        status, generation_token, scan_target, trigger_type, scanned_files,
+                        status, generation_token, operation_id, scan_target, trigger_type, scanned_files,
                         total_files, issues_found, risk_score, duration, duration_ms,
                         created_at, created_at_gmt, started_at, completed_at
                     ) VALUES (
-                        :status, :generation_token, :scan_target, :trigger_type, :scanned_files,
+                        :status, :generation_token, :operation_id, :scan_target, :trigger_type, :scanned_files,
                         :total_files, :issues_found, :risk_score, :duration, :duration_ms,
                         :created_at, :created_at_gmt, :started_at, :completed_at
-                    )'
+                    ) ON CONFLICT(operation_id) DO NOTHING'
                 );
                 $stmt->execute($row);
+                if ($stmt->rowCount() !== 1) {
+                    return 0;
+                }
                 $id = (int) $pdo->lastInsertId();
             }
 
@@ -297,7 +301,8 @@ final class SqliteVault {
         ?array $targets = null,
         ?string $status = null,
         ?string $excludeStatus = null,
-        ?string $triggerType = null
+        ?string $triggerType = null,
+        bool $requireReadable = false
     ): ?array {
         $pdo = self::getConnection();
         if ($pdo instanceof \PDO) {
@@ -331,7 +336,7 @@ final class SqliteVault {
             return is_array($row) ? self::castScanRow($row) : null;
         }
 
-        $rows = NdjsonFallbackStore::all('scans');
+        $rows = self::fallbackScans($requireReadable);
         usort($rows, static fn(array $a, array $b): int => ((int) ($b['id'] ?? 0)) <=> ((int) ($a['id'] ?? 0)));
         foreach ($rows as $row) {
             if (!empty($targets) && !in_array((string) ($row['scan_target'] ?? ''), $targets, true)) {
@@ -352,10 +357,20 @@ final class SqliteVault {
         return null;
     }
 
+    /** @return array<int, array<string, mixed>> */
+    private static function fallbackScans(bool $requireReadable): array {
+        if ($requireReadable && !self::usesFallbackBackend()) {
+            throw new \RuntimeException('The scan index is unavailable.');
+        }
+        return $requireReadable
+            ? iterator_to_array(NdjsonFallbackStore::iterate('scans'), false)
+            : NdjsonFallbackStore::all('scans');
+    }
+
     /**
      * @return array<int, array<string, mixed>>
      */
-    public static function listScans(int $limit = 50, ?string $status = null): array {
+    public static function listScans(int $limit = 50, ?string $status = null, bool $requireReadable = false): array {
         $cap = max(1, min(500, $limit));
         $pdo = self::getConnection();
         if ($pdo instanceof \PDO) {
@@ -373,7 +388,7 @@ final class SqliteVault {
             return array_map([self::class, 'castScanRow'], $rows);
         }
 
-        $rows = NdjsonFallbackStore::all('scans');
+        $rows = self::fallbackScans($requireReadable);
         if ($status !== null && $status !== '') {
             $rows = array_values(array_filter($rows, static fn(array $r): bool => (string) ($r['status'] ?? '') === $status));
         }
@@ -619,7 +634,7 @@ final class SqliteVault {
     }
 
     /**
-     * @param array<int, array<string, mixed>> $rows
+     * @param array<int, mixed> $rows Finding arrays or objects that expose to_array().
      */
     public static function bulkInsertFindings(int $scanId, array $rows): int {
         $normalized = [];
@@ -1161,8 +1176,8 @@ final class SqliteVault {
         $now    = function_exists('current_time') ? (string) current_time('mysql') : gmdate('Y-m-d H:i:s');
         $nowGmt = gmdate('Y-m-d H:i:s');
         $row    = [
-            'scan_id'             => isset($data['scan_id']) && $data['scan_id'] !== null ? (int) $data['scan_id'] : null,
-            'issue_id'            => isset($data['issue_id']) && $data['issue_id'] !== null ? (int) $data['issue_id'] : null,
+            'scan_id'             => isset($data['scan_id']) ? (int) $data['scan_id'] : null,
+            'issue_id'            => isset($data['issue_id']) ? (int) $data['issue_id'] : null,
             'original_path'       => (string) ($data['original_path'] ?? ''),
             'quarantine_filename' => (string) ($data['quarantine_filename'] ?? ''),
             'sha256'              => (string) ($data['sha256'] ?? ''),
@@ -1209,7 +1224,7 @@ final class SqliteVault {
             return is_array($row) ? self::castQuarantineRow($row) : null;
         }
 
-        foreach (NdjsonFallbackStore::all('quarantine') as $row) {
+        foreach (NdjsonFallbackStore::iterate('quarantine') as $row) {
             if ((int) ($row['id'] ?? 0) === $id) {
                 return self::castQuarantineRow($row);
             }
@@ -1217,9 +1232,82 @@ final class SqliteVault {
         return null;
     }
 
-    /**
-     * @return array<int, array<string, mixed>>
-     */
+    /** @return array{records: array, page: int, limit: int, total: int} */
+    public static function quarantinePage(string $status, string $search, int $page): array {
+        $limit = 25;
+        $pdo = self::getConnection();
+        if ($pdo instanceof \PDO) {
+            $owns = !$pdo->inTransaction();
+            if ($owns) {
+                $pdo->beginTransaction();
+            }
+            try {
+                $filter = " WHERE (:state = 'all' OR status = :state) AND instr(lower(original_path), lower(:needle)) > 0";
+                $params = [':state' => $status, ':needle' => $search];
+                $count = $pdo->prepare('SELECT COUNT(*) FROM quarantine' . $filter);
+                $count->execute($params);
+                $total = (int) $count->fetchColumn();
+                $page = max(1, min($page, (int) ceil($total / $limit)));
+                $stmt = $pdo->prepare('SELECT * FROM quarantine' . $filter . ' ORDER BY id DESC LIMIT :cap OFFSET :start');
+                $stmt->bindValue(':cap', $limit, \PDO::PARAM_INT);
+                $stmt->bindValue(':start', ($page - 1) * $limit, \PDO::PARAM_INT);
+                foreach ($params as $key => $value) {
+                    $stmt->bindValue($key, $value);
+                }
+                $stmt->execute();
+                $records = array_map([self::class, 'castQuarantineRow'], $stmt->fetchAll(\PDO::FETCH_ASSOC));
+                if ($owns) {
+                    $pdo->commit();
+                }
+            } catch (\Throwable $error) {
+                if ($owns) {
+                    $pdo->rollBack();
+                }
+                throw $error;
+            }
+        } else {
+            if (!self::usesFallbackBackend()) {
+                throw new \RuntimeException('Quarantine index unavailable.');
+            }
+            // The append store is oldest-first. Stream twice and retain only the requested window.
+            $select = static function () use ($status, $search): \Generator {
+                $last = 0;
+                foreach (NdjsonFallbackStore::iterate('quarantine') as $row) {
+                    if ((int) ($row['id'] ?? 0) <= $last) {
+                        throw new \UnexpectedValueException('Quarantine index order is inconsistent.');
+                    }
+                    $last = (int) $row['id'];
+                    if (($status === 'all' || ($row['status'] ?? null) === $status)
+                        && stripos((string) ($row['original_path'] ?? ''), $search) !== false) {
+                        yield self::castQuarantineRow($row);
+                    }
+                }
+            };
+            $total = 0;
+            $first = hash_init('sha256');
+            foreach ($select() as $row) {
+                hash_update($first, $row['id'] . ':' . $row['status'] . "\n");
+                ++$total;
+            }
+            $page = max(1, min($page, (int) ceil($total / $limit)));
+            $end = $total - ($page - 1) * $limit;
+            $records = [];
+            $second = hash_init('sha256');
+            foreach ($select() as $index => $row) {
+                hash_update($second, $row['id'] . ':' . $row['status'] . "\n");
+                if ($index < $end && $index >= $end - $limit) {
+                    $records[] = $row;
+                }
+            }
+            if (hash_final($first) !== hash_final($second)) {
+                throw new \UnexpectedValueException('Quarantine changed while reading.');
+            }
+            $records = array_reverse($records);
+        }
+        return compact('records', 'page', 'limit', 'total');
+    }
+
+    /** @return array<int, array<string, mixed>> */
     public static function listQuarantine(?string $status = null, ?string $originalPath = null, ?int $excludeId = null): array {
         $pdo = self::getConnection();
         if ($pdo instanceof \PDO) {
@@ -1862,6 +1950,8 @@ final class SqliteVault {
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 status TEXT NOT NULL DEFAULT "pending",
                 generation_token TEXT DEFAULT NULL,
+                operation_id TEXT UNIQUE DEFAULT NULL,
+                report_summary TEXT DEFAULT NULL,
                 scan_target TEXT NOT NULL DEFAULT "plugins_themes",
                 trigger_type TEXT NOT NULL DEFAULT "manual",
                 scanned_files INTEGER NOT NULL DEFAULT 0,
@@ -2056,9 +2146,9 @@ final class SqliteVault {
             'severity'       => (string) ($row['severity'] ?? 'medium'),
             'confidence'     => (int) ($row['confidence'] ?? 80),
             'file_path'      => (string) ($row['file_path'] ?? ''),
-            'line_number'    => isset($row['line_number']) && $row['line_number'] !== null ? (int) $row['line_number'] : null,
-            'code_snippet'   => isset($row['code_snippet']) && $row['code_snippet'] !== null ? (string) $row['code_snippet'] : null,
-            'evidence'       => isset($row['evidence']) && $row['evidence'] !== null ? (string) $row['evidence'] : null,
+            'line_number'    => isset($row['line_number']) ? (int) $row['line_number'] : null,
+            'code_snippet'   => isset($row['code_snippet']) ? (string) $row['code_snippet'] : null,
+            'evidence'       => isset($row['evidence']) ? (string) $row['evidence'] : null,
             'description'    => (string) ($row['description'] ?? ''),
             'status'         => (string) ($row['status'] ?? 'open'),
             'created_at'     => (string) ($row['created_at'] ?? $now),
@@ -2114,7 +2204,7 @@ final class SqliteVault {
         $row['id']          = (int) ($row['id'] ?? 0);
         $row['scan_id']     = (int) ($row['scan_id'] ?? 0);
         $row['confidence']  = (int) ($row['confidence'] ?? 0);
-        $row['line_number'] = isset($row['line_number']) && $row['line_number'] !== null ? (int) $row['line_number'] : null;
+        $row['line_number'] = isset($row['line_number']) ? (int) $row['line_number'] : null;
         return $row;
     }
 
@@ -2124,8 +2214,8 @@ final class SqliteVault {
      */
     private static function castQuarantineRow(array $row): array {
         $row['id']        = (int) ($row['id'] ?? 0);
-        $row['scan_id']   = isset($row['scan_id']) && $row['scan_id'] !== null ? (int) $row['scan_id'] : null;
-        $row['issue_id']  = isset($row['issue_id']) && $row['issue_id'] !== null ? (int) $row['issue_id'] : null;
+        $row['scan_id']   = isset($row['scan_id']) ? (int) $row['scan_id'] : null;
+        $row['issue_id']  = isset($row['issue_id']) ? (int) $row['issue_id'] : null;
         $row['file_size'] = (int) ($row['file_size'] ?? 0);
         return $row;
     }
@@ -2155,7 +2245,7 @@ final class SqliteVault {
      * @return array<string, mixed>
      */
     private static function filterScanColumns(array $fields): array {
-        $valid = ['status', 'generation_token', 'scan_target', 'trigger_type', 'scanned_files', 'total_files', 'issues_found', 'risk_score', 'duration', 'duration_ms', 'created_at', 'created_at_gmt', 'started_at', 'completed_at'];
+        $valid = ['status', 'generation_token', 'report_summary', 'scan_target', 'trigger_type', 'scanned_files', 'total_files', 'issues_found', 'risk_score', 'duration', 'duration_ms', 'created_at', 'created_at_gmt', 'started_at', 'completed_at'];
         return array_intersect_key($fields, array_flip($valid));
     }
 

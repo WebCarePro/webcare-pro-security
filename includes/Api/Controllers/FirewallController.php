@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace WebCareProScanner\Api\Controllers;
 
 use WebCareProScanner\Api\ScannerRoutes;
+use WebCareProScanner\System\SettingsManager;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -347,24 +348,6 @@ final class FirewallController extends AbstractApiController {
             'permission_callback' => $permission,
         ]);
 
-        register_rest_route($namespace, '/whitelist/rules', [
-            'methods'             => 'GET',
-            'callback'            => [self::class, 'get_whitelist_rules'],
-            'permission_callback' => $permission,
-        ]);
-
-        register_rest_route($namespace, '/whitelist/add', [
-            'methods'             => 'POST',
-            'callback'            => [self::class, 'add_whitelist_rule'],
-            'permission_callback' => $permission,
-        ]);
-
-        register_rest_route($namespace, '/whitelist/remove', [
-            'methods'             => 'POST',
-            'callback'            => [self::class, 'remove_whitelist_rule'],
-            'permission_callback' => $permission,
-        ]);
-
         register_rest_route($namespace, '/server-security/verify', [
             'methods'             => 'POST',
             'callback'            => [self::class, 'verify_server_security_rules'],
@@ -617,11 +600,13 @@ final class FirewallController extends AbstractApiController {
         $authoritative_rule   = trim((string) ($incident_record['rule_id'] ?? ''));
         $raw_inc_uri          = (string) ($incident_record['request_uri'] ?? '');
         $authoritative_path   = (string) wp_parse_url($raw_inc_uri, PHP_URL_PATH);
-        if ($authoritative_path === '') {
-            $authoritative_path = (string) strtok($raw_inc_uri, '?');
-        }
-        if ($authoritative_path === '') {
-            $authoritative_path = '/';
+        // Never turn a missing incident path into permission for the site root.
+        if ($authoritative_path === '' || !str_starts_with($authoritative_path, '/')) {
+            return new \WP_REST_Response([
+                'success' => false,
+                'code'    => 'missing_incident_path',
+                'message' => __('This event has no verified request path. Review a more recent event.', 'webcare-pro-security'),
+            ], 400);
         }
 
         // Authoritative parameter key resolution: use matched_param_key exclusively.
@@ -715,7 +700,7 @@ final class FirewallController extends AbstractApiController {
             ], 400);
         }
 
-        if ($target_uri === '' || $rule_id === '') {
+        if ($rule_id === '') {
             return new \WP_REST_Response(['success' => false, 'message' => __('Both Log URI and rule ID are required for scoped trust.', 'webcare-pro-security')], 400);
         }
 
@@ -760,8 +745,7 @@ final class FirewallController extends AbstractApiController {
             'success'         => true,
             'pause_status'    => \WebCareProScanner\Firewall\RescueAssistantManager::get_pause_status(),
             'recent_blocks'   => \WebCareProScanner\Firewall\RescueAssistantManager::analyze_recent_blocks($minutes),
-            'trusted_actions' => \WebCareProScanner\Firewall\RescueAssistantManager::get_trusted_actions(),
-            'daily_story'     => \WebCareProScanner\Firewall\RescueAssistantManager::get_daily_security_story(),
+            'trusted_count'   => count(\WebCareProScanner\Firewall\RescueAssistantManager::get_trusted_actions()),
         ], 200);
     }
 
@@ -908,7 +892,7 @@ final class FirewallController extends AbstractApiController {
         $reason = isset($params['reason']) ? sanitize_text_field(trim($params['reason'])) : '';
         $duration_seconds = isset($params['duration_seconds']) ? max(0, (int) $params['duration_seconds']) : 0;
         $current_user = wp_get_current_user();
-        $user_login = ($current_user && $current_user->exists()) ? $current_user->user_login : 'admin';
+        $user_login = $current_user->exists() ? $current_user->user_login : 'admin';
 
         $added = \WebCareProScanner\Firewall\FirewallEngine::add_blocked_ip(
             $ip,
@@ -960,7 +944,7 @@ final class FirewallController extends AbstractApiController {
 
         if ($unblocked && class_exists('\WebCareProScanner\System\WebCareActivityLogger')) {
             $current_user = wp_get_current_user();
-            $user_login = ($current_user && $current_user->exists()) ? $current_user->user_login : 'admin';
+            $user_login = $current_user->exists() ? $current_user->user_login : 'admin';
             $client_ip = \WebCareProScanner\Firewall\FirewallEngine::get_client_ip();
 
             \WebCareProScanner\System\WebCareActivityLogger::notice(
@@ -999,7 +983,7 @@ final class FirewallController extends AbstractApiController {
 
         if (class_exists('\\WebCareProScanner\\System\\WebCareActivityLogger')) {
             $current_user = wp_get_current_user();
-            $user_login = ($current_user && $current_user->exists()) ? $current_user->user_login : 'admin';
+            $user_login = $current_user->exists() ? $current_user->user_login : 'admin';
             $client_ip = \WebCareProScanner\Firewall\FirewallEngine::get_client_ip();
 
             \WebCareProScanner\System\WebCareActivityLogger::notice(
@@ -1186,7 +1170,7 @@ final class FirewallController extends AbstractApiController {
         // 3. Log audit event
         if (class_exists('\\WebCareProScanner\\System\\WebCareActivityLogger')) {
             $current_user = wp_get_current_user();
-            $user_login = ($current_user && $current_user->exists()) ? $current_user->user_login : 'admin';
+            $user_login = $current_user->exists() ? $current_user->user_login : 'admin';
             \WebCareProScanner\System\WebCareActivityLogger::notice(
                 'customer_lockout_unblocked',
                 'firewall',
@@ -1226,7 +1210,7 @@ final class FirewallController extends AbstractApiController {
 
         if ($cleared > 0 && class_exists('\\WebCareProScanner\\System\\WebCareActivityLogger')) {
             $current_user = wp_get_current_user();
-            $user_login = ($current_user && $current_user->exists()) ? $current_user->user_login : 'admin';
+            $user_login = $current_user->exists() ? $current_user->user_login : 'admin';
             \WebCareProScanner\System\WebCareActivityLogger::notice(
                 'firewall_expired_bans_cleared',
                 'firewall',
@@ -1263,7 +1247,7 @@ final class FirewallController extends AbstractApiController {
 
         $settings = \WebCareProScanner\System\SettingsManager::get_settings();
         $current_user = wp_get_current_user();
-        $user_login = ($current_user && $current_user->exists()) ? $current_user->user_login : 'admin';
+        $user_login = $current_user->exists() ? $current_user->user_login : 'admin';
 
         if ($rule === 36) {
             $action = sanitize_key($target);
@@ -1298,9 +1282,7 @@ final class FirewallController extends AbstractApiController {
                 /* translators: %s: AJAX action name */
                 'message' => sprintf(__('AJAX action "%s" successfully allowed in Rule #36.', 'webcare-pro-security'), $action),
             ]);
-        }
-
-        if ($rule === 37) {
+        } else { // Rule 37. Both the rule and the target have already been validated.
             $method_input = array_key_exists('method', $params) ? $params['method'] : 'POST';
             if (!is_string($method_input)) {
                 return new \WP_Error('invalid_method', __('Invalid HTTP method. Supported methods are POST, PUT, PATCH, DELETE, and GET.', 'webcare-pro-security'), ['status' => 400]);
@@ -1389,8 +1371,6 @@ final class FirewallController extends AbstractApiController {
                 'message' => $message,
             ]);
         }
-
-        return new \WP_Error('invalid_request', __('Invalid allowlist request.', 'webcare-pro-security'), ['status' => 400]);
     }
 
     public static function add_firewall_whitelisted_ip(\WP_REST_Request $request) {
@@ -1402,7 +1382,7 @@ final class FirewallController extends AbstractApiController {
         }
 
         $current_user = wp_get_current_user();
-        $user_login = ($current_user && $current_user->exists()) ? $current_user->user_login : 'admin';
+        $user_login = $current_user->exists() ? $current_user->user_login : 'admin';
 
         $scope_args = [
             'scope'         => sanitize_key($params['scope'] ?? 'global'),
@@ -1453,7 +1433,7 @@ final class FirewallController extends AbstractApiController {
         $removed = \WebCareProScanner\Firewall\FirewallEngine::remove_whitelisted_ip($ip);
         if ($removed && class_exists('\WebCareProScanner\System\WebCareActivityLogger')) {
             $current_user = wp_get_current_user();
-            $user_login = ($current_user && $current_user->exists()) ? $current_user->user_login : 'admin';
+            $user_login = $current_user->exists() ? $current_user->user_login : 'admin';
             $client_ip = \WebCareProScanner\Firewall\FirewallEngine::get_client_ip();
 
             \WebCareProScanner\System\WebCareActivityLogger::notice(
@@ -1497,7 +1477,7 @@ final class FirewallController extends AbstractApiController {
         }
         if (class_exists('\WebCareProScanner\System\WebCareActivityLogger')) {
             $current_user = wp_get_current_user();
-            $user_login = ($current_user && $current_user->exists()) ? $current_user->user_login : 'admin';
+            $user_login = $current_user->exists() ? $current_user->user_login : 'admin';
             $client_ip = class_exists('\WebCareProScanner\Firewall\FirewallEngine')
                 ? \WebCareProScanner\Firewall\FirewallEngine::get_client_ip()
                 : (isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '127.0.0.1');
@@ -1515,28 +1495,34 @@ final class FirewallController extends AbstractApiController {
 
         return rest_ensure_response([
             'success' => $cleared,
-            'message' => 'Firewall incident logs cleared successfully.',
+            'message' => __('Firewall incident logs cleared.', 'webcare-pro-security'),
             'status'  => $status,
         ]);
     }
 
     public static function toggle_firewall(\WP_REST_Request $request) {
-        $params = $request->get_json_params() ?: [];
-        $enabled = !empty($params['enabled']);
-        $settings = \WebCareProScanner\System\SettingsManager::get_settings();
-        $settings['waf_enabled'] = $enabled;
-        if ($enabled && ($settings['waf_mode'] ?? '') === 'disabled') {
-            $settings['waf_mode'] = 'enabled';
-        } elseif (!$enabled) {
-            $settings['waf_mode'] = 'disabled';
+        $params = $request->get_json_params();
+        $enabled = $params['enabled'] ?? null;
+        $revision = $params['expected_revision'] ?? null;
+        if (!is_bool($enabled) || !is_int($revision) || $revision < 0) {
+            return new \WP_Error('invalid_firewall_change', __('Refresh the firewall status and choose on or off.', 'webcare-pro-security'), ['status' => 400]);
         }
-        \WebCareProScanner\System\SettingsManager::save_settings($settings);
 
-        return rest_ensure_response([
-            'success' => true,
-            'enabled' => $enabled,
-            'status'  => \WebCareProScanner\Firewall\FirewallEngine::get_status(),
-        ]);
+        $patch = ['waf_enabled' => $enabled, 'waf_mode' => $enabled ? 'enabled' : 'disabled'];
+        $saved = SettingsManager::save_settings_at_revision($patch, $revision);
+        if ($saved === false) {
+            $conflict = (SettingsManager::get_last_save_error()['code'] ?? '') === 'revision_conflict';
+            return new \WP_Error('firewall_change_failed', $conflict
+                ? __('Settings changed. Refresh the firewall status before trying again.', 'webcare-pro-security')
+                : __('The firewall change could not be saved. Check the saved status.', 'webcare-pro-security'),
+                ['status' => $conflict ? 409 : 503]);
+        }
+
+        $status = \WebCareProScanner\Firewall\FirewallEngine::get_status();
+        if ($status['revision'] !== $revision + 1 || $status['enabled'] !== $enabled || $status['mode'] !== $patch['waf_mode']) {
+            return new \WP_Error('unconfirmed_firewall_change', __('Refresh the page to confirm the current firewall settings.', 'webcare-pro-security'), ['status' => 409]);
+        }
+        return rest_ensure_response(['success' => true, 'enabled' => $enabled, 'status' => $status]);
     }
 
     /**
@@ -1547,7 +1533,6 @@ final class FirewallController extends AbstractApiController {
         if (!is_array($params) || empty($params)) {
             $params = $request->get_params();
         }
-        $params = is_array($params) ? $params : [];
 
         $batch_rules = [];
         if (!empty($params['rules']) && is_array($params['rules'])) {
@@ -1593,7 +1578,7 @@ final class FirewallController extends AbstractApiController {
         }
 
         $saved = \WebCareProScanner\System\SettingsManager::save_settings($batch_rules);
-        if ($saved === false || !is_array($saved)) {
+        if ($saved === false) {
             $save_err = \WebCareProScanner\System\SettingsManager::get_last_save_error();
             $err_msg  = !empty($save_err['message'])
                 ? (string) $save_err['message']
@@ -1676,7 +1661,7 @@ final class FirewallController extends AbstractApiController {
 
         if (!empty($result['success']) && class_exists('\WebCareProScanner\System\WebCareActivityLogger')) {
             $current_user = wp_get_current_user();
-            $user_login = ($current_user && $current_user->exists()) ? $current_user->user_login : 'admin';
+            $user_login = $current_user->exists() ? $current_user->user_login : 'admin';
             $client_ip = class_exists('\WebCareProScanner\Firewall\FirewallEngine')
                 ? \WebCareProScanner\Firewall\FirewallEngine::get_client_ip()
                 : (isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '127.0.0.1');
@@ -1711,7 +1696,7 @@ final class FirewallController extends AbstractApiController {
 
         if (!empty($result['success']) && class_exists('\WebCareProScanner\System\WebCareActivityLogger')) {
             $current_user = wp_get_current_user();
-            $user_login = ($current_user && $current_user->exists()) ? $current_user->user_login : 'admin';
+            $user_login = $current_user->exists() ? $current_user->user_login : 'admin';
             $client_ip = class_exists('\WebCareProScanner\Firewall\FirewallEngine')
                 ? \WebCareProScanner\Firewall\FirewallEngine::get_client_ip()
                 : (isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '127.0.0.1');
@@ -1966,37 +1951,6 @@ final class FirewallController extends AbstractApiController {
                 'message' => $e->getMessage() ?: __('Unexpected server error while rotating Micro-WAF secrets.', 'webcare-pro-security'),
             ], 500);
         }
-    }
-
-    public static function get_whitelist_rules(\WP_REST_Request $request) {
-        $rules = \WebCareProScanner\Findings\WhitelistManager::get_whitelist_rules(false);
-        return rest_ensure_response([
-            'success' => true,
-            'rules'   => $rules,
-            'active_count' => count(array_filter($rules, fn($r) => ($r['status'] ?? '') === 'active')),
-        ]);
-    }
-
-    public static function add_whitelist_rule(\WP_REST_Request $request) {
-        $params = $request->get_json_params() ?: $request->get_params();
-        $result = \WebCareProScanner\Findings\WhitelistManager::add_rule($params);
-        return rest_ensure_response($result);
-    }
-
-    public static function remove_whitelist_rule(\WP_REST_Request $request) {
-        $params  = $request->get_json_params() ?: $request->get_params();
-        $rule_id = sanitize_text_field($params['id'] ?? $params['rule_id'] ?? '');
-
-        if (empty($rule_id)) {
-            return new \WP_Error('missing_param', __('Rule ID is required.', 'webcare-pro-security'), ['status' => 400]);
-        }
-
-        $removed = \WebCareProScanner\Findings\WhitelistManager::remove_rule($rule_id);
-        return rest_ensure_response([
-            'success' => $removed,
-            'rule_id' => $rule_id,
-            'message' => $removed ? __('Whitelist rule revoked successfully.', 'webcare-pro-security') : __('Rule not found or could not be revoked.', 'webcare-pro-security'),
-        ]);
     }
 
     public static function verify_server_security_rules() {

@@ -263,6 +263,12 @@ class Plugin {
             }
         }
 
+        // Lazy callbacks also cover custom login forms. No account lookup during public bootstrap.
+        add_filter('authenticate', [\WebCareProScanner\WordPress\RecoveredAccount::class, 'authenticate'], PHP_INT_MAX, 1);
+        add_filter('send_auth_cookies', [\WebCareProScanner\WordPress\RecoveredAccount::class, 'cookies'], PHP_INT_MAX, 4);
+        add_filter('wp_is_application_passwords_available_for_user', [\WebCareProScanner\WordPress\RecoveredAccount::class, 'applications'], PHP_INT_MAX, 2);
+        add_action('wp_set_password', [\WebCareProScanner\WordPress\RecoveredAccount::class, 'password_saved'], 10, 3);
+
         // Route-Gated Micro-Kernel Booting for zero-waste loading
         $route_class = \WebCareProScanner\Core\RouteClassifier::classify($_SERVER);
         $manifest = \WebCareProScanner\Core\CompiledStackManifest::load_for_request();
@@ -446,7 +452,6 @@ class Plugin {
             AdminMenu::register();
             \WebCareProScanner\System\Scheduler::register();
             Scheduler::register_managed_task(Scheduler::BACKUP_STEP_HOOK);
-            \WebCareProScanner\WordPress\UserRemediationManager::init();
             \WebCareProScanner\System\WebCareActivityLogger::init();
             (new \WebCareProScanner\System\AuditLogger())->init();
             \WebCareProScanner\Firewall\HtaccessShield::init();
@@ -476,6 +481,7 @@ class Plugin {
         }
 
         if ($is_cli && class_exists('\\WP_CLI')) {
+            \WP_CLI::add_command('webcare vault keys', [\WebCareProScanner\Cli\VaultCliCommand::class, 'execute']);
             \WP_CLI::add_command('webcare doctor', static function (): void {
                 self::cli_webcare_doctor();
             });
@@ -486,7 +492,7 @@ class Plugin {
                     // In CLI environments (e.g. root or CI/local runner), ensure the web server user can read the compiled manifest
                     if (function_exists('posix_getpwnam')) {
                         $web_user = posix_getpwnam('www-data');
-                        if (is_array($web_user) && isset($web_user['uid'], $web_user['gid'])) {
+                        if (is_array($web_user)) {
                             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chown -- WP-CLI manifest ownership alignment for web server readability
                             @chown($res['path'], (int) $web_user['uid']);
                             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chgrp -- WP-CLI manifest group alignment for web server readability
@@ -495,7 +501,7 @@ class Plugin {
                     }
                     \WP_CLI::success('Compiled Stack Manifest generated: ' . $res['path']);
                 } else {
-                    \WP_CLI::error($res['message'] ?? 'Failed compiling stack manifest.');
+                    \WP_CLI::error($res['message']);
                 }
             });
 
@@ -565,7 +571,6 @@ class Plugin {
 
                     if (!class_exists('\\WebCareProScanner\\Firewall\\Core\\RequestPipeline') || !class_exists('\\WebCareProScanner\\Contracts\\RequestContext')) {
                         \WP_CLI::error('NOT_TESTED: Required RequestPipeline or RequestContext classes unavailable.');
-                        return;
                     }
 
                     // Single Authoritative Simulation Route: RequestPipeline with RequestContext
@@ -714,7 +719,7 @@ class Plugin {
             && $ttl_parser->invoke(null, -1, 365) === null;
         $doctor_now = time();
         $checks['mcp_ttl_fail_closed'] = empty($cidr_validator::validate_mcp_token_lifetime(30, 0, $doctor_now)['valid'])
-            && (($cidr_validator::validate_mcp_token_lifetime(30, $doctor_now - (31 * DAY_IN_SECONDS), $doctor_now)['reason'] ?? '') === 'expired')
+            && ($cidr_validator::validate_mcp_token_lifetime(30, $doctor_now - (31 * DAY_IN_SECONDS), $doctor_now)['reason'] === 'expired')
             && !empty($cidr_validator::validate_mcp_token_lifetime(30, $doctor_now - DAY_IN_SECONDS, $doctor_now)['valid']);
 
         $guest_route_check = new \ReflectionMethod(\WebCareProScanner\Firewall\FirewallEngine::class, 'is_safe_guest_rest_mutation_route');
@@ -994,12 +999,13 @@ class Plugin {
             && !empty($dynamic_salt_auth) && ($dynamic_salt_auth !== 'webcare_pow_auth_salt');
 
         // REST /batch smuggling defense check (exact recognized endpoint & _method override canonicalization)
-        $route_test_custom = '/my-plugin/v1/batch-delete';
-        $norm_custom = '/' . ltrim(rtrim($route_test_custom, '/'), '/');
-        $custom_batch_recognized = ($norm_custom === '/batch/v1')
-            || ($norm_custom === '/wp/v2/batch')
-            || (bool) preg_match('#^/(?:wp/v2|batch/v1|wc/store(?:/v\d+)?|wc/v\d+)/batch$#i', $norm_custom);
-        $core_batch_recognized = (bool) preg_match('#^/(?:wp/v2|batch/v1|wc/store(?:/v\d+)?|wc/v\d+)/batch$#i', '/wp/v2/batch');
+        $is_batch = static function (string $route): bool {
+            $normal = '/' . trim($route, '/');
+            return $normal === '/batch/v1'
+                || (bool) preg_match('#^/(?:wp/v2|batch/v1|wc/store(?:/v\d+)?|wc/v\d+)/batch$#i', $normal);
+        };
+        $custom_batch_recognized = $is_batch('/my-plugin/v1/batch-delete');
+        $core_batch_recognized = $is_batch('/wp/v2/batch');
         $sub_query_test = 'path=/wp/v2/posts/1?_method=DELETE';
         $parsed_query_test = [];
         wp_parse_str((string) wp_parse_url($sub_query_test, PHP_URL_QUERY), $parsed_query_test);
@@ -1078,7 +1084,7 @@ class Plugin {
                     continue;
                 }
                 $allowed_methods = $allowed_public_routes[$r_path] ?? [];
-                $ep_methods = array_keys(array_filter((array) ($ep['methods'] ?? [])));
+                $ep_methods = array_keys($ep['methods']);
                 $disallowed = array_diff($ep_methods, $allowed_methods);
                 if (empty($allowed_methods) || empty($ep_methods) || !empty($disallowed)) {
                     $public_unexpected[] = $r_path;
@@ -1235,7 +1241,7 @@ class Plugin {
      */
     public static function ensure_uploads_storage_protected(): void {
         $upload_dir = wp_upload_dir();
-        $dir = untrailingslashit((string) ($upload_dir['basedir'] ?? '')) . '/webcare-pro-security';
+        $dir = untrailingslashit((string) $upload_dir['basedir']) . '/webcare-pro-security';
         if ($dir === '/webcare-pro-security' || !is_dir($dir)) {
             return;
         }

@@ -25,7 +25,7 @@ final class RestRouter {
     /**
      * Map of top-level route prefixes to domain controllers.
      *
-     * @var array<string, class-string>
+     * @var array<string, class-string|list<class-string>>
      */
     public const PREFIX_MAP = [
         // 1. ScanController
@@ -33,7 +33,6 @@ final class RestRouter {
         'vulnerabilities'      => Controllers\ScanController::class,
         'file'                 => Controllers\ScanController::class,
         'post'                 => Controllers\ScanController::class,
-        'issues'               => Controllers\ScanController::class,
         'component'            => Controllers\ScanController::class,
         'scanner'              => Controllers\ScanController::class,
         'advisor'              => [Controllers\ScanController::class, Controllers\SystemController::class],
@@ -42,7 +41,7 @@ final class RestRouter {
         'firewall'             => Controllers\FirewallController::class,
         'caf'                  => Controllers\FirewallController::class,
         'rescue'               => Controllers\FirewallController::class,
-        'whitelist'            => Controllers\FirewallController::class,
+        'finding-review'       => Controllers\FindingReviewController::class,
         'server-security'      => Controllers\FirewallController::class,
         'redirect-shield'      => Controllers\FirewallController::class,
 
@@ -90,13 +89,14 @@ final class RestRouter {
         'self-defense'         => Controllers\IntegrityController::class,
         'hooks'                => Controllers\IntegrityController::class,
 
+        'vault'                => Controllers\VaultController::class,
+
         // 9. SystemController
         'status'               => Controllers\SystemController::class,
         'backup'               => Controllers\SystemController::class,
         'settings'             => Controllers\SystemController::class,
         'activity-logs'        => Controllers\SystemController::class,
         'notifications'        => Controllers\SystemController::class,
-        'vault'                => Controllers\SystemController::class,
         'wizard'               => Controllers\SystemController::class,
         'site-advisor'         => Controllers\SystemController::class,
         'hardening'            => Controllers\SystemController::class,
@@ -175,7 +175,7 @@ final class RestRouter {
                     if (class_exists(CronRoutes::class)) {
                         CronRoutes::register($permission);
                     }
-                } elseif (is_string($controller) && class_exists($controller) && method_exists($controller, 'register')) {
+                } elseif (class_exists($controller) && method_exists($controller, 'register')) {
                     $controller::register(self::NAMESPACE, $permission);
                 }
             }
@@ -209,6 +209,8 @@ final class RestRouter {
         Controllers\RemediationController::register(self::NAMESPACE, $permission);
         Controllers\IntegrityController::register(self::NAMESPACE, $permission);
         Controllers\SystemController::register(self::NAMESPACE, $permission);
+        Controllers\VaultController::register(self::NAMESPACE, $permission);
+        Controllers\FindingReviewController::register(self::NAMESPACE, $permission);
 
         // Core nextgen module routes
         if (class_exists('\\WebCareProScanner\\Core\\ModuleRegistry')) {

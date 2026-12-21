@@ -1,4 +1,5 @@
 <?php
+declare(strict_types=1);
 namespace WebCareProScanner\Quarantine;
 
 use WebCareProScanner\System\AuditLogger;
@@ -59,6 +60,33 @@ class ReinfectionWatchdog {
      */
     public static function on_file_quarantined(string $file_path, string $sha256) {
         self::register_watch($file_path, 'deleted', $sha256, 'File quarantined to encrypted vault');
+    }
+
+    /** Never put a dismissed or restored path back into quarantine from a stale worker. */
+    public static function still_watched(string $id, string $path): bool {
+        $watches = get_option(self::OPTION_WATCHES, []);
+        $watch = is_array($watches) ? ($watches[$id] ?? null) : null;
+        return is_array($watch) && ($watch['file_path'] ?? null) === wp_normalize_path($path)
+            && (int) ($watch['expires_at'] ?? 0) > time();
+    }
+
+    /** Close only the matching deletion watch after a verified restoration. */
+    public static function acknowledge_restore(string $path, string $digest): bool {
+        $path = wp_normalize_path($path);
+        $id = 'rw_' . substr(md5($path), 0, 12);
+        $watches = get_option(self::OPTION_WATCHES, []);
+        if (!is_array($watches)) {
+            return false;
+        }
+        $watch = $watches[$id] ?? null;
+        if (!is_array($watch) || ($watch['expected_status'] ?? null) !== 'deleted') {
+            return true;
+        }
+        if (($watch['file_path'] ?? null) !== $path || ($watch['clean_hash'] ?? null) !== $digest) {
+            return false;
+        }
+        self::dismiss_watch($id);
+        return !self::still_watched($id, $path);
     }
 
     /**
@@ -198,7 +226,7 @@ class ReinfectionWatchdog {
                 }
             }
 
-            if ($reinfection_triggered) {
+            if ($reinfection_triggered && self::still_watched((string) $id, $path)) {
                 $reinfected_count++;
                 $watch['is_reinfected']    = true;
                 $watch['reinfected_at']    = $now;
@@ -241,7 +269,7 @@ class ReinfectionWatchdog {
                 if (file_exists($path) && class_exists('\\WebCareProScanner\\Quarantine\\QuarantineManager')) {
                     try {
                         $qm = new \WebCareProScanner\Quarantine\QuarantineManager();
-                        $quarantine_res = $qm->quarantine_file($path);
+                        $quarantine_res = $qm->quarantine_file($path, watch_id: (string) $id);
                         if (!empty($quarantine_res['success'])) {
                             AuditLogger::log(
                                 'malware_reinfection_quarantined',
@@ -285,7 +313,9 @@ class ReinfectionWatchdog {
         $fresh_watches = get_option(self::OPTION_WATCHES, []);
         $merged_watches = is_array($fresh_watches) ? $fresh_watches : [];
         foreach ($watches as $k => $w) {
-            if (is_array($w) && (!isset($merged_watches[$k]) || !empty($w['is_reinfected']))) {
+            if (is_array($w) && isset($merged_watches[$k]) && !empty($w['is_reinfected'])
+                && $merged_watches[$k]['remediated_at'] === $w['remediated_at']
+                && $merged_watches[$k]['clean_hash'] === $w['clean_hash']) {
                 $merged_watches[$k] = $w;
             }
         }

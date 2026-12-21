@@ -3,19 +3,46 @@ declare(strict_types=1);
 namespace WebCareProScanner\Remediation;
 
 use WebCareProScanner\Filesystem\PathValidator;
+use WebCareProScanner\Security\PrivateSnapshot;
+use WebCareProScanner\Security\RotationInventory;
+use WebCareProScanner\Security\SecretVault;
 
 if (!defined('ABSPATH')) {
     exit;
 }
 
-/**
- * TransactionalRemediation
- *
- * Implements atomic, multi-threat remediation transactions with 1-click safe rollback.
- * Captures pre-remediation byte-for-byte file snapshots, database states, and cron entries
- * prior to executing any destructive quarantine or disinfection operations.
- */
+/** Keeps encrypted recovery records for explicitly selected repairs. */
 class TransactionalRemediation {
+
+    /** @var array<string,resource> Each repair owns its writer lock until commit, cancellation or worker exit. */
+    private static array $writers = [];
+
+    private static function release_writer(string $id): void {
+        if (isset(self::$writers[$id])) {
+            @flock(self::$writers[$id], LOCK_UN);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Release the private coordination handle.
+            fclose(self::$writers[$id]);
+            unset(self::$writers[$id]);
+        }
+    }
+
+    /** Use only when this worker knows it never mutated a target. */
+    public static function cancel_pending(string $id): bool {
+        if (!isset(self::$writers[$id])) {
+            return false;
+        }
+        try {
+            $dir = self::get_transactions_dir() . '/' . $id;
+            $record = PrivateSnapshot::read($dir . '/manifest.json');
+            if (($record['status'] ?? '') !== 'in_progress') {
+                return false;
+            }
+            $record['status'] = 'cancelled';
+            return self::write_manifest_atomically($dir, $record);
+        } finally {
+            self::release_writer($id);
+        }
+    }
 
     /**
      * Get root directory for transaction manifests and snapshots.
@@ -30,37 +57,14 @@ class TransactionalRemediation {
             return wp_normalize_path($private_dir);
         }
 
-        $upload_dir = wp_upload_dir();
-        if (!empty($upload_dir['error']) || empty($upload_dir['basedir'])) {
-            $err = !empty($upload_dir['error']) ? $upload_dir['error'] : 'Uploads directory unavailable.';
-            throw new \RuntimeException(esc_html("Transactional remediation requires a functional WordPress uploads directory: {$err}"));
-        }
-        $base = wp_normalize_path($upload_dir['basedir'] . '/webcare-pro-security/.remediation/transactions');
-
-        if (!is_dir($base)) {
-            wp_mkdir_p($base);
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-            @chmod($base, 0750);
-            @file_put_contents($base . '/.htaccess', "Options -Indexes\n<IfModule mod_authz_core.c>\n    AuthMerging And\n    Require all denied\n</IfModule>\n", LOCK_EX);
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-            @chmod($base . '/.htaccess', 0600);
-            @file_put_contents($base . '/index.html', "<!-- Directory listing disabled. -->", LOCK_EX);
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-            @chmod($base . '/index.html', 0600);
-        }
-        if (class_exists(\WebCareProScanner\Firewall\Core\WafVaultManager::class)) {
-            \WebCareProScanner\Firewall\Core\WafVaultManager::ensure_subdir_secured($base);
-        }
-
-        return $base;
+        throw new \RuntimeException(esc_html__('Private transaction storage is unavailable. Check vault isolation.', 'webcare-pro-security'));
     }
 
     /**
      * Validate transaction ID format to prevent path traversal
      */
     public static function sanitize_tx_id(string $tx_id): string {
-        $clean = preg_replace('/[^a-zA-Z0-9_-]/', '', $tx_id);
-        return (preg_match('/^tx_[0-9]{8}_[0-9]{6}_[a-zA-Z0-9]+$/', $clean)) ? $clean : '';
+        return preg_match('/^tx_[0-9]{8}_[0-9]{6}_[a-zA-Z0-9]+$/D', $tx_id) ? $tx_id : '';
     }
 
     /**
@@ -71,52 +75,9 @@ class TransactionalRemediation {
      * @return bool
      */
     public static function write_manifest_atomically(string $tx_dir, array $manifest): bool {
-        if (!is_dir($tx_dir)) {
-            return false;
-        }
-
-        $manifest_file = $tx_dir . '/manifest.json';
-        $json_data = (string) wp_json_encode($manifest, JSON_PRETTY_PRINT);
-        if ($json_data === '') {
-            return false;
-        }
-
-        $tmp_file = $tx_dir . '/manifest.tmp.' . bin2hex(random_bytes(6));
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
-        $fp = @fopen($tmp_file, 'wb');
-        if (!$fp) {
-            return false;
-        }
-
-        $expected_bytes = strlen($json_data);
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-        $written = @fwrite($fp, $json_data);
-        if ($written !== $expected_bytes) {
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-            @fclose($fp);
-            wp_delete_file($tmp_file);
-            return false;
-        }
-
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fflush
-        @fflush($fp);
-        if (function_exists('fsync')) {
-            @fsync($fp);
-        }
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-        @fclose($fp);
-
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-        @chmod($tmp_file, 0600);
-
-        // Atomic swap into place
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
-        if (!@rename($tmp_file, $manifest_file)) {
-            wp_delete_file($tmp_file);
-            return false;
-        }
-
-        return true;
+        return self::sanitize_tx_id(basename($tx_dir)) !== ''
+            && $tx_dir === self::get_transactions_dir() . '/' . basename($tx_dir)
+            && PrivateSnapshot::write($tx_dir . '/manifest.json', $manifest);
     }
 
     /**
@@ -132,15 +93,23 @@ class TransactionalRemediation {
         $tx_id = 'tx_' . gmdate('Ymd_His') . '_' . bin2hex(random_bytes(4));
         $tx_dir = $base_dir . '/' . $tx_id;
 
-        wp_mkdir_p($tx_dir . '/files');
+        if (file_exists($tx_dir) || is_link($tx_dir) || !wp_mkdir_p($tx_dir . '/files')) {
+            throw new \RuntimeException(esc_html__('Unable to prepare private repair storage.', 'webcare-pro-security'));
+        }
+        foreach ([$tx_dir, $tx_dir . '/files'] as $dir) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Restrict the newly created, private repair directory.
+            if (!@chmod($dir, 0750) || !RotationInventory::private_path($dir, true)) {
+                throw new \RuntimeException(esc_html__('Cannot secure private repair storage.', 'webcare-pro-security'));
+            }
+        }
 
         $user = wp_get_current_user();
-        $author = ($user && $user->exists()) ? $user->user_login : 'admin';
+        $author = $user->exists() ? $user->user_login : 'admin';
 
         $manifest = [
             'tx_id'       => $tx_id,
             'title'       => sanitize_text_field($title),
-            'reason'      => sanitize_textarea_field($reason ?: 'Multi-threat attack chain eradication'),
+            'reason'      => sanitize_textarea_field($reason),
             'status'      => 'in_progress',
             'created_at'  => current_time('mysql'),
             'timestamp'   => time(),
@@ -149,7 +118,22 @@ class TransactionalRemediation {
             'items'       => [],
         ];
 
-        self::write_manifest_atomically($tx_dir, $manifest);
+        $lock = $tx_dir . '/manifest.lock';
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Exclusive creation avoids following an existing path.
+        $handle = @fopen($lock, 'x+b');
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Private lock for this repair and subsequent rollbacks.
+        if (!$handle || !@chmod($lock, 0600) || !@flock($handle, LOCK_EX | LOCK_NB)) {
+            if ($handle) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- No lock acquired.
+                fclose($handle);
+            }
+            throw new \RuntimeException(esc_html__('Could not reserve the recovery record.', 'webcare-pro-security'));
+        }
+        self::$writers[$tx_id] = $handle;
+        if (!self::write_manifest_atomically($tx_dir, $manifest)) {
+            self::release_writer($tx_id);
+            throw new \RuntimeException(esc_html__('Could not save and reopen the repair record. No repair was started.', 'webcare-pro-security'));
+        }
 
         return $tx_id;
     }
@@ -165,7 +149,7 @@ class TransactionalRemediation {
      */
     public static function record_file_snapshot(string $tx_id, string $file_path, string $action_type = 'quarantine', ?int $issue_id = null): bool {
         $tx_id = self::sanitize_tx_id($tx_id);
-        if (empty($tx_id)) {
+        if (!isset(self::$writers[$tx_id])) {
             return false;
         }
 
@@ -176,15 +160,18 @@ class TransactionalRemediation {
             return false;
         }
 
-        $manifest = json_decode(file_get_contents($manifest_file), true);
-        if (!is_array($manifest)) {
+        $manifest = PrivateSnapshot::read($manifest_file);
+        if (($manifest['status'] ?? '') !== 'in_progress') {
             return false;
         }
 
-        $clean_path = ltrim(str_replace(['../', '..\\'], '', $file_path), '/\\');
-        $candidate  = file_exists(ABSPATH . $clean_path) ? (ABSPATH . $clean_path) : $file_path;
+        $clean_path = wp_normalize_path($file_path);
+        if (str_contains($clean_path, "\0") || preg_match('~(^|/)\.\.?(/|$)~', $clean_path)) {
+            return false;
+        }
+        $candidate = str_starts_with($clean_path, '/') ? $clean_path : ABSPATH . $clean_path;
 
-        if (!is_string($candidate) || $candidate === '' || is_link($candidate)) {
+        if ($candidate === '' || is_link($candidate)) {
             return false;
         }
 
@@ -206,21 +193,14 @@ class TransactionalRemediation {
         $backup_key  = 'f_' . count($manifest['items']) . '_' . md5($full_path) . '.wcpvault';
         $backup_path = $tx_dir . '/files/' . $backup_key;
 
-        // Perform chunked streaming AEAD encryption into transaction vault
-        $v_res = \WebCareProScanner\Security\SecretVault::encrypt_file_to_vault($full_path, $backup_path);
-        if (empty($v_res['success'])) {
+        if (is_link($backup_path) || file_exists($backup_path) || !RotationInventory::private_path(dirname($backup_path), true)) {
             return false;
         }
-
-        if (!file_exists($backup_path) || filesize($backup_path) === 0) {
-            if (file_exists($backup_path)) {
-                wp_delete_file($backup_path);
-            }
+        $v_res = SecretVault::encrypt_file_to_vault($full_path, $backup_path);
+        if (empty($v_res['success']) || empty($v_res['dir_synced']) || !RotationInventory::private_path($backup_path)
+            || hash_file('sha256', $full_path) !== $v_res['sha256']) {
             return false;
         }
-
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-        @chmod($backup_path, 0600);
 
         $rel_path = ltrim(str_replace(wp_normalize_path(ABSPATH), '', $full_path), '/');
 
@@ -230,7 +210,7 @@ class TransactionalRemediation {
             'target_path'     => $rel_path,
             'original_abs'    => $full_path,
             'backup_filename' => $backup_key,
-            'original_hash'   => hash_file('sha256', $full_path),
+            'original_hash'   => $v_res['sha256'],
             'original_perms'  => substr(sprintf('%o', fileperms($full_path)), -4),
             'original_mtime'  => @filemtime($full_path) ?: time(),
             'issue_id'        => $issue_id,
@@ -244,45 +224,45 @@ class TransactionalRemediation {
         return true;
     }
 
-    /**
-     * Record a pre-remediation database row snapshot.
-     *
-     * @param string $tx_id
-     * @param string $table_name
-     * @param string $primary_key
-     * @param mixed $row_id
-     * @param array $original_row
-     * @param int|null $issue_id
-     * @return bool
-     */
-    public static function record_db_snapshot(string $tx_id, string $table_name, string $primary_key, $row_id, array $original_row, ?int $issue_id = null): bool {
-        $tx_id = self::sanitize_tx_id($tx_id);
-        if (empty($tx_id)) {
+    /** Save the small set of author references in the same encrypted, verified manifest. */
+    public static function record_author_batch(string $id, array $items): bool {
+        if (!isset(self::$writers[$id]) || !$items || count($items) > 25 || !array_is_list($items)) {
             return false;
         }
+        $dir = self::get_transactions_dir() . '/' . $id;
+        $record = PrivateSnapshot::read($dir . '/manifest.json');
+        if (($record['status'] ?? '') !== 'in_progress' || $record['items'] !== []) {
+            return false;
+        }
+        foreach ($items as $item) {
+            if (($item['type'] ?? '') !== 'author' || empty($item['post_id'])) {
+                return false;
+            }
+        }
+        $record['items'] = $items;
+        return self::write_manifest_atomically($dir, $record);
+    }
 
+    public static function undo_interrupted(string $id): array {
+        if (!isset(self::$writers[$id])) {
+            return self::unavailable();
+        }
+        self::release_writer($id);
+        return self::rollback_transaction($id);
+    }
+
+    /** Link a verified, private database snapshot without duplicating the original row in the manifest. */
+    public static function record_db_snapshot(string $tx_id, string $backup_id): bool {
+        if (!isset(self::$writers[$tx_id]) || !preg_match('/^db_[a-f0-9]{32}$/D', $backup_id)) {
+            return false;
+        }
         $tx_dir = self::get_transactions_dir() . '/' . $tx_id;
-        $manifest_file = $tx_dir . '/manifest.json';
-
-        if (!file_exists($manifest_file)) {
+        $manifest = PrivateSnapshot::read($tx_dir . '/manifest.json');
+        $backup = PrivateSnapshot::read(dirname($tx_dir, 2) . '/remediation-backups/' . $backup_id . '.json');
+        if (($manifest['status'] ?? '') !== 'in_progress' || !$backup) {
             return false;
         }
-
-        $manifest = json_decode(file_get_contents($manifest_file), true);
-        if (!is_array($manifest)) {
-            return false;
-        }
-
-        $manifest['items'][] = [
-            'type'          => 'database',
-            'table_name'    => sanitize_text_field($table_name),
-            'primary_key'   => sanitize_key($primary_key),
-            'row_id'        => $row_id,
-            'original_data' => $original_row,
-            'issue_id'      => $issue_id,
-            'timestamp'     => time(),
-        ];
-
+        $manifest['items'][] = ['type' => 'database', 'backup_id' => $backup_id, 'timestamp' => time()];
         return self::write_manifest_atomically($tx_dir, $manifest);
     }
 
@@ -297,7 +277,7 @@ class TransactionalRemediation {
      */
     public static function record_user_snapshot(string $tx_id, int $user_id, string $backup_filename, string $action_type = 'delete'): bool {
         $tx_id = self::sanitize_tx_id($tx_id);
-        if (empty($tx_id)) {
+        if (!isset(self::$writers[$tx_id])) {
             return false;
         }
 
@@ -308,8 +288,10 @@ class TransactionalRemediation {
             return false;
         }
 
-        $manifest = json_decode(file_get_contents($manifest_file), true);
-        if (!is_array($manifest)) {
+        $manifest = PrivateSnapshot::read($manifest_file);
+        $backup = basename($backup_filename) === $backup_filename
+            ? PrivateSnapshot::read(dirname($tx_dir, 2) . '/remediation-backups/' . $backup_filename) : null;
+        if (($manifest['status'] ?? '') !== 'in_progress' || ($backup['user_id'] ?? null) !== $user_id) {
             return false;
         }
 
@@ -332,10 +314,17 @@ class TransactionalRemediation {
      * @return array
      */
     public static function commit_transaction(string $tx_id): array {
-        $tx_id = self::sanitize_tx_id($tx_id);
-        if (empty($tx_id)) {
-            return ['success' => false, 'message' => __('Invalid transaction ID.', 'webcare-pro-security')];
+        if (!isset(self::$writers[$tx_id])) {
+            return self::unavailable();
         }
+        try {
+            return self::complete($tx_id);
+        } finally {
+            self::release_writer($tx_id);
+        }
+    }
+
+    private static function complete(string $tx_id): array {
 
         $tx_dir = self::get_transactions_dir() . '/' . $tx_id;
         $manifest_file = $tx_dir . '/manifest.json';
@@ -344,8 +333,8 @@ class TransactionalRemediation {
             return ['success' => false, 'message' => 'Transaction not found.'];
         }
 
-        $manifest = json_decode(file_get_contents($manifest_file), true);
-        if (!is_array($manifest)) {
+        $manifest = PrivateSnapshot::read($manifest_file);
+        if (($manifest['status'] ?? '') !== 'in_progress') {
             return ['success' => false, 'message' => 'Invalid transaction manifest.'];
         }
 
@@ -353,7 +342,9 @@ class TransactionalRemediation {
         $manifest['committed_at'] = current_time('mysql');
         $manifest['total_items'] = count($manifest['items']);
 
-        self::write_manifest_atomically($tx_dir, $manifest);
+        if (!self::write_manifest_atomically($tx_dir, $manifest)) {
+            return ['success' => false, 'message' => __('Check the saved copies. The repair record could not be confirmed.', 'webcare-pro-security')];
+        }
 
         // Post-Fix Store & Checkout Pulse Check
         $pulse = class_exists('\\WebCareProScanner\\System\\PulseHealthCheck')
@@ -362,14 +353,17 @@ class TransactionalRemediation {
 
         // If any critical endpoint failed, automatically trigger safety rollback
         if (!$pulse['all_passed']) {
-            self::rollback_transaction($tx_id);
+            self::release_writer($tx_id);
+            $undo = self::rollback_transaction($tx_id);
             return [
                 'success'        => false,
-                'rollback'       => true,
+                'rollback'       => !empty($undo['success']),
                 'tx_id'          => $tx_id,
                 'items_count'    => $manifest['total_items'],
                 'pulse'          => $pulse,
-                'message'        => __('Safety Rollback Triggered: A 500 error or site conflict was detected immediately following remediation. Your files were automatically restored to their original state.', 'webcare-pro-security'),
+                'message'        => !empty($undo['success'])
+                    ? __('The health check failed. The saved changes were undone. Check the site before retrying.', 'webcare-pro-security')
+                    : __('The health check failed and rollback is incomplete. Review the saved recovery copies.', 'webcare-pro-security'),
             ];
         }
 
@@ -389,7 +383,7 @@ class TransactionalRemediation {
      * @param string $tx_id
      * @return array
      */
-    public static function rollback_transaction(string $tx_id): array {
+    public static function rollback_transaction(string $tx_id, ?string $revision = null): array {
         $tx_id = self::sanitize_tx_id($tx_id);
         if (empty($tx_id)) {
             return ['success' => false, 'message' => __('Invalid transaction ID.', 'webcare-pro-security')];
@@ -403,218 +397,109 @@ class TransactionalRemediation {
             return ['success' => false, 'message' => __('Transaction manifest not found.', 'webcare-pro-security')];
         }
 
-        // Dedicated stable lock file for concurrency control (Finding 1.4)
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+        if (is_multisite() || !current_user_can('manage_options') || is_link($lock_file)
+            || !RotationInventory::private_path($tx_dir, true)) {
+            return self::unavailable();
+        }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Use a stable lock inode throughout rollback.
         $lock_fp = @fopen($lock_file, 'c+');
         if (!$lock_fp) {
             return ['success' => false, 'message' => __('Cannot acquire transaction lock handle.', 'webcare-pro-security')];
         }
 
-        if (!@flock($lock_fp, LOCK_EX)) {
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Only the vault owner may coordinate this job.
+        if (!@chmod($lock_file, 0600) || !@flock($lock_fp, LOCK_EX | LOCK_NB)) {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
             fclose($lock_fp);
             return ['success' => false, 'message' => __('Cannot acquire transaction lock.', 'webcare-pro-security')];
         }
 
         try {
-            $raw_manifest = (string) @file_get_contents($manifest_file);
-            $manifest = json_decode($raw_manifest, true);
-            if (!is_array($manifest)) {
-                return ['success' => false, 'message' => __('Corrupt transaction manifest.', 'webcare-pro-security')];
+            $manifest = PrivateSnapshot::read($manifest_file);
+            if (!$manifest || ($revision !== null && !hash_equals(self::revision($manifest), $revision))) {
+                return self::unavailable();
             }
 
-            if (($manifest['status'] ?? '') === 'rolled_back') {
-                return ['success' => false, 'message' => __('This transaction was already rolled back.', 'webcare-pro-security')];
+            if (!in_array($manifest['status'] ?? '', ['in_progress', 'completed', 'rollback_applying', 'rollback_partial_failure'], true)) {
+                return self::unavailable();
             }
 
-            if (($manifest['status'] ?? '') === 'rollback_applying') {
-                return ['success' => false, 'message' => __('A rollback is already currently in progress for this transaction.', 'webcare-pro-security')];
-            }
-
-            // Set status to rollback_applying atomically using crash-safe persistent writer (Finding 1.4)
+            // An exclusive lock permits a retry after a lost worker. Each item verifies its live state.
             $manifest['status'] = 'rollback_applying';
             if (!self::write_manifest_atomically($tx_dir, $manifest)) {
                 return ['success' => false, 'message' => __('Failed to persist transaction rollback status.', 'webcare-pro-security')];
             }
 
-        global $wpdb;
-        $restored_files = 0;
-        $restored_db    = 0;
-        $restored_users = 0;
-        $errors         = [];
+            $restored_files = 0;
+            $restored_db    = 0;
+            $restored_users = 0;
+            $errors         = [];
 
-        // Reverse through items so latest changes roll back first
-        $items = array_reverse($manifest['items'] ?? []);
-        $restored_uids = [];
+            // Reverse through items so latest changes roll back first
+            $items = array_reverse($manifest['items'] ?? []);
 
-        foreach ($items as $item) {
-            $type = $item['type'] ?? '';
-
-            if ($type === 'file') {
-                $target_abs  = (string) ($item['original_abs'] ?? '');
-                $raw_backup  = (string) ($item['backup_filename'] ?? '');
-                if ($raw_backup === '' || basename($raw_backup) !== $raw_backup || !preg_match('/^[A-Za-z0-9._-]+$/D', $raw_backup)) {
-                    $errors[] = __('Invalid backup filename in transaction manifest.', 'webcare-pro-security');
-                    continue;
-                }
-                $backup_file = $tx_dir . '/files/' . $raw_backup;
-                if (is_link($backup_file)) {
-                    $errors[] = __('Refusing symlink backup file in transaction vault.', 'webcare-pro-security');
-                    continue;
-                }
-
-                if (!\WebCareProScanner\Filesystem\PathValidator::allows_direct_remediation($target_abs)) {
-                    $errors[] = sprintf(
-                        /* translators: %s: Base filename preserved in the encrypted snapshot vault */
-                        __('Automatic disk overwrite skipped for %s: encrypted snapshot remains preserved read-only in vault. Reinstall core, plugin, or theme files via WordPress Updates or restore from your host backup.', 'webcare-pro-security'),
-                        basename($target_abs)
-                    );
-                    continue;
-                }
-
-                if (!\WebCareProScanner\Filesystem\PathValidator::is_safe_write_target($target_abs, ABSPATH)) {
-                    $errors[] = sprintf('Refusing rollback write outside ABSPATH boundary for file: %s', esc_html($target_abs));
-                    continue;
-                }
-
-                if (!file_exists($backup_file)) {
-                    $errors[] = sprintf('Backup file missing from transaction vault: %s', esc_html($item['backup_filename'] ?? ''));
-                    continue;
-                }
-
-                // Ensure directory exists
-                $dir = dirname($target_abs);
-                if (!is_dir($dir)) {
-                    wp_mkdir_p($dir);
-                }
-
-                // Decrypt backup to a temporary file (non-executable artifacts only)
-                $temp_restore = $target_abs . '.webcare_rst_tmp_' . bin2hex(random_bytes(6));
-                $dec_res = \WebCareProScanner\Security\SecretVault::decrypt_vault_to_file($backup_file, $temp_restore, null, true);
-                if (empty($dec_res['success'])) {
-                    if (file_exists($temp_restore)) {
-                        wp_delete_file($temp_restore);
-                    }
-                    $errors[] = sprintf('Cryptographic decryption failed for %s: %s', basename($target_abs), $dec_res['error'] ?? 'Corrupt vault file');
-                    continue;
-                }
-
-                // Verify original hash before moving into place
-                if (!empty($item['original_hash'])) {
-                    $restored_hash = @hash_file('sha256', $temp_restore);
-                    if (!hash_equals((string) $item['original_hash'], (string) $restored_hash)) {
-                        wp_delete_file($temp_restore);
-                        $errors[] = sprintf('Integrity verification failed for %s: restored hash does not match original snapshot.', basename($target_abs));
+            foreach ($items as $item) {
+                $type = $item['type'] ?? '';
+                if ($type === 'file') {
+                    if (!self::restore_file_item($tx_dir, $item)) {
+                        $errors[] = __('A file could not be verified or its location is occupied. Review the retained private copy.', 'webcare-pro-security');
                         continue;
                     }
-                }
-
-                // Atomically move restored data file into place
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- Atomic move of staging file
-                if (!@rename($temp_restore, $target_abs)) {
-                    wp_delete_file($temp_restore);
-                    /* translators: %s: Base filename of the target file being restored */
-                    $errors[] = sprintf(__('Failed to restore file: %s', 'webcare-pro-security'), basename($target_abs));
-                    continue;
-                }
-
-                $restored_files++;
-                // Restore original permissions & timestamps (masked to prevent setuid/setgid/sticky/world-write restoration)
-                if (!empty($item['original_perms'])) {
-                    $safe_mode = octdec((string) $item['original_perms']) & 0755;
-                    if ($safe_mode === 0) {
-                        $safe_mode = 0644;
+                    ++$restored_files;
+                    if (!empty($item['issue_id'])) {
+                        \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $item['issue_id'], ['status' => 'open']);
                     }
-                    global $wp_filesystem;
-                    if ($wp_filesystem && method_exists($wp_filesystem, 'chmod')) {
-                        $wp_filesystem->chmod($target_abs, $safe_mode);
+                } elseif ($type === 'author') {
+                    if (\WebCareProScanner\WordPress\PostAuthorRepair::change($item, true)) {
+                        ++$restored_db;
                     } else {
-                        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-                        @chmod($target_abs, $safe_mode);
+                        $errors[] = __('The post or account changed. Review the author in WordPress.', 'webcare-pro-security');
                     }
-                }
-                if (!empty($item['original_mtime'])) {
-                    global $wp_filesystem;
-                    if ($wp_filesystem && method_exists($wp_filesystem, 'touch')) {
-                        $wp_filesystem->touch($target_abs, (int) $item['original_mtime']);
+                } elseif ($type === 'database') {
+                    $result = (new \WebCareProScanner\Database\DatabaseRemediationManager())->restore_backup($item['backup_id'] ?? '');
+                    if (!empty($result['success'])) {
+                        ++$restored_db;
                     } else {
-                        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_touch
-                        @touch($target_abs, (int) $item['original_mtime']);
+                        $errors[] = $result['message'] ?? __('The database row could not be restored.', 'webcare-pro-security');
                     }
-                }
-
-                // Re-open scan issue
-                if (!empty($item['issue_id'])) {
-                    \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $item['issue_id'], ['status' => 'open']);
-                }
-            } elseif ($type === 'database') {
-                $table = (string) ($item['table_name'] ?? '');
-                $pkey  = (string) ($item['primary_key'] ?? 'id');
-                $rid   = $item['row_id'] ?? null;
-                $data  = $item['original_data'] ?? [];
-
-                $valid_table = $table !== '' && str_starts_with($table, $wpdb->prefix) && (bool) preg_match('/^[A-Za-z0-9_]+$/D', $table);
-                $valid_pkey  = (bool) preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $pkey);
-                $valid_cols  = is_array($data) && !empty($data);
-                if ($valid_cols) {
-                    foreach (array_keys($data) as $col_name) {
-                        if (!is_string($col_name) || !preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $col_name)) {
-                            $valid_cols = false;
-                            break;
+                } elseif ($type === 'user') {
+                    $backup_file = $item['backup_filename'] ?? '';
+                    if ($backup_file && str_starts_with($backup_file, 'user_' . (int) ($item['user_id'] ?? 0) . '_')) {
+                        $user_mgr = new \WebCareProScanner\WordPress\UserRemediationManager();
+                        $u_res = $user_mgr->restore_user($backup_file);
+                        if ($u_res['success']) {
+                            $restored_users++;
+                        } else {
+                            /* translators: 1: user ID, 2: error message */
+                            $errors[] = sprintf(__('Failed to restore user #%1$d: %2$s', 'webcare-pro-security'), (int) ($item['user_id'] ?? 0), $u_res['error'] ?? '');
                         }
-                    }
-                }
-
-                if ($valid_table && $valid_pkey && $rid !== null && $valid_cols) {
-                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                    $updated = $wpdb->update($table, $data, [$pkey => $rid]);
-                    if ($updated !== false) {
-                        $restored_db++;
+                    } else {
+                        $errors[] = __('The saved account reference could not be verified.', 'webcare-pro-security');
                     }
                 } else {
-                    $errors[] = __('Skipped invalid database rollback entry in transaction manifest.', 'webcare-pro-security');
-                }
-
-                // Re-open scan issue
-                if (!empty($item['issue_id'])) {
-                    \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $item['issue_id'], ['status' => 'open']);
-                }
-            } elseif ($type === 'user') {
-                $backup_file = $item['backup_filename'] ?? '';
-                if ($backup_file) {
-                    $user_mgr = new \WebCareProScanner\WordPress\UserRemediationManager();
-                    $u_res = $user_mgr->restore_user($backup_file);
-                    if ($u_res['success']) {
-                        $restored_users++;
-                        if (!empty($u_res['user_id'])) {
-                            $restored_uids[] = (int) $u_res['user_id'];
-                        }
-                    } else {
-                        /* translators: 1: user ID, 2: error message */
-                        $errors[] = sprintf(__('Failed to restore user #%1$d: %2$s', 'webcare-pro-security'), (int) ($item['user_id'] ?? 0), $u_res['error'] ?? '');
-                    }
+                    $errors[] = __('A saved repair type is unavailable.', 'webcare-pro-security');
                 }
             }
+
+            $user = wp_get_current_user();
+            $author = $user->exists() ? $user->user_login : 'admin';
+
+            $manifest['status']         = empty($errors) ? 'rolled_back' : 'rollback_partial_failure';
+            $manifest['rolled_back_at'] = current_time('mysql');
+            $manifest['rolled_back_by'] = $author;
+            unset($manifest['rollback_errors']);
+            if (!empty($errors)) {
+                $manifest['rollback_errors'] = $errors;
+            }
+
+            if (!self::write_manifest_atomically($tx_dir, $manifest)) {
+                $errors[] = __('Could not confirm the saved rollback record. Check the restored items before retrying.', 'webcare-pro-security');
+            }
+        } finally {
+            @flock($lock_fp, LOCK_UN);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+            @fclose($lock_fp);
         }
-
-        // Restore only explicitly tracked user snapshots in this transaction manifest (never heuristic timestamp sweeps).
-
-        $user = wp_get_current_user();
-        $author = ($user && $user->exists()) ? $user->user_login : 'admin';
-
-        $manifest['status']         = empty($errors) ? 'rolled_back' : 'rollback_partial_failure';
-        $manifest['rolled_back_at'] = current_time('mysql');
-        $manifest['rolled_back_by'] = $author;
-        if (!empty($errors)) {
-            $manifest['rollback_errors'] = $errors;
-        }
-
-        self::write_manifest_atomically($tx_dir, $manifest);
-    } finally {
-        @flock($lock_fp, LOCK_UN);
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-        @fclose($lock_fp);
-    }
 
         $msg_parts = [];
         /* translators: %d: number of files */
@@ -626,7 +511,7 @@ class TransactionalRemediation {
 
         $restored_summary = !empty($msg_parts) ? implode(', ', $msg_parts) : __('0 items', 'webcare-pro-security');
 
-        if (class_exists('\\WebCareProScanner\\Notifications\\NotificationDispatcher')) {
+        if (empty($errors) && class_exists('\\WebCareProScanner\\Notifications\\NotificationDispatcher')) {
             \WebCareProScanner\Notifications\NotificationDispatcher::trigger('remediation_transaction_rollback', [
                 'severity' => 'warning',
                 /* translators: 1: transaction ID, 2: restored summary details */
@@ -648,7 +533,7 @@ class TransactionalRemediation {
             'restored_db'    => $restored_db,
             'restored_users' => $restored_users,
             'errors'         => $errors,
-            'message'        => sprintf(
+            'message'        => $errors ? __('Rollback is incomplete. Review the retained copies and any changed targets.', 'webcare-pro-security') : sprintf(
                 /* translators: 1: transaction ID, 2: restored summary details */
                 __('Transaction %1$s rolled back successfully: restored %2$s.', 'webcare-pro-security'),
                 $tx_id,
@@ -657,60 +542,120 @@ class TransactionalRemediation {
         ];
     }
 
+    /** A referenced recovery file must stay available while its transaction exists. */
+    public static function references_account(string $file): bool {
+        $seen = 0;
+        foreach (new \FilesystemIterator(self::get_transactions_dir(), \FilesystemIterator::SKIP_DOTS) as $dir) {
+            if (++$seen > 1024 || $dir->isLink()) {
+                return true;
+            }
+            if (self::sanitize_tx_id($dir->getFilename()) === '') {
+                continue;
+            }
+            $record = PrivateSnapshot::read($dir->getPathname() . '/manifest.json');
+            if (!$record) {
+                return true;
+            }
+            foreach ($record['items'] as $item) {
+                if (($item['type'] ?? '') === 'user' && ($item['backup_filename'] ?? '') === $file) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static function unavailable(): array {
+        $message = __('The repair record or its permissions could not be verified. Check the private copy.', 'webcare-pro-security');
+        return ['success' => false, 'message' => $message, 'errors' => [$message], 'restored_files' => 0];
+    }
+
+    /** @phpstan-impure The target and permission filters can change during decryption. */
+    private static function eligible_target(string $target): bool {
+        return current_user_can('manage_options') && PathValidator::allows_direct_remediation($target)
+            && PathValidator::is_safe_write_target($target, ABSPATH) && realpath(dirname($target)) === dirname($target);
+    }
+
+    private static function restore_file_item(string $tx_dir, array $item): bool {
+        $target = (string) ($item['original_abs'] ?? '');
+        $name = (string) ($item['backup_filename'] ?? '');
+        $expected = (string) ($item['original_hash'] ?? '');
+        $copy = $tx_dir . '/files/' . $name;
+        if (!current_user_can('manage_options') || !preg_match('/^f_[0-9]+_[a-f0-9]{32}\.wcpvault$/D', $name)
+            || !preg_match('/^[0-9a-f]{64}$/D', $expected) || !RotationInventory::private_path($copy)
+            || $target !== trailingslashit(wp_normalize_path(ABSPATH)) . ($item['target_path'] ?? '')
+            || !PathValidator::allows_direct_remediation($target) || !PathValidator::is_safe_write_target($target, ABSPATH)
+            || is_link($target) || realpath(dirname($target)) !== dirname($target)) {
+            return false;
+        }
+
+        if (file_exists($target)) {
+            // A lost response after a successful restore is safe to retry. Never overwrite a changed file.
+            return is_file($target) && @hash_file('sha256', $target) === $expected;
+        }
+        $stage = $tx_dir . '/.restore-' . bin2hex(random_bytes(12));
+        try {
+            $result = SecretVault::decrypt_vault_to_file($copy, $stage);
+            if (empty($result['success']) || empty($result['dir_synced']) || @hash_file('sha256', $stage) !== $expected
+                || !self::eligible_target($target)) {
+                return false;
+            }
+            $mode = (octdec((string) ($item['original_perms'] ?? '0644')) & 0644) | 0600;
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Non-executable permissions before exclusive publication.
+            if (!@chmod($stage, $mode) || !function_exists('link') || !@link($stage, $target)) {
+                return false;
+            }
+            wp_delete_file($stage);
+            clearstatcache(true, $target);
+            return !file_exists($stage) && !is_link($target) && realpath($target) === $target
+                && (@fileperms($target) & 0777) === $mode && @hash_file('sha256', $target) === $expected
+                && SecretVault::sync_directory_metadata(dirname($target)) === true;
+        } finally {
+            if (is_file($stage)) {
+                wp_delete_file($stage);
+            }
+        }
+    }
+
     /**
      * Retrieve all remediation transactions.
      *
-     * @param int $limit
      * @return array
      */
-    public static function list_transactions(int $limit = 30): array {
+    public static function list_transactions(): array {
         $base_dir = self::get_transactions_dir();
-        if (!is_dir($base_dir)) {
-            return [];
-        }
-
-        $dirs = @scandir($base_dir) ?: [];
         $transactions = [];
-
-        foreach ($dirs as $d) {
-            if ($d === '.' || $d === '..' || !str_starts_with($d, 'tx_')) {
+        $seen = 0;
+        foreach (new \FilesystemIterator($base_dir, \FilesystemIterator::SKIP_DOTS) as $dir) {
+            if (++$seen > 1024 || $dir->isLink()) {
+                throw new \RuntimeException('storage');
+            }
+            if (!str_starts_with($dir->getFilename(), 'tx_')) {
                 continue;
             }
-
-            $manifest_file = $base_dir . '/' . $d . '/manifest.json';
-            if (!file_exists($manifest_file)) {
-                continue;
+            $manifest = PrivateSnapshot::read($dir->getPathname() . '/manifest.json');
+            if (!$manifest || count($transactions) >= RotationInventory::MAX_FILES) {
+                throw new \RuntimeException('verification');
             }
-
-            $manifest = json_decode(file_get_contents($manifest_file), true);
-            if (is_array($manifest)) {
-                $file_items = array_filter($manifest['items'] ?? [], fn($i) => ($i['type'] ?? '') === 'file');
-                $db_items   = array_filter($manifest['items'] ?? [], fn($i) => ($i['type'] ?? '') === 'database');
-                $user_items = array_filter($manifest['items'] ?? [], fn($i) => ($i['type'] ?? '') === 'user');
-
-                $transactions[] = [
-                    'tx_id'          => $manifest['tx_id'] ?? $d,
-                    'title'          => $manifest['title'] ?? 'Attack Chain Eradication',
-                    'reason'         => $manifest['reason'] ?? '',
-                    'status'         => $manifest['status'] ?? 'completed',
-                    'created_at'     => $manifest['created_at'] ?? '',
-                    'timestamp'      => $manifest['timestamp'] ?? 0,
-                    'created_by'     => $manifest['created_by'] ?? 'admin',
-                    'files_count'    => count($file_items),
-                    'db_count'       => count($db_items),
-                    'users_count'    => count($user_items),
-                    'total_items'    => count($manifest['items'] ?? []),
-                    'rolled_back_at' => $manifest['rolled_back_at'] ?? null,
-                    'rolled_back_by' => $manifest['rolled_back_by'] ?? null,
-                    'sample_targets' => array_slice(array_column($file_items, 'target_path'), 0, 3),
-                ];
-            }
+            $items = $manifest['items'];
+            $file_items = array_filter($items, static fn($i) => ($i['type'] ?? '') === 'file');
+            $transactions[] = [
+                'tx_id' => $manifest['tx_id'], 'title' => $manifest['title'] ?? '',
+                'status' => $manifest['status'], 'timestamp' => $manifest['timestamp'] ?? 0,
+                'files_count' => count($file_items), 'total_items' => count($items),
+                'db_count' => count(array_filter($items, static fn($i) => in_array($i['type'] ?? '', ['database', 'author'], true))),
+                'users_count' => count(array_filter($items, static fn($i) => ($i['type'] ?? '') === 'user')),
+                'sample_targets' => array_slice(array_column($file_items, 'target_path'), 0, 3),
+                'author_posts' => array_slice(array_column($items, 'post_id'), 0, 25),
+                'revision' => self::revision($manifest),
+            ];
         }
+        usort($transactions, static fn($a, $b) => [$b['timestamp'], $b['tx_id']] <=> [$a['timestamp'], $a['tx_id']]);
+        return $transactions;
+    }
 
-        // Sort descending by timestamp
-        usort($transactions, fn($a, $b) => ($b['timestamp'] ?? 0) <=> ($a['timestamp'] ?? 0));
-
-        return array_slice($transactions, 0, $limit);
+    private static function revision(array $manifest): string {
+        return hash_hmac('sha256', 'repair/' . get_current_user_id() . '/' . json_encode($manifest, JSON_THROW_ON_ERROR), SecretVault::get_key());
     }
 
     /**
@@ -771,7 +716,7 @@ class TransactionalRemediation {
         }
 
         // 3. Verify site stability using CrashGuard circuit breaker if available
-        if (class_exists('\\WebCareProScanner\\System\\CrashGuard') && method_exists('\\WebCareProScanner\\System\\CrashGuard', 'verify_site_health_probe')) {
+        if (class_exists(\WebCareProScanner\System\CrashGuard::class)) {
             $healthy = \WebCareProScanner\System\CrashGuard::verify_site_health_probe();
             if (!$healthy) {
                 $blob_content = !is_link($corrupted_backup) ? @file_get_contents($corrupted_backup) : false;

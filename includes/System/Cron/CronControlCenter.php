@@ -786,16 +786,20 @@ class CronControlCenter {
                     case 'webcareproscan_domain_reputation_daily_check':
                         $force = ($trigger_source === 'manual_admin');
                         $res   = DomainReputationMonitor::run_reputation_audit($force);
-                        if (($res['status'] ?? '') === 'skipped_by_privacy') {
-                            return ['status' => 'skipped', 'summary' => $res['message']];
-                        }
-                        $issues = is_array($res['issues'] ?? null) ? count($res['issues']) : 0;
+                    if (empty($res['success'])) {
                         return [
-                            'status'  => 'success',
-                            /* translators: 1: reputation score, 2: issues count */
-                            'summary' => sprintf(__('Domain reputation score: %1$d/100 (%2$d SSL/DNSBL/email advisory flag(s)).', 'webcare-pro-security'), (int) ($res['score'] ?? 100), $issues),
-                            'metrics' => ['score' => (int) ($res['score'] ?? 100), 'issues_count' => $issues],
+                            'status' => in_array($res['status'] ?? '', ['skipped_by_privacy', 'disabled', 'unsupported'], true) ? 'skipped' : 'failed',
+                            'summary' => $res['message'],
                         ];
+                    }
+                    $complete = $res['status'] === 'checked';
+                    return [
+                        'status' => $complete ? 'success' : 'failed',
+                        'summary' => $complete
+                            ? __('Domain checks finished. Review the observations in Diagnostics.', 'webcare-pro-security')
+                            : __('Some domain checks were unavailable. Review the partial results in Diagnostics.', 'webcare-pro-security'),
+                        'metrics' => ['issues_count' => count($res['issues']), 'providers_checked' => $res['dnsbl']['total_checked']],
+                    ];
 
                     case 'webcareproscan_waf_log_retention_prune':
                         $activity_pruned = 0;
@@ -833,17 +837,25 @@ class CronControlCenter {
                         ];
 
                     case 'webcareproscan_weekly_digest_event':
-                        $force = ($trigger_source === 'manual_admin');
-                        $sent  = Scheduler::run_weekly_digest($force);
-                        if (!$sent) {
+                        $delivery = Scheduler::run_weekly_digest();
+                        if ($delivery['email'] === null && $delivery['webhook'] === null) {
                             return [
-                                'status'  => 'skipped',
-                                'summary' => __('Skipped digest dispatch because both email and webhook weekly digest channels are disabled.', 'webcare-pro-security'),
+                                'status' => 'skipped',
+                                'summary' => __('No weekly summary channel is enabled. Review Notifications.', 'webcare-pro-security'),
+                            ];
+                        }
+                        if ($delivery['email'] === false || $delivery['webhook'] === false) {
+                            return [
+                                'status' => 'failed',
+                                'summary' => __('One or more summary channels failed. Check privacy and delivery settings before retrying.', 'webcare-pro-security'),
                             ];
                         }
                         return [
-                            'status'  => 'success',
-                            'summary' => __('Weekly peace-of-mind security telemetry digest compiled and dispatched.', 'webcare-pro-security'),
+                            'status' => 'success',
+                            'summary' => implode(' ', array_filter([
+                                $delivery['email'] === true ? __('WordPress accepted the email for delivery.', 'webcare-pro-security') : '',
+                                $delivery['webhook'] === true ? __('Webhook event queued. Delivery is pending.', 'webcare-pro-security') : '',
+                            ])),
                         ];
 
                     case 'webcareproscan_backup_step_worker':
@@ -1111,10 +1123,7 @@ class CronControlCenter {
         $cron_array       = function_exists('_get_cron_array') ? (_get_cron_array() ?: []) : [];
         $all_hooks_seen   = [];
         $our_hooks        = array_fill_keys(CronRegistry::get_all_hook_names(), true);
-        foreach ($cron_array as $ts => $hooks) {
-            if (!is_array($hooks)) {
-                continue;
-            }
+        foreach (array_filter($cron_array, 'is_array') as $hooks) {
             foreach (array_keys($hooks) as $hk) {
                 if (!isset($our_hooks[$hk])) {
                     $all_hooks_seen[$hk] = true;

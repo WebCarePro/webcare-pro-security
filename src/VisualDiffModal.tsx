@@ -1,3 +1,4 @@
+import { __ } from '@wordpress/i18n';
 import { reinstallGuidance } from './utils/reinstallGuidance';
 import { useState, useEffect, useRef } from '@wordpress/element';
 import { copyToClipboard } from './utils/clipboard';
@@ -204,7 +205,7 @@ export default function VisualDiffModal({
     const filePath = diffData.file_path || 'Unknown File';
     const relPath = diffData.relative_path || filePath;
     const categoryName = diffData.category === 'theme' ? 'WordPress Theme' : diffData.category === 'plugin' ? 'WordPress Plugin' : 'WordPress Core File';
-    const reference = diffData.is_official_compared ? 'Official WordPress.org Release Baseline' : 'Local File Comparison';
+    const reference = diffData.is_official_compared ? 'Comparison baseline' : 'Local File Comparison';
     const additions = diffData.stats?.additions || 0;
     const deletions = diffData.stats?.deletions || 0;
     const totalChanges = diffData.stats?.total_changes || (additions + deletions);
@@ -263,7 +264,7 @@ ${rawPatch}
     } else if (format === 'markdown') {
       payload = `# 🛡️ WebCare Pro Security & Firewall — Visual Code Diff & Forensic Audit
 
-| Forensic Property | Live Inspection Value | Official Baseline Reference |
+| Forensic Property | Live Inspection Value | Comparison baseline |
 | :--- | :--- | :--- |
 | **File Name** | \`${filename}\` | \`${filename}\` |
 | **Relative Path** | \`${relPath}\` | \`${relPath}\` |
@@ -342,7 +343,7 @@ ${rawPatch}
         ['File Name', filename, filename].map(escapeCsv).join(','),
         ['Relative Path', relPath, relPath].map(escapeCsv).join(','),
         ['Full Path', filePath, filePath].map(escapeCsv).join(','),
-        ['Component Type', categoryName, 'Official WordPress.org Mirror'].map(escapeCsv).join(','),
+        ['Component Type', categoryName, 'Comparison source'].map(escapeCsv).join(','),
         ['Additions', additions, 0].map(escapeCsv).join(','),
         ['Deletions', deletions, 0].map(escapeCsv).join(','),
         ['Total Line Changes', totalChanges, 0].map(escapeCsv).join(','),
@@ -470,28 +471,6 @@ ${rawPatch}
     });
   };
 
-  const handleMarkResolved = async (targetFile: string) => {
-    if (issueId) {
-      try {
-        setRemediating(true);
-        await apiRequest({
-          path: `/webcare-pro-security/v1/issues/${issueId}`,
-          method: 'POST',
-          data: { status: 'repaired' },
-        });
-        toast.success('Finding marked as resolved.');
-        if (onRemediated) onRemediated(targetFile, issueId);
-        onClose();
-      } catch (e: any) {
-        toast.error(e?.message || 'Failed to update finding status.');
-      } finally {
-        setRemediating(false);
-      }
-    } else {
-      onClose();
-    }
-  };
-
   const getDiffSnippetForAi = () => {
     if (!diffData) return '';
     const categoryName =
@@ -502,7 +481,7 @@ ${rawPatch}
         : 'WordPress Core File';
 
     if (!diffData.diff_lines || diffData.diff_lines.length === 0) {
-      return `// Target File: ${diffData.file_path}\n// Component: ${categoryName}\n// Result: File content is bit-for-bit identical to official WordPress.org release (+0 lines, -0 lines).`;
+      return `// Target File: ${diffData.file_path}\n// Component: ${categoryName}\n// Result: No lines are available in this comparison.`;
     }
 
     const modifiedLines = diffData.diff_lines
@@ -519,7 +498,7 @@ ${rawPatch}
       `// FORENSIC CODE DIFF ANALYSIS\n` +
       `// Target File: ${diffData.file_path}\n` +
       `// Component Type: ${categoryName}\n` +
-      `// Reference Baseline: ${diffData.is_official_compared ? 'Official WordPress.org Release' : 'Local File Comparison'}\n` +
+      `// Reference Baseline: ${diffData.is_official_compared ? 'Comparison baseline' : 'Local File Comparison'}\n` +
       `// Modification Stats: +${diffData.stats?.additions || 0} lines added, -${diffData.stats?.deletions || 0} lines removed\n\n` +
       `EXACT DIFF MODIFICATIONS:\n` +
       modifiedLines
@@ -597,7 +576,7 @@ ${rawPatch}
   const isCleanBaseline = Boolean(
     diffData &&
       diffData.is_official_compared &&
-      (diffData.is_identical || (diffData.stats?.additions === 0 && diffData.stats?.deletions === 0))
+    diffData.is_identical === true
   );
 
   if (!isOpen) return null;
@@ -699,7 +678,7 @@ ${rawPatch}
                       }`,
                     }}
                   >
-                    {diffData.is_official_compared ? 'Official WP.org Baseline' : 'Local File Inspection'}
+                    {diffData.is_official_compared ? 'Comparison baseline' : 'Local File Inspection'}
                   </span>
                 )}
               </div>
@@ -1093,7 +1072,7 @@ ${rawPatch}
                       gap: '4px',
                     }}
                   >
-                    Official Reference Source <ExternalLink size={11} />
+                    Comparison source <ExternalLink size={11} />
                   </a>
                 )}
               </div>
@@ -1350,57 +1329,10 @@ ${rawPatch}
                 </div>
               )}
 
-              {/* Clean Baseline Advisory Banner */}
               {isCleanBaseline && (
-                <div
-                  style={{
-                    margin: '16px 20px',
-                    padding: '14px 18px',
-                    background: 'rgba(34, 197, 94, 0.12)',
-                    border: '1px solid rgba(34, 197, 94, 0.35)',
-                    borderRadius: '8px',
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: '12px',
-                    flexWrap: 'wrap',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                    <CheckCircle2 size={24} color="#4ade80" style={{ flexShrink: 0 }} />
-                    <div>
-                      <div style={{ fontSize: '14px', fontWeight: 700, color: '#4ade80' }}>
-                        File Content Matches Official Baseline (0 Modifications)
-                      </div>
-                      <div style={{ fontSize: '12.5px', color: '#cbd5e1', marginTop: '2px', lineHeight: 1.5 }}>
-                        No line differences found in this comparison.
-                      </div>
-                    </div>
-                  </div>
-                  {issueId && (
-                    <button
-                      type="button"
-                      className="webcare-btn"
-                      disabled={remediating}
-                      style={{
-                        background: '#22c55e',
-                        color: '#ffffff',
-                        border: 'none',
-                        padding: '7px 16px',
-                        borderRadius: '6px',
-                        fontSize: '12px',
-                        fontWeight: 700,
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '6px',
-                        cursor: 'pointer',
-                      }}
-                      onClick={() => handleMarkResolved(diffData.file_path)}
-                    >
-                      <Check size={14} /> Dismiss &amp; Mark as Resolved
-                    </button>
-                  )}
-                </div>
+                <p role="status" className="webcare-firewall-rule-card">
+                  {__('File bytes match the comparison source. This does not resolve a saved finding. Scan again to check the current file.', 'webcare-pro-security')}
+                </p>
               )}
 
               {/* Diff Lines Viewport */}
@@ -1413,7 +1345,7 @@ ${rawPatch}
               >
                 {(!diffData.diff_lines || diffData.diff_lines.length === 0) ? (
                   <div style={{ padding: '40px', textAlign: 'center', color: '#64748b' }}>
-                    No differences detected. File is bit-for-bit identical to official reference.
+                    {__('There are no lines to display in this comparison.', 'webcare-pro-security')}
                   </div>
                 ) : (
                   (diffData.diff_lines || []).map((line, idx) => {
@@ -1528,31 +1460,6 @@ ${rawPatch}
         >
           {/* Left Action Buttons (Auto-Cure) */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            {isCleanBaseline && diffData ? (
-              <button
-                type="button"
-                className="webcare-btn"
-                disabled={remediating}
-                onClick={() => handleMarkResolved(diffData.file_path)}
-                style={{
-                  background: '#16a34a',
-                  color: '#ffffff',
-                  border: 'none',
-                  padding: '7px 16px',
-                  borderRadius: '6px',
-                  fontSize: '12.5px',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                }}
-              >
-                <Check size={14} />
-                {remediating ? 'Resolving...' : (issueId ? 'Verified Clean: Mark as Resolved' : 'File is Clean & Identical')}
-              </button>
-            ) : null}
-
             {!isCleanBaseline && diffData && diffData.is_official_compared && diffData.category === 'plugin' && (
               <button
                 type="button"

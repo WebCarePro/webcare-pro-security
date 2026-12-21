@@ -1,3 +1,5 @@
+import { useWebCareRoute } from '../hooks/useWebCareRoute';
+import { navigateToRoute } from '../utils/routeRegistry';
 import type React from 'react';
 import { Fragment, useEffect, useId, useMemo, useState } from '@wordpress/element';
 import {
@@ -136,49 +138,9 @@ const SCAN_TARGET_LABELS: Record<string, string> = {
   spam_content: 'Database & Spam Content',
 };
 
-const resolveCronTabFromUrl = (): 'tasks' | 'logs' => {
-  try {
-    const p = new URLSearchParams(window.location.search).get('subtab');
-    return p === 'logs' ? 'logs' : 'tasks';
-  } catch {
-    return 'tasks';
-  }
-};
-
 export const CronManagerPage: React.FC<CronManagerPageProps> = ({ apiRequest }) => {
-  const [activeTab, setActiveTab] = useState<'tasks' | 'logs'>(() => resolveCronTabFromUrl());
-
-  const syncCronTabUrl = (tab: 'tasks' | 'logs', replace = false) => {
-    try {
-      const url = new URL(window.location.href);
-      url.searchParams.set('subtab', tab);
-      if (replace) {
-        window.history.replaceState({ subtab: tab }, '', url.toString());
-      } else {
-        window.history.pushState({ subtab: tab }, '', url.toString());
-      }
-    } catch {}
-  };
-
-  const switchCronTab = (tab: 'tasks' | 'logs') => {
-    setActiveTab(tab);
-    syncCronTabUrl(tab, false);
-  };
-
-  useEffect(() => {
-    try {
-      const current = new URLSearchParams(window.location.search).get('subtab');
-      if (current !== activeTab) {
-        syncCronTabUrl(activeTab, true);
-      }
-    } catch {}
-
-    const handlePopState = () => {
-      setActiveTab(resolveCronTabFromUrl());
-    };
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
-  }, []);
+  const activeTab = useWebCareRoute().section === 'logs' ? 'logs' : 'tasks';
+  const switchCronTab = (tab: 'tasks' | 'logs') => navigateToRoute('webcare-pro-settings', 'cron', tab);
 
   const [loading, setLoading] = useState(true);
   const [health, setHealth] = useState<CronHealth | null>(null);

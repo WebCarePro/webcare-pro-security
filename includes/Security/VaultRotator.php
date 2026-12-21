@@ -1,910 +1,370 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Security;
+
+use WebCareProScanner\System\SettingsManager;
 
 if (!defined('ABSPATH')) {
     exit;
 }
 
-class VaultRotator {
+/** Each call performs at most one archive transformation or one settings transaction. */
+final class VaultRotator {
+    public const array OPERATIONS = ['preview', 'start', 'step', 'rollback', 'finish', 'claim', 'recover'];
+    private const array COMPLETE = ['verified', 'rolled_back', 'cancelled'];
 
-    const STATE_OPTION         = 'webcareproscan_vault_rotation_state';
-    const LOCK_TRANSIENT       = 'webcareproscan_vault_rotation_lock';
-    const BACKUP_PREFIX        = 'webcareproscan_vault_backup_';
-    const OLD_KEY_BLOB         = 'webcareproscan_vault_old_key_blob';
-    const EPHEMERAL_KEY_PREFIX = 'webcareproscan_vault_ephem_';
-    const NEW_KEY_BLOB         = 'webcareproscan_vault_new_key_blob';
-    const MAX_LOCK_TIME        = 600; // 10 minutes
-    const DEFAULT_BATCH_SIZE   = 10;
-
-    /**
-     * Start a new key rotation with two-phase commit preparation.
-     *
-     * @param string $new_key_material
-     * @param bool   $force
-     * @return array|\WP_Error
-     */
-    public static function start_rotation(string $new_key_material, bool $force = false): array|\WP_Error {
-        if (!current_user_can('manage_options')) {
-            return new \WP_Error('forbidden', 'Insufficient privileges to rotate vault keys.');
+    public static function run(string $operation, string $token = ''): array|\WP_Error {
+        if (is_multisite() || get_current_user_id() < 1 || !current_user_can('manage_options')) {
+            return self::failure('permission');
         }
-
-        if (empty(trim($new_key_material))) {
-            return new \WP_Error('invalid_key', 'New key material cannot be empty.');
+        if ($operation !== 'status' && !in_array($operation, self::OPERATIONS, true)) {
+            return self::failure('operation');
         }
-
-        $state = get_option(self::STATE_OPTION, []);
-        $started = intval($state['started_at'] ?? 0);
-
-        // Auto-clear stale state and lock if previous rotation is older than MAX_LOCK_TIME (600s) or force requested
-        if ($force || $started === 0 || (time() - $started) > self::MAX_LOCK_TIME) {
-            self::clear_transitional_keys();
-            self::release_lock();
-            if (!empty($state['status']) && in_array($state['status'], ['preparing', 'migrating', 'verifying'], true)) {
-                $state['status'] = 'idle';
-                $state['last_error'] = 'Previous rotation timed out and was automatically cleared.';
-                update_option(self::STATE_OPTION, $state, false);
-            }
-        }
-
-        if (!self::acquire_lock()) {
-            return new \WP_Error('locked', 'Another vault key rotation is already in progress.');
-        }
-
-        $state = get_option(self::STATE_OPTION, []);
-        if (!$force && !empty($state['status']) && in_array($state['status'], ['preparing', 'migrating', 'verifying'], true)) {
-            self::release_lock();
-            return new \WP_Error('busy', 'A rotation migration is already actively running. Please wait a moment.');
-        }
-
-        // Capture current old key
         try {
-            $old_binary_key = SecretVault::get_key();
-        } catch (\Throwable $e) {
-            self::release_lock();
-            return new \WP_Error('key_error', 'Cannot derive current active key: ' . $e->getMessage());
-        }
-
-        // Create full backup of all encrypted settings
-        $backup_id = self::BACKUP_PREFIX . gmdate('Ymd_His') . '_' . wp_generate_password(8, false);
-        $backup_result = self::create_backup($backup_id);
-        if (is_wp_error($backup_result)) {
-            self::release_lock();
-            return $backup_result;
-        }
-
-        // Store transitional old key securely using ephemeral sealed envelope
-        self::store_transitional_old_key($old_binary_key);
-        self::store_transitional_new_key($new_key_material);
-
-        $state = [
-            'status'         => 'migrating',
-            'old_key_hash'   => hash('sha256', $old_binary_key),
-            'new_key_hash'   => hash('sha256', $new_key_material),
-            'started_at'     => time(),
-            'records_total'  => $backup_result['count'],
-            'records_done'   => 0,
-            'failed_records' => [],
-            'backup_id'      => $backup_id,
-            'last_error'     => null,
-        ];
-
-        update_option(self::STATE_OPTION, $state, false);
-        self::release_lock();
-
-        return $state;
-    }
-
-    /**
-     * Continue batch migration (resumable and idempotent).
-     *
-     * @param int $batch_size
-     * @return array|\WP_Error
-     */
-    public static function continue_rotation(int $batch_size = self::DEFAULT_BATCH_SIZE): array|\WP_Error {
-        if (!self::acquire_lock()) {
-            return new \WP_Error('locked', 'Could not acquire rotation lock.');
-        }
-
-        $state = get_option(self::STATE_OPTION, []);
-        if (($state['status'] ?? '') !== 'migrating') {
-            self::release_lock();
-            return new \WP_Error('invalid_state', 'Rotation is not in migrating state.');
-        }
-
-        $old_key = self::retrieve_transitional_old_key();
-        $new_key = self::retrieve_transitional_new_key();
-
-        if ($old_key === false || $new_key === false) {
-            $state['status'] = 'failed';
-            $state['last_error'] = 'Transitional key envelope expired or missing.';
-            update_option(self::STATE_OPTION, $state, false);
-            self::release_lock();
-            return new \WP_Error('keys_missing', $state['last_error']);
-        }
-
-        $old_binary_key = strlen($old_key) === 32
-            ? $old_key
-            : (strlen($old_key) === 64 && ctype_xdigit($old_key) ? (string) hex2bin($old_key) : hash('sha256', $old_key, true));
-        $new_binary_key = strlen($new_key) === 32
-            ? $new_key
-            : (strlen($new_key) === 64 && ctype_xdigit($new_key) ? (string) hex2bin($new_key) : hash('sha256', $new_key, true));
-
-        // Fetch encrypted settings keys from webcareproscan_settings
-        $settings = get_option(\WebCareProScanner\System\SettingsManager::OPTION_KEY, []);
-        $secret_fields = self::get_rotatable_secret_fields($settings);
-
-        $processed = 0;
-        $modified_settings = false;
-
-        foreach ($secret_fields as $field) {
-            if ($processed >= $batch_size) {
-                break;
+            if (!SecretVault::is_using_external_key()) {
+                return self::failure('key');
             }
-
-            if (empty($settings[$field]) || !SecretVault::is_encrypted((string) $settings[$field])) {
-                continue;
-            }
-
-            $current_cipher = (string) $settings[$field];
-
-            // Idempotency: count already-migrated record so resumed rotations reach completion cleanly
-            if (self::is_under_key($current_cipher, $new_binary_key)) {
-                $processed++;
-                $state['records_done']++;
-                continue;
-            }
-
-            try {
-                $re_encrypted = SecretVault::rotate_record($current_cipher, $old_key, $new_key);
-                $settings[$field] = $re_encrypted;
-                $modified_settings = true;
-                $state['records_done']++;
-            } catch (\Throwable $e) {
-                $state['failed_records'][] = "webcareproscan_settings.{$field}";
-                $state['last_error'] = $e->getMessage();
-            }
-
-            $processed++;
-        }
-
-        if ($modified_settings) {
-            update_option(\WebCareProScanner\System\SettingsManager::OPTION_KEY, $settings, false);
-        }
-
-        // If any records failed, mark failed and release lock
-        if (!empty($state['failed_records'])) {
-            $state['status'] = 'failed';
-            update_option(self::STATE_OPTION, $state, false);
-            self::release_lock();
-            return new \WP_Error('migration_failed', 'Key rotation failed for: ' . implode(', ', $state['failed_records']) . '. ' . ($state['last_error'] ?? ''));
-        }
-
-        // If all settings records migrated and no failures, rotate <20MB encrypted vault archives on disk before verifying
-        if ($state['records_done'] >= $state['records_total']) {
-            $disk_rotation = self::rotate_encrypted_disk_archives($old_binary_key, $new_binary_key);
-            $state['archives_rotated']         = (int) ($disk_rotation['rotated'] ?? 0);
-            $state['archives_already_current'] = (int) ($disk_rotation['already_current'] ?? 0);
-            if (!empty($disk_rotation['failed'])) {
-                $state['failed_records'] = array_merge($state['failed_records'] ?? [], $disk_rotation['failed']);
-                $state['status']         = 'failed';
-                $state['last_error']     = 'Disk archive key rotation failed for one or more vault files.';
-                update_option(self::STATE_OPTION, $state, false);
-                self::release_lock();
-                return new \WP_Error('archive_migration_failed', $state['last_error']);
-            }
-            $state['status'] = 'verifying';
-        }
-
-        update_option(self::STATE_OPTION, $state, false);
-        self::release_lock();
-
-        return $state;
-    }
-
-    /**
-     * Verify all records decrypt cleanly under the new key, then commit.
-     *
-     * @return array|\WP_Error
-     */
-    public static function verify_and_commit(): array|\WP_Error {
-        if (!self::acquire_lock()) {
-            return new \WP_Error('locked', 'Could not acquire rotation lock.');
-        }
-
-        $state = get_option(self::STATE_OPTION, []);
-        if (($state['status'] ?? '') !== 'verifying') {
-            self::release_lock();
-            return new \WP_Error('invalid_state', 'Rotation is not in verifying state.');
-        }
-
-        $new_key = self::retrieve_transitional_new_key();
-        if ($new_key === false) {
-            $state['status'] = 'failed';
-            $state['last_error'] = 'New key material missing during verification phase.';
-            update_option(self::STATE_OPTION, $state, false);
-            self::release_lock();
-            return new \WP_Error('keys_missing', $state['last_error']);
-        }
-
-        $new_binary_key = strlen($new_key) === 32
-            ? $new_key
-            : (strlen($new_key) === 64 && ctype_xdigit($new_key) ? (string) hex2bin($new_key) : hash('sha256', $new_key, true));
-
-        $settings = get_option(\WebCareProScanner\System\SettingsManager::OPTION_KEY, []);
-        $secret_fields = self::get_rotatable_secret_fields($settings);
-
-        $all_verified = true;
-        foreach ($secret_fields as $field) {
-            if (empty($settings[$field]) || !SecretVault::is_encrypted((string) $settings[$field])) {
-                continue;
-            }
-
-            $decrypted = SecretVault::decrypt_with_key((string) $settings[$field], $new_binary_key);
-            if ($decrypted === false) {
-                $all_verified = false;
-                $state['failed_records'][] = "webcareproscan_settings.{$field}";
-            }
-        }
-
-        if (!$all_verified) {
-            $state['status'] = 'failed';
-            $state['last_error'] = 'Verification failed: one or more records failed decryption under the new key.';
-            update_option(self::STATE_OPTION, $state, false);
-            self::release_lock();
-            return new \WP_Error('verification_failed', $state['last_error']);
-        }
-
-        // Commit: mark committed and destroy transitional keys
-        $state['status'] = 'committed';
-        $state['committed_at'] = time();
-        update_option(self::STATE_OPTION, $state, false);
-
-        self::clear_transitional_keys();
-        self::release_lock();
-
-        return $state;
-    }
-
-    /**
-     * Roll back all migrated values to the pre-rotation backup.
-     *
-     * @return array|\WP_Error
-     */
-    public static function rollback(): array|\WP_Error {
-        if (!self::acquire_lock()) {
-            return new \WP_Error('locked', 'Could not acquire rotation lock.');
-        }
-
-        $state = get_option(self::STATE_OPTION, []);
-        $backup_id = $state['backup_id'] ?? null;
-
-        if (!$backup_id) {
-            self::release_lock();
-            return new \WP_Error('no_backup', 'No pre-rotation backup ID found to roll back.');
-        }
-
-        $restored = self::restore_backup($backup_id);
-        if (is_wp_error($restored)) {
-            self::release_lock();
-            return $restored;
-        }
-
-        self::clear_transitional_keys();
-        $state['status'] = 'rolled_back';
-        $state['rolled_back_at'] = time();
-        update_option(self::STATE_OPTION, $state, false);
-
-        self::release_lock();
-        return [
-            'status'   => 'rolled_back',
-            'restored' => $restored,
-        ];
-    }
-
-    /**
-     * Get current status of key rotation.
-     */
-    public static function get_status(): array {
-        return get_option(self::STATE_OPTION, ['status' => 'idle']);
-    }
-
-    /**
-     * Force reset any active or stuck key rotation state and release all locks.
-     */
-    public static function reset_state(): void {
-        self::clear_transitional_keys();
-        self::release_lock();
-        update_option(self::STATE_OPTION, ['status' => 'idle', 'reset_at' => time()], false);
-    }
-
-    /**
-     * Provide transitional old key during active migration window for dual-key decrypt fallback.
-     */
-    public static function get_transitional_old_key_if_active(): string|false {
-        $state = get_option(self::STATE_OPTION, []);
-        $status = $state['status'] ?? '';
-        if (!in_array($status, ['migrating', 'verifying'], true)) {
-            return false;
-        }
-        return self::retrieve_transitional_old_key();
-    }
-
-    /* ---------------------------------------------------------------
-     * Internal Helpers
-     * --------------------------------------------------------------- */
-
-    private static function acquire_lock(): bool {
-        $lock_opt = 'webcareproscan_' . self::LOCK_TRANSIENT;
-        $now = time();
-        $holder = ['owner' => get_current_user_id() ?: 'cli', 'expires' => $now + self::MAX_LOCK_TIME];
-        if (function_exists('add_option')) {
-            if (\WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::add_internal_option($lock_opt, $holder, false)) {
-                return true;
-            }
-            $existing = get_option($lock_opt, null);
-            if (is_array($existing) && (int) ($existing['expires'] ?? 0) < $now) {
-                delete_option($lock_opt);
-                return \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::add_internal_option($lock_opt, $holder, false);
-            }
-            return false;
-        }
-        if (get_transient(self::LOCK_TRANSIENT)) {
-            return false;
-        }
-        return set_transient(self::LOCK_TRANSIENT, $holder['owner'], self::MAX_LOCK_TIME);
-    }
-
-    private static function release_lock(): void {
-        delete_option('webcareproscan_' . self::LOCK_TRANSIENT);
-        delete_transient(self::LOCK_TRANSIENT);
-    }
-
-    private static function is_under_key(string $ciphertext, string $binary_key): bool {
-        return SecretVault::decrypt_with_key($ciphertext, $binary_key) !== false;
-    }
-
-    /**
-     * Store transitional key sealed in an ephemeral envelope.
-     */
-    private static function store_transitional_old_key(string $old_binary_key): void {
-        $ephemeral_key = random_bytes(32);
-
-        if (function_exists('sodium_crypto_secretbox')) {
-            $nonce = random_bytes(SODIUM_CRYPTO_SECRETBOX_NONCEBYTES);
-            $cipher = sodium_crypto_secretbox($old_binary_key, $nonce, $ephemeral_key);
-            $payload = 'sod:' . base64_encode($nonce . $cipher);
-        } else {
-            $iv = random_bytes(12);
-            $tag = '';
-            $cipher = openssl_encrypt($old_binary_key, 'aes-256-gcm', $ephemeral_key, OPENSSL_RAW_DATA, $iv, $tag, '', 16);
-            if ($cipher === false) {
-                throw new \RuntimeException('Failed to seal transitional old vault key.');
-            }
-            $payload = 'gcm:' . base64_encode($iv . $tag . $cipher);
-        }
-
-        set_transient(self::OLD_KEY_BLOB, $payload, 45 * MINUTE_IN_SECONDS);
-        set_transient(self::EPHEMERAL_KEY_PREFIX . 'old', base64_encode($ephemeral_key), 45 * MINUTE_IN_SECONDS);
-    }
-
-    private static function retrieve_transitional_old_key(): string|false {
-        $payload = get_transient(self::OLD_KEY_BLOB);
-        $ephem_b64 = get_transient(self::EPHEMERAL_KEY_PREFIX . 'old');
-        if (!$payload || !$ephem_b64) {
-            return false;
-        }
-
-        $ephemeral_key = base64_decode($ephem_b64, true);
-        if (!$ephemeral_key || strlen($ephemeral_key) !== 32) {
-            return false;
-        }
-
-        if (str_starts_with($payload, 'sod:') && function_exists('sodium_crypto_secretbox_open')) {
-            $raw = base64_decode(substr($payload, 4), true);
-            $nonce_len = SODIUM_CRYPTO_SECRETBOX_NONCEBYTES;
-            if (!$raw || strlen($raw) < $nonce_len) {
-                return false;
-            }
-            $nonce = substr($raw, 0, $nonce_len);
-            $cipher = substr($raw, $nonce_len);
-            $decrypted = sodium_crypto_secretbox_open($cipher, $nonce, $ephemeral_key);
-            return $decrypted !== false ? $decrypted : false;
-        }
-
-        if (str_starts_with($payload, 'gcm:') && function_exists('openssl_decrypt')) {
-            $raw = base64_decode(substr($payload, 4), true);
-            if (!$raw || strlen($raw) < 28) {
-                return false;
-            }
-            $iv = substr($raw, 0, 12);
-            $tag = substr($raw, 12, 16);
-            $cipher = substr($raw, 28);
-            $decrypted = openssl_decrypt($cipher, 'aes-256-gcm', $ephemeral_key, OPENSSL_RAW_DATA, $iv, $tag);
-            return $decrypted !== false ? $decrypted : false;
-        }
-
-        return false;
-    }
-
-    private static function store_transitional_new_key(string $new_key): void {
-        $ephemeral_key = random_bytes(32);
-        $iv = random_bytes(12);
-        $tag = '';
-        $cipher = openssl_encrypt($new_key, 'aes-256-gcm', $ephemeral_key, OPENSSL_RAW_DATA, $iv, $tag, '', 16);
-        if ($cipher === false) {
-            throw new \RuntimeException('Failed to seal transitional new vault key.');
-        }
-        $payload = base64_encode($iv . $tag . $cipher);
-
-        set_transient(self::NEW_KEY_BLOB, $payload, 45 * MINUTE_IN_SECONDS);
-        set_transient(self::EPHEMERAL_KEY_PREFIX . 'new', base64_encode($ephemeral_key), 45 * MINUTE_IN_SECONDS);
-    }
-
-    private static function retrieve_transitional_new_key(): string|false {
-        $payload = get_transient(self::NEW_KEY_BLOB);
-        $ephem_b64 = get_transient(self::EPHEMERAL_KEY_PREFIX . 'new');
-        if (!$payload || !$ephem_b64) {
-            return false;
-        }
-
-        $ephemeral_key = base64_decode($ephem_b64, true);
-        $raw = base64_decode($payload, true);
-        if (!$ephemeral_key || !$raw || strlen($raw) < 28) {
-            return false;
-        }
-
-        $iv = substr($raw, 0, 12);
-        $tag = substr($raw, 12, 16);
-        $cipher = substr($raw, 28);
-        $decrypted = openssl_decrypt($cipher, 'aes-256-gcm', $ephemeral_key, OPENSSL_RAW_DATA, $iv, $tag);
-        return $decrypted !== false ? $decrypted : false;
-    }
-
-    private static function clear_transitional_keys(): void {
-        delete_transient(self::OLD_KEY_BLOB);
-        delete_transient(self::NEW_KEY_BLOB);
-        delete_transient(self::EPHEMERAL_KEY_PREFIX . 'old');
-        delete_transient(self::EPHEMERAL_KEY_PREFIX . 'new');
-    }
-
-    /**
-     * Return all setting keys that store SecretVault ciphertexts (static + dynamic discovery).
-     */
-    private static function get_rotatable_secret_fields(array $settings): array {
-        $fields = [
-            'gemini_api_key',
-            'openai_api_key',
-            'claude_api_key',
-            'deepseek_api_key',
-            'openrouter_api_key',
-            'mcp_token',
-            'cloudflare_api_token',
-            'cloudflare_zone_id',
-            'slack_webhook_url',
-            'discord_webhook_url',
-            'clickup_webhook_url',
-            'asana_webhook_url',
-            'generic_webhook_url',
-            'tamper_webhook_url',
-        ];
-
-        foreach ($settings as $k => $v) {
-            if (is_string($k) && is_string($v) && SecretVault::is_encrypted($v) && !in_array($k, $fields, true)) {
-                $fields[] = $k;
-            }
-        }
-
-        return $fields;
-    }
-
-    /**
-     * Test whether the first chunk of a V2 Chunked Streaming vault file decrypts with the specified key.
-     */
-    private static function is_chunked_vault_under_key(string $vault_path, string $binary_key): bool {
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
-        $fp = @fopen($vault_path, 'rb');
-        if (!$fp) {
-            return false;
-        }
-
-        // Seek past PHP guard header
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
-        $header_buffer = fread($fp, 4096);
-        $halt_marker = SecretVault::ARCHIVE_HEADER;
-        $halt_pos = strpos($header_buffer, $halt_marker);
-        if ($halt_pos !== 0) {
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Reject an invalid archive.
-            fclose($fp);
-            return false;
-        }
-
-        $payload_offset = $halt_pos + strlen($halt_marker);
-        while ($payload_offset < strlen($header_buffer) && ($header_buffer[$payload_offset] === "\r" || $header_buffer[$payload_offset] === "\n")) {
-            $payload_offset++;
-        }
-        fseek($fp, $payload_offset, SEEK_SET);
-
-        $format_line = fgets($fp, 4096);
-        if (!is_string($format_line) || !str_starts_with($format_line, '// WEBCARE_VAULT_FORMAT:V2_CHUNKED_GCM:')) {
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-            fclose($fp);
-            return false;
-        }
-
-        $json_str = trim(substr($format_line, strlen('// WEBCARE_VAULT_FORMAT:V2_CHUNKED_GCM:')));
-        $meta = json_decode($json_str, true);
-        if (!is_array($meta) || empty($meta)) {
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-            fclose($fp);
-            return false;
-        }
-
-        $total_chunks  = (int) ($meta['chunks'] ?? 0);
-        $expected_sha  = (string) ($meta['orig_sha256'] ?? '');
-        $expected_size = isset($meta['file_size']) ? (int) $meta['file_size'] : -1;
-        $chunk_size    = (int) ($meta['chunk_size'] ?? 2097152);
-
-        // Strict archive metadata schema and boundary validation (Finding 1.5)
-        if (
-            ($meta['format'] ?? '') !== \WebCareProScanner\Security\SecretVault::VAULT_FORMAT_CHUNKED
-            || $total_chunks < 1
-            || $total_chunks > 1000000
-            || $expected_size < 0
-            || $chunk_size < 1024
-            || $chunk_size > 10485760
-            || !preg_match('/^[a-f0-9]{64}$/i', $expected_sha)
-        ) {
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-            fclose($fp);
-            return false;
-        }
-
-        $raw_key = strlen($binary_key) === 64 && ctype_xdigit($binary_key)
-            ? (string) hex2bin($binary_key)
-            : (strlen($binary_key) === 32 ? $binary_key : hash('sha256', $binary_key, true));
-
-        $dec_h_ctx       = hash_init('sha256');
-        $dec_bytes_total = 0;
-
-        // Verify ALL chunks under key and stream plaintext hash (Finding 1.5)
-        for ($chunk_idx = 0; $chunk_idx < $total_chunks; $chunk_idx++) {
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
-            $len_buf = fread($fp, 4);
-            if ($len_buf === false || strlen($len_buf) < 4) {
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-                fclose($fp);
-                return false;
-            }
-
-            $cipher_len = unpack('N', $len_buf)[1];
-            if ($cipher_len < 0 || $cipher_len > ($chunk_size + 64)) {
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-                fclose($fp);
-                return false;
-            }
-
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
-            $iv  = fread($fp, 12);
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
-            $tag = fread($fp, 16);
-            if (strlen($iv) !== 12 || strlen($tag) !== 16) {
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-                fclose($fp);
-                return false;
-            }
-
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
-            $ciphertext = ($cipher_len > 0) ? fread($fp, $cipher_len) : '';
-            if (strlen($ciphertext) !== $cipher_len) {
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-                fclose($fp);
-                return false;
-            }
-
-            $plaintext = @openssl_decrypt($ciphertext, 'aes-256-gcm', $raw_key, OPENSSL_RAW_DATA, $iv, $tag, pack('N', $chunk_idx));
-            if ($plaintext === false) {
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-                fclose($fp);
-                return false;
-            }
-
-            hash_update($dec_h_ctx, $plaintext);
-            $dec_bytes_total += strlen($plaintext);
-        }
-
-        // Verify total decrypted bytes and plaintext hash (Finding 1.5)
-        if ($dec_bytes_total !== $expected_size) {
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-            fclose($fp);
-            return false;
-        }
-
-        $actual_sha = hash_final($dec_h_ctx);
-        if (!hash_equals($expected_sha, $actual_sha)) {
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-            fclose($fp);
-            return false;
-        }
-
-        // Verify no trailing data exists after the final declared chunk (Finding 1.5)
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
-        $trailing = fread($fp, 1);
-        if ($trailing !== '' && $trailing !== false) {
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-            fclose($fp);
-            return false;
-        }
-
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-        fclose($fp);
-        return true;
-    }
-
-    /**
-     * Re-encrypt quarantined files, remediation backups, and transaction snapshots under the new key.
-     * Supports both V2 Chunked Streaming AEAD (constant RAM) and legacy inline archives.
-     */
-    private static function rotate_encrypted_disk_archives(string $old_binary_key, string $new_binary_key): array {
-        $result = [
-            'rotated'              => 0,
-            'already_current'      => 0,
-            'failed'               => [],
-            'dir_synced'           => 0,
-            'dir_sync_failed'      => 0,
-            'dir_sync_unsupported' => 0,
-            'dir_sync_details'     => [],
-        ];
-        $upload_dir = wp_upload_dir();
-        $base_dir   = trailingslashit($upload_dir['basedir']);
-        $candidates = array_merge(
-            @glob($base_dir . 'webcare-quarantine/*.vault*') ?: [],
-            @glob($base_dir . 'webcare-pro-security/.vault/*.quarantine*') ?: [],
-            @glob($base_dir . 'webcare-pro-security/.backups/remediation/*.bak') ?: [],
-            @glob($base_dir . 'webcare-pro-security/.remediation/transactions/*/files/*.bak*') ?: []
-        );
-
-        $halt_marker = SecretVault::ARCHIVE_HEADER;
-        foreach ($candidates as $file_path) {
-            if (!is_file($file_path) || is_link($file_path)) {
-                continue;
-            }
-
-            // Inspect file format
-            $inspect = SecretVault::inspect_vault_file($file_path);
-            if ($inspect['format'] === SecretVault::VAULT_FORMAT_CHUNKED) {
-                // If already under new key, count as already current and record in dir_sync_details
-                if (self::is_chunked_vault_under_key($file_path, $new_binary_key)) {
-                    $result['already_current']++;
-                    $result['dir_sync_details'][basename($file_path)] = 'already_current';
-                    continue;
+            $journal = new RotationJournal(RotationInventory::root());
+            return $journal->run($operation === 'start', static function (array $job) use ($operation, $token, $journal): array {
+                if ($operation === 'status') {
+                    return self::summary($job);
                 }
 
-                $temp_dec   = $file_path . '.rot_dec_' . bin2hex(random_bytes(8));
-                $temp_reenc = $file_path . '.rot_enc_' . bin2hex(random_bytes(8));
-
-                $dec_res = SecretVault::decrypt_vault_to_file($file_path, $temp_dec, $old_binary_key);
-                if (empty($dec_res['success'])) {
-                    if (file_exists($temp_dec)) {
-                        wp_delete_file($temp_dec);
+                $actor = get_current_user_id();
+                if ($operation === 'preview' || $operation === 'start') {
+                    if (($job['phase'] ?? 'idle') !== 'idle' || RotationRecovery::needed($job)) {
+                        throw new \RuntimeException('changed');
                     }
-                    $result['failed'][] = 'archive:' . basename($file_path);
-                    continue;
+                    return self::begin($journal, $token, $operation === 'preview', $job['id'] ?? '');
                 }
-
-                $enc_res = SecretVault::encrypt_file_to_vault($temp_dec, $temp_reenc, $new_binary_key);
-                wp_delete_file($temp_dec);
-
-                if (empty($enc_res['success']) || !file_exists($temp_reenc) || filesize($temp_reenc) === 0) {
-                    if (file_exists($temp_reenc)) {
-                        wp_delete_file($temp_reenc);
-                    }
-                    $result['failed'][] = 'archive:' . basename($file_path);
-                    continue;
+                if (!$job || !hash_equals($job['id'], $token)) {
+                    throw new \RuntimeException('changed');
                 }
-
-                // Verify the newly encrypted archive is 100% decipherable under new key before replacing (Finding 1.3)
-                if (!self::is_chunked_vault_under_key($temp_reenc, $new_binary_key)) {
-                    wp_delete_file($temp_reenc);
-                    $result['failed'][] = 'archive:' . basename($file_path);
-                    continue;
+                if ($operation === 'recover') {
+                    RotationRecovery::restore($job);
+                    $journal->checkpoint($job);
+                    return self::summary($job);
                 }
-
-                // Atomically swap in re-encrypted vault archive (never destructive copy - Finding 1.3)
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- Atomic swap of rotated archive
-                if (!@rename($temp_reenc, $file_path)) {
-                    wp_delete_file($temp_reenc);
-                    $result['failed'][] = 'archive:' . basename($file_path);
-                    continue;
+                if ($job['phase'] === 'idle' || RotationRecovery::needed($job)) {
+                    throw new \RuntimeException('changed');
                 }
-
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-                @chmod($file_path, 0600);
-                $dir_synced   = SecretVault::sync_directory_metadata(dirname($file_path));
-                $archive_name = basename($file_path);
-                if ($dir_synced === true) {
-                    $result['dir_synced']++;
-                    $result['dir_sync_details'][$archive_name] = 'synced';
-                } elseif ($dir_synced === false) {
-                    $result['dir_sync_failed']++;
-                    $result['dir_sync_details'][$archive_name] = 'failed';
+                if ($operation === 'claim') {
+                    $job['actor'] = $actor;
+                } elseif ($actor !== $job['actor']) {
+                    throw new \RuntimeException('permission');
+                } elseif ($operation === 'rollback') {
+                    self::rollback($job);
+                } elseif ($operation === 'finish' && in_array($job['phase'], self::COMPLETE, true)) {
+                    self::finish($job);
+                } elseif ($operation === 'step') {
+                    self::advance($journal, $job);
                 } else {
-                    $result['dir_sync_unsupported']++;
-                    $result['dir_sync_details'][$archive_name] = 'unsupported';
-                }
-                $result['rotated']++;
-                continue;
-            }
-
-            // Fallback for inline AEAD and legacy archives (<20MB)
-            $size = (int) @filesize($file_path);
-            if ($size <= 0 || $size > 20971520) {
-                continue;
-            }
-            $raw = @file_get_contents($file_path);
-            if ($raw === false) {
-                continue;
-            }
-            $pos = strpos($raw, $halt_marker);
-            if ($pos === false) {
-                continue;
-            }
-            $split_pos = $pos + strlen($halt_marker);
-            while ($split_pos < strlen($raw) && ($raw[$split_pos] === "\r" || $raw[$split_pos] === "\n")) {
-                $split_pos++;
-            }
-            $header  = substr($raw, 0, $split_pos);
-            $payload = substr($raw, $split_pos);
-
-            // Strip format prefix if present (V2_INLINE_AEAD support - Finding 1.3)
-            $format_prefix = '';
-            if (str_starts_with($payload, '// WEBCARE_VAULT_FORMAT:V2_INLINE_AEAD')) {
-                $nl_pos = strpos($payload, "\n");
-                if ($nl_pos !== false) {
-                    $format_prefix = substr($payload, 0, $nl_pos + 1);
-                    $payload = ltrim(substr($payload, $nl_pos + 1), "\r\n");
-                }
-            }
-
-            if (!SecretVault::is_encrypted($payload)) {
-                continue;
-            }
-            if (self::is_under_key($payload, $new_binary_key)) {
-                $result['already_current']++;
-                $result['dir_sync_details'][basename($file_path)] = 'already_current';
-                continue;
-            }
-
-            $plain = SecretVault::decrypt_with_key($payload, $old_binary_key);
-            if ($plain === false) {
-                $result['failed'][] = 'archive:' . basename($file_path);
-                continue;
-            }
-
-            try {
-                $reencrypted = SecretVault::rotate_record($payload, $old_binary_key, $new_binary_key);
-
-                // In-memory read-back verification under new key before touching disk
-                $verified_plain = SecretVault::decrypt_with_key($reencrypted, $new_binary_key);
-                if ($verified_plain === false || !hash_equals(hash('sha256', $plain), hash('sha256', $verified_plain))) {
-                    $result['failed'][] = 'archive:' . basename($file_path);
-                    continue;
+                    throw new \RuntimeException('operation');
                 }
 
-                $temp_file   = $file_path . '.rot_' . bin2hex(random_bytes(8));
-                $new_content = $header . $format_prefix . $reencrypted;
-
-                // Exclusive file creation ('xb') guarantees no symlink following or pre-existing file collision
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
-                $fp = @fopen($temp_file, 'xb');
-                $written_ok = false;
-                if ($fp !== false) {
-                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-                    @chmod($temp_file, 0600);
-                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                    $written = @fwrite($fp, $new_content);
-                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fflush
-                    $flush_ok = @fflush($fp);
-                    $sync_ok  = true;
-                    if (function_exists('fsync')) {
-                        $sync_ok = @fsync($fp);
-                    }
-                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-                    @fclose($fp);
-                    $written_ok = ($written === strlen($new_content) && $flush_ok !== false && $sync_ok !== false);
-                }
-
-                if ($written_ok) {
-                    // On-disk read-back verification from written temporary file before atomic rename
-                    $disk_content = @file_get_contents($temp_file);
-                    if ($disk_content !== false) {
-                        $disk_payload = substr($disk_content, $split_pos);
-                        if ($format_prefix !== '' && str_starts_with($disk_payload, $format_prefix)) {
-                            $disk_payload = substr($disk_payload, strlen($format_prefix));
-                        }
-                        $disk_plain = SecretVault::decrypt_with_key(trim($disk_payload), $new_binary_key);
-                        if ($disk_plain !== false && hash_equals(hash('sha256', $plain), hash('sha256', $disk_plain))) {
-                            // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
-                            if (@rename($temp_file, $file_path)) {
-                                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-                                @chmod($file_path, 0600);
-                                $dir_synced   = SecretVault::sync_directory_metadata(dirname($file_path));
-                                $archive_name = basename($file_path);
-                                if ($dir_synced === true) {
-                                    $result['dir_synced']++;
-                                    $result['dir_sync_details'][$archive_name] = 'synced';
-                                } elseif ($dir_synced === false) {
-                                    $result['dir_sync_failed']++;
-                                    $result['dir_sync_details'][$archive_name] = 'failed';
-                                } else {
-                                    $result['dir_sync_unsupported']++;
-                                    $result['dir_sync_details'][$archive_name] = 'unsupported';
-                                }
-                                $result['rotated']++;
-                                continue;
-                            }
-                        }
-                    }
-                }
-                if (file_exists($temp_file)) {
-                    wp_delete_file($temp_file);
-                }
-                $result['failed'][] = 'archive:' . basename($file_path);
-            } catch (\Throwable $e) {
-                if (isset($temp_file) && file_exists($temp_file)) {
-                    wp_delete_file($temp_file);
-                }
-                $result['failed'][] = 'archive:' . basename($file_path);
-            }
+                $journal->checkpoint($job);
+                return self::summary($job);
+            });
+        } catch (\Throwable $error) {
+            return self::failure($error instanceof \OverflowException ? 'capacity' : $error->getMessage());
         }
-
-        return $result;
     }
 
-    /**
-     * Create isolated single-row serialized backup of all encrypted settings.
-     */
-    private static function create_backup(string $backup_id): array|\WP_Error {
-        $settings = get_option(\WebCareProScanner\System\SettingsManager::OPTION_KEY, []);
-        $backup_data = [];
-        $count = 0;
-
-        foreach ($settings as $k => $v) {
-            if (is_string($v) && SecretVault::is_encrypted($v)) {
-                $backup_data[$k] = $v;
-                $count++;
+    /** Token binds the exact file set, encrypted credential projection, keyring, owner and previous receipt. */
+    private static function begin(RotationJournal $journal, string $token, bool $preview, string $last): array {
+        $original = VaultKeyring::snapshot();
+        $before = VaultCredentials::read();
+        VaultCredentials::verify($before);
+        $files = RotationInventory::collect($journal->root);
+        $bytes = 0;
+        $largest = 0;
+        $groups = [];
+        foreach ($files as $name => $item) {
+            $bytes += $item['size'];
+            $largest = max($largest, $item['size']);
+            $group = explode('/', $name, 2)[0];
+            $groups[$group] = ($groups[$group] ?? 0) + 1;
+        }
+        $required = $bytes * 2 + $largest + 16777216;
+        $free = @disk_free_space($journal->root);
+        if ($free === false || $free < $required) {
+            throw new \RuntimeException('space');
+        }
+        $totals = [
+            'credentials' => VaultCredentials::count($before), 'archives' => count($files),
+            'bytes' => $bytes, 'groups' => $groups, 'required_bytes' => $required,
+        ];
+        $actor = get_current_user_id();
+        $identity = hash('sha256', json_encode(
+            [$actor, $journal->root, $last, $original, $before, $files],
+            JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES
+        ));
+        $key = hash_hkdf('sha256', SecretVault::get_key(), 32, 'webcare-pro-security:vault:preview');
+        $window = intdiv(time(), 300);
+        $proof = static fn(int $slot): string => hash_hmac('sha256', $identity . '/' . $slot, $key);
+        if ($preview) {
+            if (VaultKeyring::sequence() >= VaultKeyring::MAX_KEYS - 1) {
+                throw new \RuntimeException('capacity');
             }
+            return ['phase' => 'preview', 'token' => $proof($window), 'totals' => $totals];
+        }
+        if (!hash_equals($proof($window), $token) && !hash_equals($proof($window - 1), $token)) {
+            throw new \RuntimeException('stale');
         }
 
-        $saved = update_option($backup_id, [
-            'created_at' => time(),
-            'records'    => $backup_data,
-        ], false);
-
-        if (!$saved && !get_option($backup_id)) {
-            return new \WP_Error('backup_failed', 'Failed to create pre-rotation backup snapshot.');
-        }
-
-        return ['count' => $count];
+        $keys = VaultKeyring::prepare($original);
+        $job = $keys + [
+            'id' => bin2hex(random_bytes(16)), 'phase' => 'staging', 'actor' => $actor, 'started' => time(),
+            'original' => $original, 'before' => $before, 'files' => $files, 'cursor' => 0, 'totals' => $totals,
+            'after' => VaultCredentials::rekey($before, VaultKeyring::key(null, $keys['candidate'])),
+        ];
+        $journal->checkpoint($job);
+        return self::summary($job);
     }
 
-    /**
-     * Restore encrypted settings from pre-rotation backup snapshot.
-     */
-    private static function restore_backup(string $backup_id): int|\WP_Error {
-        $backup = get_option($backup_id);
-        if (!$backup || !isset($backup['records']) || !is_array($backup['records'])) {
-            return new \WP_Error('invalid_backup', 'Backup record is missing or corrupted.');
+    /** A bounded allowlist is the only public result. No file names, ciphertext or account identifiers. */
+    private static function summary(array $job): array {
+        $needs_recovery = RotationRecovery::needed($job);
+        $phase = $job['phase'] ?? 'idle';
+        return [
+            'phase' => $phase, 'job' => $job['id'] ?? '', 'needs_recovery' => $needs_recovery,
+            'generation' => $needs_recovery ? null : VaultKeyring::sequence(),
+            'owned' => $phase === 'idle' || $job['actor'] === get_current_user_id(),
+            'source' => (getenv('WEBCARE_VAULT_KEY') || (defined('WEBCARE_VAULT_KEY') && WEBCARE_VAULT_KEY))
+                ? 'dedicated' : 'wordpress',
+            'cursor' => $job['cursor'] ?? 0, 'totals' => $job['totals'] ?? null,
+            'result' => $job['result'] ?? '', 'checked' => $job['checked'] ?? null,
+            'started' => $job['started'] ?? null,
+        ];
+    }
+
+    private static function move(array &$job, string $phase): void {
+        $job['phase'] = $phase;
+        $job['cursor'] = 0;
+    }
+
+    private static function advance(RotationJournal $journal, array &$job): void {
+        $phase = $job['phase'];
+        if ($phase === 'committing') {
+            self::commit($journal, $job);
+        } elseif ($phase === 'reverting') {
+            self::revert($job);
+        } elseif ($phase === 'cleaning') {
+            self::clean($journal, $job);
+        } elseif (in_array($phase, ['staging', 'publishing', 'checking', 'undoing', 'checking_undo'], true)) {
+            self::archive($journal, $job);
+        } else {
+            throw new \RuntimeException('operation');
         }
+    }
 
-        $settings = get_option(\WebCareProScanner\System\SettingsManager::OPTION_KEY, []);
-        $restored = 0;
-
-        foreach ($backup['records'] as $k => $v) {
-            $settings[$k] = $v;
-            $restored++;
+    private static function archive(RotationJournal $journal, array &$job): void {
+        $phase = $job['phase'];
+        $position = $job['cursor'];
+        $name = array_keys($job['files'])[$position] ?? '';
+        $new_key = VaultKeyring::key(null, $job['candidate']);
+        if ($name !== '') {
+            $item = $job['files'][$name];
+            $base = $journal->base($job, $position);
+            $path = RotationInventory::path($journal->root, $name);
+            if ($phase === 'staging') {
+                $job['files'][$name]['after'] = RotationFile::stage($journal->root, $name, $item, $base, $new_key);
+            } elseif ($phase === 'publishing' || $phase === 'undoing') {
+                $undo = $phase === 'undoing';
+                $from = $undo ? 'after' : 'before';
+                $to = $undo ? 'before' : 'after';
+                $digest = RotationFile::digest($path);
+                if ($digest !== $item[$to]) {
+                    if ($digest !== $item[$from] || RotationFile::digest($base . '.before') !== $item['before']) {
+                        throw new \RuntimeException('changed');
+                    }
+                    $copy = $base . '.' . $to;
+                    RotationFile::verify($copy, $name, $undo ? null : $new_key);
+                    RotationFile::write($path, '', $copy, $digest, $item[$to]);
+                }
+            } else {
+                $undo = $phase === 'checking_undo';
+                if (RotationFile::digest($path) !== $item[$undo ? 'before' : 'after']) {
+                    throw new \RuntimeException('changed');
+                }
+                RotationFile::verify($path, $name, $undo ? null : $new_key);
+            }
+            ++$job['cursor'];
         }
+        if ($job['cursor'] < count($job['files'])) {
+            return;
+        }
+        switch ($phase) {
+            case 'staging':
+                self::move($job, 'committing');
+                break;
+            case 'publishing':
+                self::move($job, 'checking');
+                break;
+            case 'undoing':
+                self::move($job, 'reverting');
+                break;
+            default:
+                self::verify($journal, $job, $phase === 'checking_undo');
+        }
+    }
 
-        update_option(\WebCareProScanner\System\SettingsManager::OPTION_KEY, $settings, false);
-        return $restored;
+    private static function compare(RotationJournal $journal, array $job, string $side, bool $allow_new = false): void {
+        $live = RotationInventory::collect($journal->root);
+        if (!$allow_new && count($live) !== count($job['files'])) {
+            throw new \RuntimeException('changed');
+        }
+        foreach ($job['files'] as $name => $item) {
+            if (($live[$name]['before'] ?? '') !== $item[$side]) {
+                throw new \RuntimeException('changed');
+            }
+        }
+    }
+
+    /** The committing checkpoint already exists. A lost HTTP response cannot repeat the SQL write. */
+    private static function commit(RotationJournal $journal, array &$job): void {
+        if (VaultKeyring::snapshot() === $job['original']) {
+            self::compare($journal, $job, 'before');
+            $index = 0;
+            foreach ($job['files'] as $item) {
+                $base = $journal->base($job, $index++);
+                if (RotationFile::digest($base . '.before') !== $item['before']
+                    || RotationFile::digest($base . '.after') !== $item['after']) {
+                    throw new \RuntimeException('changed');
+                }
+            }
+            if (!SettingsManager::publish_vault_rotation($job['original'], $job['candidate'], $job['before'], $job['after'])) {
+                throw new \RuntimeException('publish');
+            }
+        }
+        if (VaultKeyring::snapshot() !== $job['candidate'] || VaultCredentials::read() !== $job['after']) {
+            throw new \RuntimeException('changed');
+        }
+        VaultCredentials::verify($job['after'], VaultKeyring::key());
+        self::move($job, 'publishing');
+    }
+
+    private static function rollback(array &$job): void {
+        if (!in_array($job['phase'], ['staging', 'committing', 'publishing', 'checking', 'verified'], true)) {
+            throw new \RuntimeException('operation');
+        }
+        if (VaultKeyring::snapshot() === $job['original']) {
+            // Publication never began. A changed source must not prevent cancellation.
+            self::move($job, 'cancelled');
+            return;
+        }
+        if (VaultKeyring::snapshot() !== $job['candidate']) {
+            throw new \RuntimeException('changed');
+        }
+        unset($job['checked']);
+        self::move($job, 'undoing');
+    }
+
+    /** Restore unchanged credentials byte for byte, keeping subsequent owner edits intact. */
+    private static function revert(array &$job): void {
+        if (VaultKeyring::snapshot() === $job['candidate']) {
+            $current = VaultCredentials::read();
+            $restored = $current;
+            foreach ($current as $name => $value) {
+                if (is_array($value)) {
+                    foreach ($value as $field => $cipher) {
+                        if ($cipher === ($job['after'][$name][$field] ?? null)) {
+                            $restored[$name][$field] = $job['before'][$name][$field];
+                        }
+                    }
+                } elseif ($value === ($job['after'][$name] ?? null)) {
+                    $restored[$name] = $job['before'][$name];
+                }
+            }
+            VaultCredentials::verify($restored, null, $job['recovery']);
+            if (!SettingsManager::publish_vault_rotation($job['candidate'], $job['recovery'], $current, $restored)) {
+                throw new \RuntimeException('publish');
+            }
+        }
+        if (VaultKeyring::snapshot() !== $job['recovery']) {
+            throw new \RuntimeException('changed');
+        }
+        self::move($job, 'checking_undo');
+    }
+
+    /** Only after reopening every live target and re-reading the complete inventory may we say verified. */
+    private static function verify(RotationJournal $journal, array &$job, bool $undo): void {
+        self::compare($journal, $job, $undo ? 'before' : 'after', $undo);
+        $live = VaultCredentials::read();
+        if (VaultKeyring::snapshot() !== $job[$undo ? 'recovery' : 'candidate'] || (!$undo && $live !== $job['after'])) {
+            throw new \RuntimeException('changed');
+        }
+        if ($undo) {
+            foreach ($live as $name => $value) {
+                foreach ((array) $value as $field => $cipher) {
+                    if ($cipher === (((array) ($job['after'][$name] ?? []))[$field] ?? null)) {
+                        throw new \RuntimeException('changed');
+                    }
+                }
+            }
+        }
+        VaultCredentials::verify($live, $undo ? null : VaultKeyring::key());
+        $probe = bin2hex(random_bytes(32));
+        $cipher = SecretVault::encrypt($probe);
+        if (SecretVault::decrypt_required($cipher) !== $probe
+            || SecretVault::decrypt_with_key($cipher, VaultKeyring::key(null, $job[$undo ? 'original' : 'candidate'])) !== $probe) {
+            throw new \RuntimeException('integrity');
+        }
+        $job['checked'] = time();
+        $job['phase'] = $undo ? 'rolled_back' : 'verified';
+    }
+
+    private static function finish(array &$job): void {
+        $job['ring'] = VaultKeyring::snapshot();
+        if ($job['phase'] !== 'cancelled') {
+            VaultCredentials::verify(VaultCredentials::read());
+        }
+        $job['result'] = $job['phase'];
+        self::move($job, 'cleaning');
+    }
+
+    private static function clean(RotationJournal $journal, array &$job): void {
+        $count = count($job['files']);
+        for ($i = 0; $i < 12 && $job['cursor'] < $count; ++$i) {
+            $journal->release($job, $job['cursor']++);
+        }
+        if ($job['cursor'] === $count) {
+            if (SecretVault::sync_directory_metadata($journal->directory) !== true) {
+                throw new \RuntimeException('storage');
+            }
+            $job = array_intersect_key($job, array_flip(['id', 'started', 'checked', 'totals', 'result', 'ring']));
+            self::move($job, 'idle');
+        }
+    }
+
+    /** Never return raw exceptions from storage, SQL, archive processing or the provider environment. */
+    private static function failure(string $reason): \WP_Error {
+        $messages = [
+            'permission' => __('Use the administrator who started this job, or take over the job as another administrator.', 'webcare-pro-security'),
+            'operation' => __('This action is unavailable at the current step. Refresh the vault status.', 'webcare-pro-security'),
+            'key' => __('Keep the original server secret or WordPress salts available before rotating vault data.', 'webcare-pro-security'),
+            'journal' => __('Cannot read the saved recovery record. Check the original server secret and private store. Restore a matching backup before continuing.', 'webcare-pro-security'),
+            'stale' => __('This preview expired or its contents changed. Preview again before starting.', 'webcare-pro-security'),
+            'changed' => __('The vault changed. Refresh status and pause other repairs or credential edits. Retry with the matching copies or undo the job.', 'webcare-pro-security'),
+            'storage' => __('Check that the vault is outside public folders and its owner can read, write and sync private files.', 'webcare-pro-security'),
+            'missing' => __('A saved recovery copy is missing. Restore the matching private files and retry.', 'webcare-pro-security'),
+            'unknown' => __('An unrecognized file is in a protected archive folder. Check the private store before continuing.', 'webcare-pro-security'),
+            'editing' => __('A repair is in progress. Finish or undo it before continuing.', 'webcare-pro-security'),
+            'space' => __('There is too little verified free space for recovery copies. Free space and retry.', 'webcare-pro-security'),
+            'memory' => __('There is too little memory for this step. Retry in a fresh process with more memory.', 'webcare-pro-security'),
+            'capacity' => __('The local rotation limit was reached. Review the archive size, count and generation limit before continuing.', 'webcare-pro-security'),
+            'publish' => __('Could not confirm the settings transaction. Check database access and refresh status before retrying.', 'webcare-pro-security'),
+            'busy' => __('Another vault request is running. Wait for it to finish and refresh status.', 'webcare-pro-security'),
+            'integrity' => __('Could not verify all protected data. Check the original secret and private backup before retrying or undoing.', 'webcare-pro-security'),
+        ];
+        $code = isset($messages[$reason]) ? $reason : 'integrity';
+        $status = match ($code) {
+            'permission' => 403,
+            'operation' => 400,
+            'busy' => 423,
+            default => 409,
+        };
+        return new \WP_Error('vault_' . $code, $messages[$code], ['status' => $status]);
     }
 }

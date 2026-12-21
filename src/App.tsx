@@ -1,6 +1,12 @@
-import { historyStatus, reportCoverage, scanProgress } from './scanProgress';
-import { buildAdminUrl } from './utils/routeRegistry';
-import { apiRequest, type RescueStatus } from './utils/api';
+import { AccountFindingActions } from './components/AccountFindingActions';
+import { reportLink } from './utils/scanScope';
+import { historyStatus, scanOutcome, scanProgress } from './scanProgress';
+import { useScannerReport } from './hooks/useScannerReport';
+import { startScan } from './utils/startScan';
+import { buildAdminUrl, navigateToRoute } from './utils/routeRegistry';
+import { apiRequest } from './utils/api';
+import { useSiteStatus } from './hooks/useSiteStatus';
+import { useScanObserver } from './hooks/useScanObserver';
 import { isReviewOnly } from './utils/scanRisk';
 import { reinstallGuidance } from './utils/reinstallGuidance';
 import { Fragment, useState, useEffect, useRef, useMemo, Component } from '@wordpress/element';
@@ -86,13 +92,11 @@ import {
   WrapText,
   Wrench
 } from 'lucide-react';
-import MegaMenuModal from './components/MegaMenuModal';
+import { OwnerNavigation } from './components/OwnerNavigation';
 import { RescueAssistantModal } from './components/RescueAssistantModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { InlineConfirmPopover } from './components/InlineConfirmPopover';
 import VisualDiffModal from './VisualDiffModal';
-import ExportResultsDropdown from './ExportResultsDropdown';
-import WebCareBrandLogo from './components/WebCareBrandLogo';
 import { WhitelistModal } from './components/WhitelistModal';
 import AiForensicReportView from './components/AiForensicReportView';
 import WelcomeModal from './components/WelcomeModal';
@@ -104,9 +108,10 @@ import { ContextualSubNav } from './components/ContextualSubNav';
 import { WebCareAnimatedLogo } from './components/WebCareAnimatedLogo';
 import { applyWebCareTheme, getWebCareTheme } from './utils/theme';
 import { toast } from './utils/dialog';
-import { normalizeScanLogDetail } from './utils/scanDetailHelpers';
 import { lazyPanel } from './components/ui/lazyPanel';
 
+const AccountFindingReview = lazyPanel(async () => (await import('./components/AccountFindingReview')).default);
+const DatabaseFindingReview = lazyPanel(async () => (await import('./components/DatabaseFindingReview')).default);
 const AboutServicesPage = lazyPanel(async () => (await import('./AboutServicesPage')).default);
 const VulnerabilitiesPage = lazyPanel(async () => (await import('./VulnerabilitiesPage')).default);
 const SettingsPage = lazyPanel(async () => (await import('./SettingsPage')).default);
@@ -124,28 +129,6 @@ const ForensicsPage = lazyPanel(async () => (await import('./ForensicsPage')).Fo
 const ActivityLogsPage = lazyPanel(async () => (await import('./ActivityLogs/ActivityLogsPage')).ActivityLogsPage);
 const SecurityScannerPage = lazyPanel(async () => (await import('./SecurityScannerPage')).SecurityScannerPage);
 const DashboardOverview = lazyPanel(async () => (await import('./components/DashboardOverview')).DashboardOverview);
-
-interface ScanDiagnostics {
-  duration_seconds: number;
-  duration_ms?: number;
-  duration_formatted: string;
-  peak_memory_mb: number;
-  peak_memory_fmt: string;
-  memory_limit_raw: string;
-  memory_percent: number;
-  scanned_files: number;
-  total_files: number;
-  files_per_second: number;
-  cpu_load?: {
-    '1m': number;
-    '5m': number;
-    '15m': number;
-  } | null;
-  php_version: string;
-  php_sapi: string;
-  server_os: string;
-  engines_active: number;
-}
 
 interface LiveScanTelemetry {
   memory_mb?: number;
@@ -186,26 +169,6 @@ const formatEtaRemaining = (seconds?: number | null): string => {
   const rem = Math.round(seconds % 60);
   return `~${mins}m ${rem}s remaining`;
 };
-
-interface ScanData {
-  coverage?: ReturnType<typeof reportCoverage>;
-  id: number;
-  status: string;
-  scan_target?: string;
-  trigger_type?: 'manual' | 'scheduled' | string;
-  scanned_files: number;
-  total_files: number;
-  issues_found: number;
-  risk_score: number;
-  duration?: number;
-  duration_ms?: number;
-  duration_formatted?: string;
-  created_at: string;
-  started_at?: string;
-  completed_at?: string;
-  diagnostics?: ScanDiagnostics;
-}
-
 
 export interface IssueData {
   id: number;
@@ -293,7 +256,6 @@ export interface IssueData {
   column_name?: string | null;
   row_id?: number | null;
   is_log_table?: boolean;
-  db_row?: Record<string, any> | null;
   db_primary_key?: string | null;
   is_file?: boolean;
   is_dir?: boolean;
@@ -454,41 +416,6 @@ interface PostViewerData {
   modified?: string;
 }
 
-interface ScannedFileInfo {
-  id: number;
-  scan_id: number;
-  file_path: string;
-  file_size: number;
-  status: 'clean' | 'threat';
-  scanned_at: string;
-}
-
-interface QuarantineRecord {
-  id: number;
-  scan_id?: number;
-  issue_id?: number;
-  original_path: string;
-  quarantine_filename: string;
-  sha256: string;
-  file_size: number;
-  status: 'quarantined' | 'restored';
-  quarantined_at: string;
-  restored_at?: string;
-}
-
-interface RiskSummary {
-  score: number;
-  level: string;
-  counts: {
-    critical: number;
-    high: number;
-    medium: number;
-    low: number;
-    info: number;
-  };
-  total: number;
-}
-
 interface BackupItem {
   filename: string;
   size_mb: number;
@@ -559,7 +486,6 @@ interface ServerInfoData {
 }
 
 export type UserRemediation = 'assign_default_role' | 'strip_capabilities' | 'delete_user' | 'reassign_orphaned_posts';
-export type RowRemediation = 'delete_row' | 'cleanse_field';
 export type CommentAction = 'trash' | 'spam' | 'delete';
 
 export type NavTab =
@@ -842,7 +768,7 @@ export const getScanTargetInfo = (target?: string): ScanTargetInfo => {
     user_security: {
       name: 'Targeted: User Accounts, Roles & Capability Auditor',
       shortName: 'Targeted: User Accounts',
-      desc: 'Inspection of rogue administrator privileges, ghost users, and weak credentials.'
+      desc: 'Review administrator privileges, account roles and public display names.'
     },
     outdated_software: {
       name: 'Targeted: Outdated Software & Vulnerability Audit',
@@ -1517,7 +1443,6 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
   const logoPngUrl = localizedSettings.logoPngUrl || (localizedSettings.assetsUrl ? `${localizedSettings.assetsUrl}logo.png` : '');
   const logo3dUrl = localizedSettings.logo3dUrl || (localizedSettings.assetsUrl ? `${localizedSettings.assetsUrl}webcare-original-logo-3d.jpg` : '');
   const emblem3dUrl = localizedSettings.emblem3dUrl || logoPngUrl || (localizedSettings.assetsUrl ? `${localizedSettings.assetsUrl}logo.png` : '');
-  const pluginVersion = localizedSettings.version || '1.20.0';
 
   const getInitialNavTab = (): NavTab => {
     try {
@@ -1557,11 +1482,8 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
   const [themeMode, setThemeMode] = useState<'dark' | 'light'>(() => getWebCareTheme());
 
   // Two-Mode UX Architecture: Simple Mode (Default for Site Owners) vs. Developer Mode
-  const { mode: workspaceMode, isSimpleMode, isDeveloperMode, setMode: setWorkspaceMode } = useWorkspaceMode();
-
-  const toggleWorkspaceMode = () => {
-    setWorkspaceMode(isDeveloperMode ? 'simple' : 'developer');
-  };
+  const { isSimpleMode } = useWorkspaceMode();
+  const [showTargeted, setShowTargeted] = useState(false);
 
   const [rescueModalOpen, setRescueModalOpen] = useState<boolean>(() => {
     try {
@@ -1570,23 +1492,18 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
       return false;
     }
   });
-  const [rescuePaused, setRescuePaused] = useState<boolean>(false);
-  const [dailyStory, setDailyStory] = useState<any>(null);
-
   useEffect(() => {
-    let active = true;
-    apiRequest<RescueStatus>({ path: '/webcare-pro-security/v1/rescue/status', method: 'GET' })
-      .then((res) => {
-        if (!active || !res?.success) return;
-        setDailyStory(res.daily_story || null);
-        setRescuePaused(Boolean(res.pause_status?.paused));
-      })
-      .catch(() => {});
+    const sync = () => {
+      setRescueModalOpen(new URLSearchParams(window.location.search).get('rescue') === '1');
+      if (new URLSearchParams(window.location.search).get('tab') !== 'targeted') setShowTargeted(false);
+    };
+    window.addEventListener('popstate',sync);
+    window.addEventListener('webcare:route-change',sync);
     return () => {
-      active = false;
+      window.removeEventListener('popstate',sync);
+      window.removeEventListener('webcare:route-change',sync);
     };
   }, []);
-
   useEffect(() => {
     applyWebCareTheme(themeMode);
 
@@ -1610,6 +1527,8 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
 
   const [navTab, setNavTab] = useState<NavTab>(getInitialNavTab);
   const [containmentActive, setContainmentActive] = useState<boolean>(false);
+  const overview = useSiteStatus(navTab === 'dashboard');
+  const onScanner = navTab === 'scan' || navTab === 'targeted';
   const [initialFimFile, setInitialFimFile] = useState<string | null>(null);
   const [initialSettingsSubTab, setInitialSettingsSubTab] = useState<'containment' | 'schedule' | 'email' | 'webhooks' | 'cloudflare' | 'headers' | 'ai' | 'mcp' | 'performance' | 'import_export' | 'cleanup' | 'support' | undefined>(() => {
     try {
@@ -1714,7 +1633,6 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
     return undefined;
   });
 
-  const [megaMenuOpen, setMegaMenuOpen] = useState<boolean>(false);
 
   // Global In-App Toast Notification State
   const [globalToast, setGlobalToast] = useState<{
@@ -1782,21 +1700,6 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
     });
   };
 
-  useEffect(() => {
-    const handleGlobalKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        // Only toggle if not actively typing inside an input/textarea
-        const target = e.target as HTMLElement;
-        const isInput = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
-        if (!isInput) {
-          e.preventDefault();
-          setMegaMenuOpen((prev) => !prev);
-        }
-      }
-    };
-    window.addEventListener('keydown', handleGlobalKey);
-    return () => window.removeEventListener('keydown', handleGlobalKey);
-  }, []);
 
   // Synchronize browser URL bar and WordPress sidebar active menu on tab switch
   const handleNavTabChange = (
@@ -1804,30 +1707,6 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
     subTab?: string,
     nestedSubTab?: string
   ) => {
-    // If staying on the Executive SOC Dashboard
-    if (newTab === 'dashboard') {
-      const url = new URL(window.location.href);
-      if (url.searchParams.get('page') !== 'webcare-pro-security') {
-        window.location.href = 'admin.php?page=webcare-pro-security';
-      } else {
-        setNavTab('dashboard');
-      }
-      return;
-    }
-
-    // Stay on the Scanner page when clicking "Scan Logs & History" from webcare-pro-scanner
-    if (newTab === 'logs') {
-      const url = new URL(window.location.href);
-      if (url.searchParams.get('page') === 'webcare-pro-scanner') {
-        setNavTab('logs');
-        url.searchParams.set('tab', 'scans');
-        url.searchParams.delete('subtab');
-        window.history.pushState({ tab: 'scans' }, '', url.toString());
-        return;
-      }
-    }
-
-    // Direct decoupled page navigation map strictly targeting canonical pillars
     const pageMap: Record<string, string> = {
       scan: 'webcare-pro-scanner&tab=malware',
       targeted: 'webcare-pro-scanner&tab=targeted',
@@ -1853,23 +1732,10 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
       wizard: 'webcare-pro-setup',
     };
 
-    let target = pageMap[newTab] || TAB_TO_PAGE[newTab] || ('webcare-pro-security&tab=' + newTab);
-    if (subTab) {
-      const canonicalSub = (subTab === 'rules' || subTab === 'waf-rules') ? 'rules' : (subTab === 'custom_rules' || subTab === 'rule-builder' || subTab === 'custom-rules' || subTab === 'custom-waf-rules') ? 'custom-rules' : (subTab === 'caf' || subTab === 'adaptive') ? 'adaptive' : (subTab === 'behavioral' || subTab === 'bots') ? 'bots' : (subTab === 'ai_defense' || subTab === 'ai-defense') ? 'ai-defense' : (subTab === 'supply_chain' || subTab === 'supply-chain') ? 'supply-chain' : (subTab === 'server_sec' || subTab === 'server') ? 'server' : (subTab === 'stream' || subTab === 'traffic') ? 'traffic' : subTab;
-      if (target.includes('&tab=')) {
-        target = target.replace(/&tab=[^&]*/, '&tab=' + canonicalSub);
-      } else {
-        target += '&tab=' + canonicalSub;
-      }
-    }
-    if (nestedSubTab) {
-      if (target.includes('&section=')) {
-        target = target.replace(/&section=[^&]*/, '&section=' + nestedSubTab);
-      } else {
-        target += '&section=' + nestedSubTab;
-      }
-    }
-    window.location.href = 'admin.php?page=' + target;
+    const target = new URLSearchParams('page=' + (pageMap[newTab] || TAB_TO_PAGE[newTab] || 'webcare-pro-security'));
+    const page = target.get('page') || 'webcare-pro-security';
+    const child = newTab === 'fim' && subTab ? (subTab === 'fim' ? 'checksums' : subTab) : nestedSubTab;
+    navigateToRoute(page, (newTab === 'fim' ? '' : subTab) || target.get('tab') || '', child);
   };
 
   // Listen to browser back/forward buttons
@@ -1919,23 +1785,19 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
         setInitialSettingsSubTab(tabParam as any);
       }
 
-      if (matched === 'logs') {
-        const scanResultId = urlParams.get('scanresults');
-        if (scanResultId) {
-          loadScanLogDetail(parseInt(scanResultId, 10), false);
-        } else {
-          scanDetailRequestSeqRef.current += 1;
-          setSelectedScanDetail(null);
-        }
-      }
     };
 
     window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
+    window.addEventListener('webcare:route-change', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      window.removeEventListener('webcare:route-change', handlePopState);
+    };
   }, []);
 
   // Monitor containment mode status for active warning pill in top header
   useEffect(() => {
+    if (navTab === 'dashboard') return;
     let isMounted = true;
     const checkContainment = async () => {
       try {
@@ -1949,8 +1811,7 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
     return () => { isMounted = false; };
   }, [navTab]);
 
-  // Dashboard states
-  const [loading, setLoading] = useState<boolean>(true);
+  // Scanner state
   const [scanStartError, setScanStartError] = useState('');
   const [scanning, setScanning] = useState<boolean>(false);
   const [scanStage, setScanStage] = useState<string>('');
@@ -1965,46 +1826,13 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
     return defaults;
   });
   const [activeScanTrigger, setActiveScanTrigger] = useState<'manual' | 'scheduled'>('manual');
-  const [currentScan, setCurrentScan] = useState<ScanData | null>(null);
-  const [availableScans, setAvailableScans] = useState<any[]>([]);
-  const [selectedDashboardScanId, setSelectedDashboardScanId] = useState<number | null>(null);
-  const [summary, setSummary] = useState<RiskSummary | null>(null);
-  const [issues, setIssues] = useState<IssueData[]>([]);
-  const [scannedFiles, setScannedFiles] = useState<ScannedFileInfo[]>([]);
-  const [quarantinedFiles, setQuarantinedFiles] = useState<QuarantineRecord[]>([]);
-  const [dashboardSubTab, setDashboardSubTab] = useState<'issues' | 'attack_chain' | 'persistence' | 'baseline' | 'transactions' | 'whitelist' | 'quarantine' | 'files'>('issues');
-  const [whitelistModal, setWhitelistModal] = useState<{ isOpen: boolean; issue: any | null }>({ isOpen: false, issue: null });
-  const [issueStatusFilter, setIssueStatusFilter] = useState<'open' | 'ignored' | 'all'>('open');
-  const [severityFilter, setSeverityFilter] = useState<string>('all');
-  const [issueSearch, setIssueSearch] = useState<string>('');
-  const [fileFilter, setFileFilter] = useState<string>('');
+  const report = useScannerReport(navTab === 'scan');
+  const { reload: loadLatestScan } = report;
+  const [whitelistModal, setWhitelistModal] = useState<IssueData | null>(null);
   const [progress, setProgress] = useState<number>(0);
   const [currentFile, setCurrentFile] = useState<string>('');
-  const [expandedIssue, setExpandedIssue] = useState<number | null>(null);
-  const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [copiedIssuePath, setCopiedIssuePath] = useState<string | null>(null);
   const [isWelcomeModalOpen, setIsWelcomeModalOpen] = useState<boolean>(false);
-  const [findingsPage, setFindingsPage] = useState<number>(1);
-  const [findingsPageSize, setFindingsPageSize] = useState<number>(100);
-  const [findingsViewMode, setFindingsViewMode] = useState<'simple' | 'technical'>(() => {
-    return (localStorage.getItem('webcare_findings_view_mode') as 'simple' | 'technical') || 'simple';
-  });
-
-  // Auto-check system readiness and display first-time welcome modal if not dismissed
-  useEffect(() => {
-    apiFetch<{ success: boolean; report: { welcome_dismissed: boolean } }>({
-      path: '/webcare-pro-security/v1/readiness',
-    })
-      .then((res) => {
-        if (res && res.report && !res.report.welcome_dismissed) {
-          setIsWelcomeModalOpen(true);
-        }
-      })
-      .catch((err) => {
-        console.warn('WebCare Readiness check failed:', err);
-      });
-  }, []);
-
   // Live Audit Telemetry & Resource states
   const [scanElapsed, setScanElapsed] = useState<number>(0);
   const [scanTelemetry, setScanTelemetry] = useState<LiveScanTelemetry | null>(null);
@@ -2050,7 +1878,7 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
   const [adminOnlyUsers, setAdminOnlyUsers] = useState<boolean>(true);
   const [expandedTargetedIssue, setExpandedTargetedIssue] = useState<number | null>(null);
   const [targetedScanning, setTargetedScanning] = useState<string | null>(null);
-  const [targetedResult, setTargetedResult] = useState<{ target: string; summary: RiskSummary; issues: IssueData[] } | null>(null);
+  const [targetedResult, setTargetedResult] = useState<{ id: number; target: string; total: number; complete: boolean; issues: IssueData[] } | null>(null);
   const targetedResultRef = useRef<HTMLDivElement | null>(null);
   const [targetedProgress, setTargetedProgress] = useState<number>(0);
   const [targetedStage, setTargetedStage] = useState<string>('');
@@ -2066,17 +1894,6 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
     }
   }, [targetedResult]);
 
-  // Scan Logs state
-  const [scanHistory, setScanHistory] = useState<ScanData[]>([]);
-  const [historyLoading, setHistoryLoading] = useState<boolean>(false);
-  const [selectedScanDetail, setSelectedScanDetail] = useState<{ scan: ScanData; summary: RiskSummary; issues: IssueData[]; files_count: number; diagnostics?: ScanDiagnostics; interruption?: any; execution_trace?: any[]; manifest_summary?: any } | null>(null);
-  const scanDetailRequestSeqRef = useRef<number>(0);
-  const [expandedLogIssue, setExpandedLogIssue] = useState<number | null>(null);
-  const [logIssueSearch, setLogIssueSearch] = useState<string>('');
-  const [logSeverityFilter, setLogSeverityFilter] = useState<string>('all');
-  const [logCategoryFilter, setLogCategoryFilter] = useState<string>('all');
-  const [logStatusFilter, setLogStatusFilter] = useState<string>('all');
-
   // Database Backup state
   const [backups, setBackups] = useState<BackupItem[]>([]);
   const [backupLoading, setBackupLoading] = useState<boolean>(false);
@@ -2085,16 +1902,6 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
   // Server Info & Live Dashboard states
   const [serverInfo, setServerInfo] = useState<ServerInfoData | null>(() => (window as any).webcareScannerSettings?.serverInfo || null);
   const [serverInfoLoading, setServerInfoLoading] = useState<boolean>(false);
-  const [firewallStatus, setFirewallStatus] = useState<any>(null);
-  const [firewallLogs, setFirewallLogs] = useState<any[]>([]);
-  const [vulnReport, setVulnReport] = useState<any>(null);
-  const [lastLiveCheck, setLastLiveCheck] = useState<Date>(() => new Date());
-  const [isLiveRefreshing, setIsLiveRefreshing] = useState<boolean>(false);
-
-  // Global Refresh state
-  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
-  const [refreshNotice, setRefreshNotice] = useState<string | null>(null);
-
   // File Code & Image Inspection Modal State
   const [fileViewer, setFileViewer] = useState<{
     isOpen: boolean;
@@ -2184,21 +1991,8 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
     issueId: null,
   });
 
-  const [dbInspectorModal, setDbInspectorModal] = useState<{
-    isOpen: boolean;
-    issue: IssueData | null;
-    loading: boolean;
-    data: Record<string, any> | null;
-    error: string | null;
-  }>({
-    isOpen: false,
-    issue: null,
-    loading: false,
-    data: null,
-    error: null,
-  });
-
-  const [dbRowCache, setDbRowCache] = useState<Record<number, { loading: boolean; row: Record<string, any> | null; error: string | null }>>({});
+  const [accountReview, setAccountReview] = useState<{issue: IssueData; action: UserRemediation; recipient?: number} | null>(null);
+  const [dbFinding, setDbFinding] = useState<number | null>(null);
 
   const [changelogModal, setChangelogModal] = useState<{
     isOpen: boolean;
@@ -2269,7 +2063,6 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
         }
         if (fileViewer.isOpen) setFileViewer((prev) => ({ ...prev, isOpen: false }));
         if (postViewer.isOpen) setPostViewer((prev) => ({ ...prev, isOpen: false }));
-        if (dbInspectorModal.isOpen) setDbInspectorModal((prev) => ({ ...prev, isOpen: false }));
         if (changelogModal.isOpen) setChangelogModal((prev) => ({ ...prev, isOpen: false }));
         if (cveModal.isOpen) setCveModal({ isOpen: false, issue: null });
         if (aiModal.isOpen) setAiModal((prev) => ({ ...prev, isOpen: false }));
@@ -2278,7 +2071,7 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [fileViewer.isOpen, postViewer.isOpen, dbInspectorModal.isOpen, changelogModal.isOpen, cveModal.isOpen, aiModal.isOpen, visualDiffModal.isOpen]);
+  }, [fileViewer.isOpen, postViewer.isOpen, changelogModal.isOpen, cveModal.isOpen, aiModal.isOpen, visualDiffModal.isOpen]);
 
   const handleOpenChangelog = async (issue?: IssueData, explicitPath?: string) => {
     const meta = issue?.component_meta || {};
@@ -2704,138 +2497,6 @@ Source Code,${escapeCsv(code)}
     }
   };
 
-  // 1. Load latest scan & quarantine (supports plugins_themes, full, or custom scans, and specific scanId)
-  const loadLatestScan = async (scanId?: number) => {
-    try {
-      setLoading(true);
-      const queryParam = scanId ? `?scan_id=${scanId}` : '';
-      const res: any = await apiRequest({ path: `/webcare-pro-security/v1/scan/latest${queryParam}` });
-      if (res?.available_scans) {
-        setAvailableScans(res.available_scans);
-      }
-      if (res?.has_scan && res?.scan && (!scanId || Number(res.scan.id) === scanId)) {
-        setCurrentScan({
-          ...res.scan,
-          coverage: reportCoverage(res),
-          diagnostics: res.diagnostics || res.scan?.diagnostics
-        });
-        setSelectedDashboardScanId(res.scan.id);
-        setSummary(res.summary || null);
-        setIssues(res.issues || []);
-        setScannedFiles(res.files || []);
-      } else {
-        setCurrentScan(null);
-        setSelectedDashboardScanId(null);
-        setSummary(null);
-        setIssues([]);
-        setScannedFiles([]);
-      }
-
-      const qRes: any = await apiRequest({ path: '/webcare-pro-security/v1/quarantine' });
-      if (qRes?.records) {
-        setQuarantinedFiles(qRes.records);
-      }
-    } catch (e) {
-      console.error('Failed to load scan info', e);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // 2. Load scan logs history
-  const loadScanHistory = async () => {
-    try {
-      setHistoryLoading(true);
-      const res: any = await apiRequest({ path: '/webcare-pro-security/v1/scan/history' });
-      if (res?.scans) {
-        setScanHistory(res.scans);
-      }
-    } catch (e) {
-      console.error('Failed to load scan history', e);
-    } finally {
-      setHistoryLoading(false);
-    }
-  };
-
-  // Load single historical scan log
-  const loadScanLogDetail = async (id: number, updateUrl: boolean = true) => {
-    const requestSeq = ++scanDetailRequestSeqRef.current;
-    try {
-      const res: any = await apiRequest({ path: `/webcare-pro-security/v1/scan/history/${id}` });
-      if (requestSeq !== scanDetailRequestSeqRef.current) {
-        return;
-      }
-      if (res?.success) {
-        setSelectedScanDetail(normalizeScanLogDetail(res));
-
-        setExpandedLogIssue(null);
-        setLogIssueSearch('');
-        setLogSeverityFilter('all');
-        setLogCategoryFilter('all');
-        setLogStatusFilter('all');
-
-        if (updateUrl) {
-          try {
-            const url = new URL(window.location.href);
-            url.searchParams.set('page', 'webcare-pro-logs');
-            url.searchParams.set('scanresults', id.toString());
-            window.history.pushState({ tab: 'logs', scanresults: id }, '', url.toString());
-          } catch (e) {}
-        }
-
-        // Smooth scroll to the expanded findings section after rendering
-        setTimeout(() => {
-          const detailElement = document.getElementById('webcare-scan-log-inspector');
-          if (detailElement) {
-            detailElement.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          }
-        }, 120);
-      }
-    } catch (e) {
-      console.error('Failed to load scan log detail', e);
-    }
-  };
-
-  // Clear all old scan history & logs
-  const handleClearAllScanHistory = async () => {
-    const isScanActive = scanning || Boolean(targetedScanning);
-    requestConfirmation({
-      title: 'Clear Scan History & Logs',
-      message: isScanActive
-        ? 'A security scan is currently running! Clearing logs will preserve your active running scan and findings while removing all past historical logs. Do you want to proceed?'
-        : 'Are you sure you want to permanently clear all old scan logs and history records? This cannot be undone.',
-      confirmLabel: 'Clear Scan Logs',
-      variant: 'warning',
-      onConfirm: async () => {
-        try {
-          setHistoryLoading(true);
-          const res: any = await apiRequest({
-            path: '/webcare-pro-security/v1/scan/history/clear',
-            method: 'POST'
-          });
-          if (res?.success) {
-            showGlobalToast('success', res.message || (isScanActive ? 'Past scan logs cleared. Active scan continues running.' : 'All old scan logs cleared successfully.'));
-            if (isScanActive) {
-              await loadScanHistory();
-            } else {
-              scanDetailRequestSeqRef.current += 1;
-              setScanHistory([]);
-              setSelectedScanDetail(null);
-              await loadLatestScan();
-            }
-          } else {
-            showGlobalToast('error', 'Could not clear scan logs.');
-          }
-        } catch (e) {
-          console.error('Failed to clear scan history', e);
-          showGlobalToast('error', 'Error clearing scan logs.');
-        } finally {
-          setHistoryLoading(false);
-        }
-      },
-    });
-  };
-
   // 3. Load backups
   const loadBackups = async () => {
     try {
@@ -2940,36 +2601,14 @@ Source Code,${escapeCsv(code)}
     }
   };
 
-  // 5. Load Real-Time Dashboard Metrics & Live Defense Telemetry
-  const loadDashboardData = async (isSilent = false) => {
-    try {
-      if (!isSilent) setIsLiveRefreshing(true);
-      const [fwStatus, fwLogs, vReport, sInfo] = await Promise.all([
-        apiRequest({ path: '/webcare-pro-security/v1/firewall/status' }).catch(() => null),
-        apiRequest<{ logs: unknown[] }>({ path: '/webcare-pro-security/v1/firewall/logs?limit=10' }).catch(() => null),
-        apiRequest<{ report: Record<string, unknown> }>({ path: '/webcare-pro-security/v1/vulnerabilities/report' }).catch(() => null),
-        (!serverInfo ? apiRequest<{ info: ServerInfoData }>({ path: '/webcare-pro-security/v1/server-info' }).catch(() => null) : Promise.resolve(null)),
-      ]);
-      if (fwStatus) setFirewallStatus(fwStatus);
-      if (fwLogs?.logs) setFirewallLogs(fwLogs.logs);
-      if (vReport?.report) setVulnReport(vReport.report);
-      if (sInfo?.info) setServerInfo(sInfo.info);
-      setLastLiveCheck(new Date());
-    } catch (e) {
-      console.warn('Dashboard data fetch failed', e);
-    } finally {
-      setIsLiveRefreshing(false);
-    }
-  };
-
-  // Fetch data on tab change or mount
   useEffect(() => {
-    loadLatestScan();
-    checkAndResumeActiveScan();
+    if (!onScanner) return;
+    const controller = new AbortController();
 
     // Pre-load custom scan engine preferences and NIST CVE Audit setting from settings
-    apiRequest({ path: '/webcare-pro-security/v1/settings' })
+    apiRequest({ path: '/webcare-pro-security/v1/settings', signal: controller.signal })
       .then((res: any) => {
+        if (controller.signal.aborted) return;
         if (res?.settings?.custom_scan_options) {
           setCustomScanOptions((prev) => ({ ...prev, ...res.settings.custom_scan_options }));
         }
@@ -2977,8 +2616,11 @@ Source Code,${escapeCsv(code)}
           nistCveAuditEnabledRef.current = Boolean(res.settings.scan_nist_cve_audit_enabled);
         }
       })
-      .catch((err) => console.warn('Could not load custom scan settings:', err));
+      .catch(() => {});
+    return () => controller.abort();
+  }, [onScanner]);
 
+  useEffect(() => {
     // Hand off active scan reliably to server-side background worker across tab close, window exit, or tab backgrounding
     let lastUnloadHandoffMs = 0;
     let lastHiddenHandoffMs = 0;
@@ -3031,12 +2673,7 @@ Source Code,${escapeCsv(code)}
 
     // Immediately check on tab focus/reopen or arm background watcher when tab becomes hidden
     const handleVisibilityResume = () => {
-      if (typeof document === 'undefined') return;
-      if (document.hidden) {
-        sendBackgroundHandoff(true);
-      } else if (!isResumingRef.current) {
-        checkAndResumeActiveScan();
-      }
+      if (document.hidden) sendBackgroundHandoff(true);
     };
     const handleUnloadHandoff = () => sendBackgroundHandoff(false);
 
@@ -3044,71 +2681,20 @@ Source Code,${escapeCsv(code)}
     window.addEventListener('pagehide', handleUnloadHandoff);
     window.addEventListener('beforeunload', handleUnloadHandoff);
 
-    const activeScanChecker = setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      if (!isResumingRef.current) {
-        checkAndResumeActiveScan();
-      }
-    }, 8000);
-
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityResume);
       window.removeEventListener('pagehide', handleUnloadHandoff);
       window.removeEventListener('beforeunload', handleUnloadHandoff);
-      clearInterval(activeScanChecker);
     };
   }, []);
 
   useEffect(() => {
-    if (navTab === 'dashboard') {
-      loadDashboardData();
-      const pollInterval = setInterval(() => {
-        if (typeof document !== 'undefined' && document.hidden) return;
-        loadDashboardData(true);
-      }, 15000);
-      return () => clearInterval(pollInterval);
-    } else if (navTab === 'logs') {
-      loadScanHistory();
-      const urlParams = new URLSearchParams(window.location.search);
-      const scanResultId = urlParams.get('scanresults');
-      if (scanResultId) {
-        loadScanLogDetail(parseInt(scanResultId, 10), false);
-      }
-    } else if (navTab === 'backup') {
+    if (navTab === 'backup') {
       loadBackups();
     } else if (navTab === 'server') {
       loadServerInfo();
     }
   }, [navTab]);
-
-  const handleGlobalRefresh = async () => {
-    if (isRefreshing) return;
-    try {
-      setIsRefreshing(true);
-      setRefreshNotice(null);
-      if (navTab === 'dashboard') {
-        await Promise.all([loadLatestScan(), checkAndResumeActiveScan(), loadDashboardData(true)]);
-      } else if (navTab === 'scan' || navTab === 'targeted') {
-        await Promise.all([loadLatestScan(), checkAndResumeActiveScan()]);
-      } else if (navTab === 'logs') {
-        await loadScanHistory();
-      } else if (navTab === 'backup' || navTab === 'vault') {
-        await Promise.all([loadBackups(), loadLatestScan()]);
-      } else if (navTab === 'server') {
-        await loadServerInfo();
-      } else {
-        await loadLatestScan();
-      }
-      setRefreshNotice('Refreshed!');
-      setTimeout(() => setRefreshNotice(null), 2200);
-    } catch (err) {
-      console.error('Refresh error', err);
-      setRefreshNotice('Error');
-      setTimeout(() => setRefreshNotice(null), 2200);
-    } finally {
-      setIsRefreshing(false);
-    }
-  };
 
   const handleSaveCustomScanPreferences = async (optsToSave: Record<string, boolean>) => {
     await apiRequest({
@@ -3602,20 +3188,25 @@ Source Code,${escapeCsv(code)}
         }
       }
 
-      setTargetedDetail('Compiling audit results & correlation score...');
+      setTargetedDetail(__('Reading saved findings…', 'webcare-pro-security'));
 
       // Fetch the findings of this scan
       const detailRes: any = await apiRequest({
         path: `/webcare-pro-security/v1/scan/history/${scanId}`
       });
 
-      if (historyStatus(detailRes, scanId) !== 'completed') {
-        throw new Error('The scan has no confirmed completed report. Check scan history.');
+      if (historyStatus(detailRes, scanId) !== 'completed' || !Array.isArray(detailRes.issues)
+          || detailRes.success !== true || detailRes.enrichment_truncated
+          || !Number.isSafeInteger(detailRes.total_issues) || detailRes.total_issues < detailRes.issues.length
+          || (detailRes.total_issues && !detailRes.issues.length)) {
+        throw new Error(__('The report could not be confirmed. Check Scan History.', 'webcare-pro-security'));
       }
       setTargetedResult({
+        id: scanId,
         target: targetType,
-        summary: detailRes.summary,
-        issues: detailRes.issues || []
+        total: detailRes.total_issues,
+        complete: scanOutcome(detailRes.scan, detailRes).complete,
+        issues: detailRes.issues,
       });
 
       if (progressTimer) clearInterval(progressTimer);
@@ -3637,132 +3228,70 @@ Source Code,${escapeCsv(code)}
     }
   };
 
-  // Monitor a background scheduled scan without interfering with its execution
-  const monitorBackgroundScan = async (
-    scanId: number,
-    initialTotal: number,
-    targetType: string,
-    initialScanned: number = 0,
-    initialElapsed: number = 0
-  ) => {
-    try {
-      setScanning(true);
-      setActiveScanTrigger('scheduled');
-      setScanStartError('');
-      setScanTarget(targetType === 'full' ? 'full' : 'plugins_themes');
-      const total = Math.max(1, initialTotal);
-      const start = scanProgress({ scanned_files: initialScanned, total_files: total });
-      setProgress(start.percent);
-      setScanStage(start.label);
-      setCurrentFile('');
-
-      while (true) {
-        await new Promise((resolve) => setTimeout(resolve, 2500));
-        if (document.hidden) continue;
-        const activeRes: any = await apiRequest({ path: '/webcare-pro-security/v1/scan/active' });
-        if (!activeRes?.is_running || activeRes.scan_id !== scanId) {
-          const history = await apiRequest({ path: '/webcare-pro-security/v1/scan/history/' + scanId });
-          const status = historyStatus(history, scanId);
-          if (status !== 'completed') {
-            setScanStartError(['aborted', 'failed', 'interrupted'].includes(status)
-              ? 'Scheduled scan stopped before completion. Review scan history.'
-              : 'Could not verify scheduled scan completion. Check scan history.');
-            await loadLatestScan(scanId);
-            return;
-          }
-          break;
-        }
-
-        if (activeRes.elapsed && !scanStartTimeRef.current) {
-          scanStartTimeRef.current = Date.now() - (activeRes.elapsed * 1000);
-          setScanElapsed(activeRes.elapsed);
-        }
-
-        if (activeRes.telemetry) {
-          setScanTelemetry(activeRes.telemetry);
-        }
-        if (Array.isArray(activeRes.execution_trace)) {
-          setScanExecutionTrace(activeRes.execution_trace);
-        }
-        if (activeRes.worker_env) {
-          setWorkerEnv(activeRes.worker_env);
-        }
-
-        const snapshot = scanProgress(activeRes);
-        setProgress(snapshot.percent);
-        setScanStage(snapshot.label);
-        setCurrentFile(activeRes.phase === 'deep_audit' ? snapshot.detail : activeRes.last_file || snapshot.detail);
-      }
-
-      setProgress(100);
-      setScanStage('Scheduled scan finished. Loading coverage...');
-      setCurrentFile('');
-      await loadLatestScan(scanId);
-    } catch (err: any) {
-      setScanStartError('Could not confirm scheduled scan status. Check scan history.');
-      console.error('Error monitoring background scan', err);
-    } finally {
+  const scheduledId = useRef<number | null>(null);
+  const observing = !targetedScanning && (!scanning || activeScanTrigger === 'scheduled');
+  const observer = useScanObserver(onScanner && observing, active => {
+    if (isResumingRef.current) return;
+    if (scheduledId.current && active?.scan_id !== scheduledId.current) {
+      const finishedId = scheduledId.current;
+      scheduledId.current = null;
       setScanning(false);
-      scanStartTimeRef.current = null;
       setActiveScanTrigger('manual');
-      isResumingRef.current = false;
+      setScanStage(__('Checking the last report…', 'webcare-pro-security'));
+      void loadLatestScan(finishedId);
     }
-  };
+    if (!active) return;
+    if (active.telemetry) setScanTelemetry(active.telemetry);
+    if (Array.isArray(active.execution_trace)) setScanExecutionTrace(active.execution_trace);
+    if (active.worker_env) setWorkerEnv(active.worker_env);
 
-  // Inspect and auto-resume running scan upon page load, refresh, or browser reopen
-  const checkAndResumeActiveScan = async () => {
-    if (isResumingRef.current || scanning || targetedScanning !== null) return;
-    try {
-      const activeRes: any = await apiRequest({ path: '/webcare-pro-security/v1/scan/active?from_browser=1' });
-      if (activeRes?.is_running && activeRes?.scan_id) {
-        if (isResumingRef.current || scanning || targetedScanning !== null) return;
-        isResumingRef.current = true;
-        const scanId = activeRes.scan_id;
-        const target = activeRes.scan_target || 'plugins_themes';
-        const total = activeRes.total_files || 1;
-        const scanned = activeRes.scanned_files || 0;
-        const remaining = typeof activeRes.remaining === 'number' ? activeRes.remaining : undefined;
-        const elapsed = activeRes.elapsed || 1;
-        const triggerType = activeRes.trigger_type || 'manual';
-        const leaseToken = activeRes.lease_token || '';
-
-        if (activeRes.telemetry) {
-          setScanTelemetry(activeRes.telemetry);
-        }
-        if (Array.isArray(activeRes.execution_trace)) {
-          setScanExecutionTrace(activeRes.execution_trace);
-        }
-        if (activeRes.worker_env) {
-          setWorkerEnv(activeRes.worker_env);
-        }
-
-        if (triggerType === 'scheduled') {
-          await monitorBackgroundScan(scanId, total, target, scanned, elapsed);
-        } else if (TARGETED_SCAN_TYPES.includes(target)) {
-          setActiveScanTrigger('manual');
-          await resumeTargetedScan(scanId, target, elapsed, {}, leaseToken);
-        } else {
-          setActiveScanTrigger('manual');
-          await resumeDashboardScan(scanId, total, target, scanned, elapsed, undefined, leaseToken, remaining);
-        }
+    if (active.trigger_type === 'scheduled') {
+      scheduledId.current = active.scan_id;
+      setActiveScanTrigger('scheduled');
+      setScanning(true);
+      setScanTarget(active.scan_target === 'full' ? 'full' : 'plugins_themes');
+      if (typeof active.elapsed === 'number') {
+        scanStartTimeRef.current = Date.now() - active.elapsed * 1000;
+        setScanElapsed(active.elapsed);
       }
-    } catch (e) {
-      console.error('Failed checking active scan status', e);
+      const snapshot = scanProgress(active);
+      setProgress(snapshot.percent);
+      setScanStage(snapshot.label);
+      setCurrentFile(active.phase === 'deep_audit' ? snapshot.detail : active.last_file || snapshot.detail);
+      return;
     }
-  };
+
+    isResumingRef.current = true;
+    setActiveScanTrigger('manual');
+    const {scan_id: id, scan_target: target, lease_token: lease = '', elapsed = 0} = active;
+    if (TARGETED_SCAN_TYPES.includes(target)) {
+      void resumeTargetedScan(id, target, elapsed, {}, lease);
+    } else {
+      void resumeDashboardScan(id, active.total_files ?? 0, target, active.scanned_files ?? 0, elapsed, undefined, lease, active.remaining);
+    }
+  });
 
   // Abort / Stop active scan
   const handleAbortScan = () => {
+    const selectedId = activeScanIdRef.current ?? scheduledId.current;
+    if (!selectedId) {
+      showGlobalToast('info', __('Waiting for a scan ID. Check progress before stopping the scan.', 'webcare-pro-security'));
+      return;
+    }
     requestConfirmation({
       title: 'Stop Active Security Scan',
       message: 'Are you sure you want to stop and cancel the currently running scan? In-progress checks will be aborted immediately.',
       confirmLabel: 'Stop Scan',
       variant: 'danger',
       onConfirm: async () => {
-        await apiRequest({
+        const receipt = await apiRequest<{scan_id?: number}>({
           path: '/webcare-pro-security/v1/scan/abort',
-          method: 'POST',
+          method: 'POST', data: { scan_id: selectedId },
         });
+        if (receipt?.success !== true || receipt.scan_id !== selectedId) {
+          throw Error(__('The scan stop was not confirmed. Refresh the status.', 'webcare-pro-security'));
+        }
+        scheduledId.current = null;
         setScanning(false);
         scanStartTimeRef.current = null;
         setScanElapsed(0);
@@ -3773,8 +3302,8 @@ Source Code,${escapeCsv(code)}
         setProgress(0);
         setTargetedProgress(0);
         isResumingRef.current = false;
-        await loadLatestScan();
-        showGlobalToast('info', 'Active security scan was stopped and lock released.');
+        await loadLatestScan(selectedId);
+        showGlobalToast('info', __('Scan stopped.', 'webcare-pro-security'));
       },
     });
   };
@@ -3794,7 +3323,6 @@ Source Code,${escapeCsv(code)}
 
     isResumingRef.current = true;
     try {
-      setExpandedIssue(null);
       setScanning(true);
       setProgress(0);
       setScanElapsed(0);
@@ -3807,22 +3335,7 @@ Source Code,${escapeCsv(code)}
       );
       setCurrentFile('Collecting audit scope manifest...');
 
-      const startRes: any = await apiRequest({
-        path: '/webcare-pro-security/v1/scan/start',
-        method: 'POST',
-        data: { 
-          target: targetToUse,
-          custom_options: targetToUse === 'custom' ? optionsToUse : undefined,
-        },
-      });
-
-      if (!startRes?.success) {
-        setScanStartError('The server did not confirm the scan. Refresh to check its status before retrying.');
-        setScanning(false);
-        scanStartTimeRef.current = null;
-        isResumingRef.current = false;
-        return;
-      }
+      const startRes = await startScan(apiRequest, targetToUse, targetToUse === 'custom' ? optionsToUse : undefined);
 
       if (startRes?.telemetry) {
         setScanTelemetry(startRes.telemetry);
@@ -3838,43 +3351,7 @@ Source Code,${escapeCsv(code)}
       const leaseToken = startRes.lease_token || '';
       await resumeDashboardScan(scanId, total, targetToUse, scanned, 0, optionsToUse, leaseToken);
     } catch (err: any) {
-      const isExplicitRestError =
-        typeof err?.code === 'string' &&
-        err.code !== '' &&
-        !['fetch_error', 'invalid_json', 'http_request_failed'].includes(err.code);
-
-      // On large sites (100k+ files), /scan/start may hit a gateway/proxy timeout while init_queue finishes on the server.
-      // Only probe /scan/active when the failure looks like a transport/timeout error rather than an explicit REST error.
-      if (!isExplicitRestError) {
-        for (let probe = 0; probe < 2; probe++) {
-          if (probe > 0) {
-            await new Promise((res) => setTimeout(res, 2500));
-          }
-          const activeRes: any = await apiRequest({ path: '/webcare-pro-security/v1/scan/active' }).catch(() => null);
-          if (activeRes?.is_running && activeRes?.scan_id) {
-            if (activeRes.telemetry) {
-              setScanTelemetry(activeRes.telemetry);
-            }
-            if (Array.isArray(activeRes.execution_trace)) {
-              setScanExecutionTrace(activeRes.execution_trace);
-            }
-            await resumeDashboardScan(
-              activeRes.scan_id,
-              activeRes.total_files || 0,
-              activeRes.scan_target || targetToUse,
-              activeRes.scanned_files || 0,
-              activeRes.elapsed_seconds || 0,
-              optionsToUse,
-              activeRes.lease_token || '',
-              activeRes.remaining
-            );
-            return;
-          }
-        }
-      }
-      setScanStartError(isExplicitRestError && typeof err.message === 'string'
-        ? err.message
-        : 'The server did not confirm the scan. Refresh to check its status before retrying.');
+      setScanStartError(err?.message || 'Could not confirm the requested scan. Check Scanner before retrying.');
       setScanning(false);
       scanStartTimeRef.current = null;
       isResumingRef.current = false;
@@ -3892,18 +3369,7 @@ Source Code,${escapeCsv(code)}
       setTargetedProgress(0);
       setTargetedElapsed(0);
 
-      const startRes: any = await apiRequest({
-        path: '/webcare-pro-security/v1/scan/start',
-        method: 'POST',
-        data: { target: targetType },
-      });
-
-      if (!startRes?.success) {
-        toast.error('Could not start targeted audit.');
-        setTargetedScanning(null);
-        isResumingRef.current = false;
-        return;
-      }
+      const startRes = await startScan(apiRequest, targetType);
 
       const scanId = startRes.scan_id;
       activeScanIdRef.current = scanId;
@@ -3918,108 +3384,7 @@ Source Code,${escapeCsv(code)}
     }
   };
 
-  const handleUpdateIssue = async (id: number | string, status: string) => {
-    try {
-      await apiRequest({
-        path: `/webcare-pro-security/v1/issues/${id}`,
-        method: 'POST',
-        data: { status },
-      });
-      const isTarget = (itemId: any) => String(itemId) === String(id);
-
-      setIssues((prev) =>
-        prev.map((item) =>
-          isTarget(item.id)
-            ? {
-                ...item,
-                status,
-                is_whitelisted: status === 'open' ? false : item.is_whitelisted,
-                whitelist_rule: status === 'open' ? null : item.whitelist_rule,
-              }
-            : item
-        )
-      );
-      if (targetedResult) {
-        setTargetedResult({
-          ...targetedResult,
-          issues: targetedResult.issues.map((item) =>
-            isTarget(item.id)
-              ? {
-                  ...item,
-                  status,
-                  is_whitelisted: status === 'open' ? false : item.is_whitelisted,
-                  whitelist_rule: status === 'open' ? null : item.whitelist_rule,
-                }
-              : item
-          ),
-        });
-      }
-      setSelectedScanDetail((prev) => {
-        if (!prev) return null;
-        const updatedIssues = prev.issues.map((item) =>
-          isTarget(item.id)
-            ? {
-                ...item,
-                status,
-                is_whitelisted: status === 'open' ? false : item.is_whitelisted,
-                whitelist_rule: status === 'open' ? null : item.whitelist_rule,
-              }
-            : item
-        );
-        const openThreatsCount = updatedIssues.filter(
-          (i) => (i.status === 'open' || !i.status) && !i.is_whitelisted
-        ).length;
-        return {
-          ...prev,
-          issues: updatedIssues,
-          scan: prev.scan ? { ...prev.scan, issues_found: openThreatsCount } : prev.scan,
-        };
-      });
-
-      // Optimistically update matching entry in scanHistory
-      setScanHistory((prev) =>
-        prev.map((scanItem) => {
-          if (selectedScanDetail?.scan && String(scanItem.id) === String(selectedScanDetail.scan.id)) {
-            const currIssues = selectedScanDetail.issues || [];
-            const newIssues = currIssues.map((item: any) =>
-              isTarget(item.id)
-                ? {
-                    ...item,
-                    status,
-                    is_whitelisted: status === 'open' ? false : item.is_whitelisted,
-                  }
-                : item
-            );
-            const activeThreats = newIssues.filter(
-              (i: any) => (i.status === 'open' || !i.status) && !i.is_whitelisted
-            ).length;
-            return {
-              ...scanItem,
-              issues_found: activeThreats,
-            };
-          }
-          return scanItem;
-        })
-      );
-
-      if (status === 'open') {
-        setIssueStatusFilter('open');
-      }
-      loadLatestScan();
-      loadScanHistory();
-    } catch (e) {
-      console.error('Failed to update issue status:', e);
-    }
-  };
-
-  /**
-   * Determine whether an issue/file can be quarantined.
-   * Official system files (like wp-config.php, .htaccess) and modified official component files
-   * (modified_core_file, modified_plugin_file, modified_theme_file) must NEVER be quarantined
-   * because removing them causes fatal site outages. They must be repaired/restored instead.
-   * Strictly rogue/unknown/alien files (unknown_core_file, unknown_plugin_file, uploads webshells)
-   * can and should be quarantined.
-   */
+  // The server rechecks the saved finding and the private restore path before isolation.
   const canQuarantineIssue = (issue: IssueData | null | undefined): boolean => {
     if (!issue || issue.status !== 'open' || isReviewOnly(issue)) return false;
 
@@ -4072,28 +3437,11 @@ Source Code,${escapeCsv(code)}
 
     const path = issue.file_path.toLowerCase().replace(/\\/g, '/');
 
-    // Protected bootstrap, configuration and core files (wp-config.php, .htaccess, etc.)
-    const protectedBasenames = [
-      'wp-config.php',
-      '.htaccess',
-      'wp-settings.php',
-      'wp-load.php',
-      'wp-blog-header.php',
-      'wp-login.php',
-      'xmlrpc.php',
-    ];
-    if (protectedBasenames.some((b) => path.endsWith('/' + b) || path === b)) {
-      return false;
-    }
-    if (path.endsWith('/index.php') && !path.includes('/wp-content/')) {
-      return false;
-    }
-
-    // Never quarantine scanner plugin's own files
-    if (path.includes('/plugins/webcare-security-scanner/') || path.includes('/plugins/webcare-pro-security/')) {
-      return false;
-    }
-
+    if (!Number.isSafeInteger(Number(issue.id)) || !Number.isSafeInteger(Number(issue.scan_id))
+      || Number(issue.id) < 1 || Number(issue.scan_id) < 1
+      || /(?:^|\/)(?:wp-admin|wp-includes|plugins|themes|mu-plugins)(?:\/|$)/.test(path)
+      || /(?:^|\/)(?:\.htaccess|\.user\.ini|php\.ini|web\.config)$/.test(path)
+      || /\.(?:php[0-9]*|pht|phtml|phar|inc|sh|py|pl|cgi|js|mjs|asp|aspx|shtml)(?:\.|$)/.test(path)) return false;
     // Official modified files must be repaired/restored (Auto-Cure / Re-install), NOT quarantined!
     const isModifiedOfficial = Boolean(
       issue.type?.startsWith('modified_') ||
@@ -4108,28 +3456,49 @@ Source Code,${escapeCsv(code)}
     return true;
   };
 
+  const isolating = useRef(false);
   const handleQuarantine = async (issue: IssueData) => {
+    if (isolating.current || !canQuarantineIssue(issue)) return;
+    isolating.current = true;
+    const path = '/webcare-pro-security/v1/quarantine';
+    const ids = { scan_id: Number(issue.scan_id), issue_id: Number(issue.id) };
     try {
-      const res: any = await apiRequest({
-        path: '/webcare-pro-security/v1/quarantine',
-        method: 'POST',
-        data: {
-          file_path: issue.file_path,
-          scan_id: issue.scan_id,
-          issue_id: issue.id,
+      const preview: any = await apiRequest({path: path + '/preview', method: 'POST', data: ids});
+      if (preview?.success !== true || preview.issue_id !== ids.issue_id || preview.scan_id !== ids.scan_id
+        || typeof preview.file !== 'string' || !preview.file || !/^[a-f0-9]{64}$/.test(preview.sha256)) {
+        throw Error(__('The file could not be verified. Review the saved finding again.', 'webcare-pro-security'));
+      }
+      requestConfirmation({
+        title: __('Move file to quarantine?', 'webcare-pro-security'),
+        message: <div className="webcare-restore-preview">
+          <code dir="ltr">{preview.file}</code>
+          <p>{__('WebCare Pro checks the file again and makes a private encrypted copy before removing it. This can affect pages that use the file.', 'webcare-pro-security')}</p>
+          <p>{__('To undo, open Recovery and preview the restore. The original location must be free.', 'webcare-pro-security')}</p>
+          <code dir="ltr">SHA-256 {preview.sha256}</code>
+        </div>,
+        confirmLabel: __('Move to quarantine', 'webcare-pro-security'),
+        variant: 'warning',
+        onConfirm: async () => {
+          if (isolating.current) return;
+          isolating.current = true;
+          try {
+            const response: any = await apiRequest({ path, method: 'POST', data: { ...ids, sha256: preview.sha256 } });
+            if (response?.success !== true || response.sha256 !== preview.sha256 || !response.quarantine_id) {
+              throw Error(response?.message || __('Check the vault record before trying again.', 'webcare-pro-security'));
+            }
+            showGlobalToast('success', __('File moved to quarantine. Open Recovery to preview a restore.', 'webcare-pro-security'));
+          } catch (error: any) {
+            showGlobalToast('error', error?.message || __('Verification incomplete. Review the vault before trying again.', 'webcare-pro-security'));
+          } finally {
+            isolating.current = false;
+            void loadLatestScan();
+          }
         },
       });
-
-      if (res?.success) {
-        showGlobalToast('success', res.message || 'File quarantined successfully!');
-        handleUpdateIssue(issue.id, 'quarantined');
-        loadLatestScan();
-      } else {
-        showGlobalToast('error', res?.message || 'Quarantine failed.');
-      }
-    } catch (err: any) {
-      console.error(err);
-      showGlobalToast('error', err?.message || 'Failed to quarantine file');
+    } catch (error: any) {
+      showGlobalToast('error', error?.message || __('The file could not be verified. Review the finding again.', 'webcare-pro-security'));
+    } finally {
+      isolating.current = false;
     }
   };
 
@@ -4152,7 +3521,6 @@ Source Code,${escapeCsv(code)}
           });
           if (res?.success) {
             showGlobalToast('success', res.message || 'File permanently deleted from server.');
-            handleUpdateIssue(issue.id, 'repaired');
             loadLatestScan();
           } else {
             showGlobalToast('error', res?.message || 'Failed to delete file.');
@@ -4160,69 +3528,6 @@ Source Code,${escapeCsv(code)}
         } catch (err: any) {
           console.error(err);
           showGlobalToast('error', err?.message || 'Failed to delete file.');
-        }
-      },
-    });
-  };
-
-  const handleRestoreQuarantine = async (id: number) => {
-    requestConfirmation({
-      title: 'Restore Quarantined File',
-      message: 'Are you sure you want to restore this file back to its original location on your server? The file will become active immediately.',
-      confirmLabel: 'Restore File',
-      variant: 'info',
-      onConfirm: async () => {
-        try {
-          const res: any = await apiRequest({
-            path: `/webcare-pro-security/v1/quarantine/${id}/restore`,
-            method: 'POST',
-          });
-
-          if (res?.success) {
-            showGlobalToast('success', res.message || 'File restored successfully!');
-            loadLatestScan();
-          } else {
-            showGlobalToast('error', res?.message || 'Restore failed.');
-          }
-        } catch (err) {
-          console.error(err);
-          showGlobalToast('error', 'Failed to restore file');
-        }
-      },
-    });
-  };
-
-  const handleDeleteQuarantine = async (record: QuarantineRecord) => {
-    const isRestored = record.status === 'restored';
-    requestConfirmation({
-      title: isRestored ? 'Remove Vault Log Entry' : 'Permanently Delete Quarantined File',
-      message: isRestored
-        ? 'Remove this entry from the vault history? The restored file on your website will remain active and completely untouched. This only removes the historical log entry.'
-        : 'Are you sure you want to PERMANENTLY delete this quarantined file from storage vault? This action CANNOT be undone.',
-      targetItem: record.original_path,
-      confirmLabel: isRestored ? 'Remove Log' : 'Delete File',
-      variant: isRestored ? 'warning' : 'danger',
-      onConfirm: async () => {
-        try {
-          const res: any = await apiRequest({
-            path: `/webcare-pro-security/v1/quarantine/${record.id}`,
-            method: 'DELETE',
-          });
-          if (res?.success) {
-            showGlobalToast(
-              'success',
-              res.message ||
-                (isRestored
-                  ? 'Vault history entry removed. (Live site file remains untouched).'
-                  : 'Quarantined file permanently deleted.')
-            );
-            loadLatestScan();
-          } else {
-            showGlobalToast('error', res?.message || 'Failed to delete file.');
-          }
-        } catch (err) {
-          console.error(err);
-          showGlobalToast('error', 'Failed to process quarantine record');
         }
       },
     });
@@ -4256,7 +3561,6 @@ Source Code,${escapeCsv(code)}
           });
           if (res?.success) {
             showGlobalToast('success', res.message || 'Malware stripped successfully!');
-            handleUpdateIssue(issue.id, 'repaired');
             loadLatestScan();
           } else {
             showGlobalToast('error', res?.message || 'Malware stripping failed.');
@@ -4348,7 +3652,6 @@ Source Code,${escapeCsv(code)}
           });
           if (res?.success) {
             showGlobalToast('success', res.message || `File permissions successfully hardened to ${recommended}!`);
-            handleUpdateIssue(issue.id, 'repaired');
             loadLatestScan();
           } else {
             showGlobalToast('error', res?.message || 'Failed to update file permissions.');
@@ -4356,37 +3659,6 @@ Source Code,${escapeCsv(code)}
         } catch (err: any) {
           console.error(err);
           showGlobalToast('error', err?.message || 'Failed to update file permissions.');
-        }
-      },
-    });
-  };
-
-  const [isFixingAllPerms, setIsFixingAllPerms] = useState<boolean>(false);
-
-  const handleFixAllDetectedPermissions = async () => {
-    requestConfirmation({
-      title: 'Bulk Harden All Permissions',
-      message: 'Are you sure you want to 1-Click Fix all file and folder permissions across your WordPress installation? This will enforce standard 0755 for directories and 0644 for files, securing world-writable items immediately.',
-      confirmLabel: 'Harden All Permissions',
-      variant: 'warning',
-      onConfirm: async () => {
-        setIsFixingAllPerms(true);
-        try {
-          const res: any = await apiRequest({
-            path: '/permissions/fix-all',
-            method: 'POST',
-          });
-          if (res?.success) {
-            showGlobalToast('success', res.message || 'Permissions successfully hardened!');
-            loadLatestScan();
-          } else {
-            showGlobalToast('error', res?.message || 'Failed to complete bulk permission hardening.');
-          }
-        } catch (err: any) {
-          console.error(err);
-          showGlobalToast('error', err?.message || 'Failed to complete bulk permission hardening.');
-        } finally {
-          setIsFixingAllPerms(false);
         }
       },
     });
@@ -4406,7 +3678,6 @@ Source Code,${escapeCsv(code)}
       });
       if (res?.success) {
         showGlobalToast('success', res.message || `Cron hook "${hookName}" removed successfully!`);
-        handleUpdateIssue(issue.id, 'repaired');
         loadLatestScan();
       } else {
         showGlobalToast('error', res?.message || 'Failed to remove cron hook.');
@@ -4471,7 +3742,6 @@ Source Code,${escapeCsv(code)}
           });
           if (res?.success) {
             showGlobalToast('success', res.message || `Comment #${commentId} processed successfully.`);
-            handleUpdateIssue(issue.id, 'repaired');
             loadLatestScan();
           } else {
             showGlobalToast('error', res?.message || 'Failed to moderate comment.');
@@ -4484,1073 +3754,23 @@ Source Code,${escapeCsv(code)}
     });
   };
 
-  const handleRemediateUser = async (
-    issue: IssueData,
-    action: UserRemediation,
-    targetRole: string = 'subscriber',
-    targetUserId?: number | null
-  ) => {
-    let userId = issue.user_id;
-    if (!userId && issue.file_path) {
-      const match = issue.file_path.match(/(?:author:|user:|_users:user_id_|users\.ID\s*=\s*|User ID:\s*)(\d+)/i);
-      if (match) userId = Number(match[1]);
-    }
-    if (!userId && issue.evidence) {
-      const match = issue.evidence.match(/(?:User|Author)\s*ID:\s*(\d+)/i);
-      if (match) userId = Number(match[1]);
-    }
-
-    if (!userId) {
-      toast.warning('Could not determine WordPress User ID for this finding.');
-      return;
-    }
-
-    let confirmMsg = '';
-    const userLabel = issue.user_login || issue.user_display_name || `User #${userId}`;
-
-    if (action === 'assign_default_role') {
-      confirmMsg = `REPAIR & ASSIGN DEFAULT ROLE (${targetRole}) to ${userLabel} (ID #${userId})?\n\nThis will synchronize standard capabilities metadata and repair missing capabilities. An automated pre-action snapshot backup of wp_users and wp_usermeta will be saved into the Quarantine Vault before applying changes.`;
-    } else if (action === 'strip_capabilities') {
-      confirmMsg = `STRIP INJECTED PRIVILEGES from ${userLabel} (ID #${userId})?\n\nThis will purge unauthorized custom capabilities (such as upload_files, edit_plugins, etc.) while strictly preserving their declared primary role (${issue.user_roles || 'customer'}). An automated pre-action snapshot backup will be saved into the Quarantine Vault before applying changes.`;
-    } else if (action === 'delete_user') {
-      confirmMsg = `SAFELY DELETE account ${userLabel} (ID #${userId})?\n\nAn automated pre-action snapshot backup of both wp_users and wp_usermeta records will be saved into the Quarantine Vault before deletion. Self-deletion and deleting the only admin are strictly protected.`;
-    } else if (action === 'reassign_orphaned_posts') {
-      const requestedTargetId = targetUserId ?? null;
-      const targetAdmin = Number.isSafeInteger(requestedTargetId) && Number(requestedTargetId) > 0
-        ? Number(requestedTargetId)
-        : null;
-      const targetOption = targetAdmin === null
-        ? undefined
-        : issue.admin_options?.find(a => Number(a.id) === targetAdmin);
-
-      if (targetAdmin === null || !targetOption) {
-        showGlobalToast('error', __('Select a valid administrator before reassigning orphaned posts.', 'webcare-pro-security'));
-        return;
-      }
-
-      const targetAdminName = targetOption?.display_name || issue.reassign_target_name || ('Administrator #' + targetAdmin);
-      confirmMsg = `REASSIGN ALL ORPHANED POSTS to ${targetAdminName}?\n\nAll posts and content authored by deleted User ID #${userId} will be reassigned to ${targetAdminName} (ID #${targetAdmin}), fixing missing author references without altering post content or permalinks.`;
-    }
-
-    const executeUserRemediation = async () => {
-      try {
-        const res: any = await apiRequest({
-          path: '/user/remediate',
-          method: 'POST',
-          data: {
-            user_id: userId,
-            action,
-            role: targetRole,
-            reassign_to: action === 'reassign_orphaned_posts'
-              ? targetUserId
-              : undefined,
-            issue_id: issue.id,
-          },
-        });
-
-        if (res?.success) {
-          showGlobalToast('success', res.message || 'User remediation completed successfully!');
-          handleUpdateIssue(issue.id, 'repaired');
-          loadLatestScan();
-        } else {
-          showGlobalToast('error', res?.error || res?.message || 'Failed to remediate user.');
-        }
-      } catch (err: any) {
-        console.error(err);
-        showGlobalToast('error', err?.message || 'Failed to remediate user.');
-      }
-    };
-
-    requestConfirmation({
-      title: 'Confirm User Account Action',
-      message: confirmMsg,
-      targetItem: `${userLabel} (User ID #${userId})`,
-      confirmLabel: action === 'delete_user' ? 'Delete User' : 'Apply Remediation',
-      variant: action === 'delete_user' ? 'danger' : 'warning',
-      onConfirm: executeUserRemediation,
-    });
+  const handleRemediateUser = (issue: IssueData, action: UserRemediation, recipient?: number) => {
+    setAccountReview({issue, action, recipient});
   };
 
-  const parseDbFinding = (issue: IssueData) => {
-    let tableName = issue.table_name || '';
-    let columnName = issue.column_name || '';
-    let rowId: string | number | null = issue.row_id || null;
-
-    if (!tableName || !columnName || !rowId) {
-      const match = issue.file_path?.match(/^([a-zA-Z0-9_]+)\.([a-zA-Z0-9_]+)(?:\s*\[ID:\s*(\d+)\])?/i);
-      if (match) {
-        if (!tableName) tableName = match[1];
-        if (!columnName) columnName = match[2];
-        if (!rowId && match[3]) rowId = match[3];
-      }
-    }
-    if (!rowId && issue.file_path) {
-      const idMatch = issue.file_path.match(/\[ID:\s*(\d+)\]/i);
-      if (idMatch) rowId = idMatch[1];
-    }
-    if (!tableName && issue.file_path) {
-      tableName = issue.file_path.split('.')[0] || '';
-    }
-    if (!columnName && issue.file_path && issue.file_path.includes('.')) {
-      columnName = issue.file_path.split('.')[1]?.split(' ')[0] || '';
-    }
-    return { tableName, columnName, rowId };
-  };
-
-  const loadDbRow = async (issue: IssueData) => {
-    if (dbRowCache[issue.id]?.loading) return;
-    const { tableName, rowId } = parseDbFinding(issue);
-    if (!tableName || !rowId) return;
-
-    setDbRowCache(prev => ({ ...prev, [issue.id]: { loading: true, row: prev[issue.id]?.row || null, error: null } }));
-    try {
-      const res: any = await apiRequest({
-        path: `/database/row?table=${encodeURIComponent(tableName)}&row_id=${encodeURIComponent(rowId)}`,
-        method: 'GET',
-      });
-      const rowData = res?.row || res?.data?.row || (res?.data && !res.data.row && typeof res.data === 'object' && Object.keys(res.data).length > 0 ? res.data : null);
-      if (res?.success && rowData) {
-        setDbRowCache(prev => ({ ...prev, [issue.id]: { loading: false, row: rowData, error: null } }));
-      } else {
-        setDbRowCache(prev => ({ ...prev, [issue.id]: { loading: false, row: null, error: res?.message || 'Database row not found in MySQL.' } }));
-      }
-    } catch (err: any) {
-      setDbRowCache(prev => ({ ...prev, [issue.id]: { loading: false, row: null, error: err?.message || 'Network error querying row.' } }));
-    }
-  };
-
-  const handleOpenDbInspector = async (issue: IssueData) => {
-    const { tableName, columnName, rowId } = parseDbFinding(issue);
-    const existingRow = issue.db_row || dbRowCache[issue.id]?.row;
-
-    const initialData = existingRow ? {
-      table: tableName || issue.table_name,
-      row_id: rowId || issue.row_id || '',
-      primary_key: issue.db_primary_key || 'id',
-      is_log_table: Boolean(issue.is_log_table),
-      row: existingRow,
-    } : null;
-
-    setDbInspectorModal({
-      isOpen: true,
-      issue: {
-        ...issue,
-        table_name: tableName || issue.table_name,
-        column_name: columnName || issue.column_name,
-        row_id: rowId ? Number(rowId) : issue.row_id,
-      },
-      loading: !initialData,
-      data: initialData,
-      error: null,
-    });
-
-    if (!tableName || !rowId) {
-      if (!initialData) {
-        setDbInspectorModal(prev => ({
-          ...prev,
-          loading: false,
-          error: 'Unable to parse table name or record ID from finding identifier.',
-        }));
-      }
-      return;
-    }
-
-    try {
-      const res: any = await apiRequest({
-        path: `/database/row?table=${encodeURIComponent(tableName)}&row_id=${encodeURIComponent(rowId)}`,
-        method: 'GET',
-      });
-      const rowData = res?.row || res?.data?.row || (res?.data && !res.data.row && typeof res.data === 'object' && Object.keys(res.data).length > 0 ? res.data : null);
-      if (res?.success && rowData) {
-        const fullData = {
-          table: res.table || res.data?.table || tableName,
-          row_id: res.row_id || res.data?.row_id || rowId,
-          primary_key: res.primary_key || res.data?.primary_key || issue.db_primary_key || 'id',
-          is_log_table: res.is_log_table ?? res.data?.is_log_table ?? Boolean(issue.is_log_table),
-          row: rowData,
-        };
-        setDbInspectorModal(prev => ({
-          ...prev,
-          loading: false,
-          data: fullData,
-          error: null,
-        }));
-        setDbRowCache(prev => ({ ...prev, [issue.id]: { loading: false, row: rowData, error: null } }));
-      } else if (!initialData) {
-        setDbInspectorModal(prev => ({
-          ...prev,
-          loading: false,
-          error: res?.message || 'Failed to retrieve database row from MySQL.',
-        }));
-      }
-    } catch (err: any) {
-      if (!initialData) {
-        setDbInspectorModal(prev => ({
-          ...prev,
-          loading: false,
-          error: err?.message || 'Network error retrieving database row.',
-        }));
-      }
-    }
-  };
-
-  const handleRemediateDbRow = async (issue: IssueData, action: RowRemediation) => {
-    const { tableName, columnName, rowId } = parseDbFinding(issue);
-
-    if (!tableName || !rowId) {
-      showGlobalToast('error', 'Could not determine table name or row ID for this database finding.');
-      return;
-    }
-
-    try {
-      const res: any = await apiRequest({
-        path: '/database/remediate',
-        method: 'POST',
-        data: {
-          table: tableName,
-          column: columnName,
-          row_id: rowId,
-          action,
-          issue_id: issue.id,
-        },
-      });
-
-      if (res?.success) {
-        showGlobalToast('success', res.message || (action === 'delete_row' ? 'Database record deleted safely.' : 'Database field sanitized successfully.'));
-        handleUpdateIssue(issue.id, 'repaired');
-        if (dbInspectorModal.isOpen) {
-          setDbInspectorModal(prev => ({ ...prev, isOpen: false }));
-        }
-        loadLatestScan();
-      } else {
-        showGlobalToast('error', res?.message || 'Database remediation failed.');
-      }
-    } catch (err: any) {
-      console.error(err);
-      showGlobalToast('error', err?.message || 'Failed to remediate database row.');
-    }
-  };
-
-  const uniqueIssues = useMemo(() => {
-    const seen = new Set<string>();
-    return issues.filter((item) => {
-      const key = `${item.engine || ''}|${item.type || ''}|${item.file_path || ''}|${item.line_number || ''}|${item.description || ''}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-  }, [issues]);
-
-  const isCveOrWarningIssue = (item: IssueData) =>
-    Boolean(
-      (item.cves && item.cves.length > 0) ||
-      item.is_software_update ||
-      item.engine === 'wordpress-updates' ||
-      ((item.severity === 'medium' || item.severity === 'low' || item.type?.includes('warning')) &&
-        !item.type?.includes('modified') &&
-        !item.type?.includes('integrity') &&
-        !item.engine?.includes('fim'))
-    );
-
-  const openIssuesCount = useMemo(
-    () => uniqueIssues.filter((i) => i.status !== 'ignored' && !i.is_whitelisted && i.status !== 'repaired' && i.status !== 'quarantined').length,
-    [uniqueIssues]
-  );
-
-  const ignoredIssuesCount = useMemo(
-    () => uniqueIssues.filter((i) => i.status === 'ignored' || Boolean(i.is_whitelisted)).length,
-    [uniqueIssues]
-  );
-
-  const filteredIssues = uniqueIssues.filter((item) => {
-    const isIgnored = item.status === 'ignored' || Boolean(item.is_whitelisted);
-    const matchesStatus =
-      issueStatusFilter === 'all' ||
-      (issueStatusFilter === 'open' && !isIgnored && item.status !== 'repaired' && item.status !== 'quarantined') ||
-      (issueStatusFilter === 'ignored' && isIgnored);
-    const matchesSeverity = severityFilter === 'all' || item.severity === severityFilter;
-    const matchesCategory =
-      categoryFilter === 'all' ||
-      (categoryFilter === 'critical' && (item.severity === 'critical' || item.severity === 'high')) ||
-      (categoryFilter === 'fim' && (item.type.includes('modified') || item.type.includes('integrity') || item.engine?.includes('fim'))) ||
-      (categoryFilter === 'cve' && isCveOrWarningIssue(item)) ||
-      (categoryFilter === 'spam' && (item.is_comment || item.is_post || item.engine?.includes('comment') || item.engine?.includes('database') || item.engine?.includes('spam') || item.type.includes('spam') || (item.file_path && item.file_path.startsWith('comment:')))) ||
-      (categoryFilter === 'users' && (item.is_user || item.engine?.includes('user') || (item.file_path && item.file_path.startsWith('user:'))));
-    const matchesSearch =
-      issueSearch === '' ||
-      item.file_path.toLowerCase().includes(issueSearch.toLowerCase()) ||
-      item.description.toLowerCase().includes(issueSearch.toLowerCase()) ||
-      item.type.toLowerCase().includes(issueSearch.toLowerCase()) ||
-      (item.author_name && item.author_name.toLowerCase().includes(issueSearch.toLowerCase())) ||
-      (item.post_title && item.post_title.toLowerCase().includes(issueSearch.toLowerCase())) ||
-      (item.code_snippet && item.code_snippet.toLowerCase().includes(issueSearch.toLowerCase())) ||
-      (item.engine && item.engine.toLowerCase().includes(issueSearch.toLowerCase()));
-    return matchesStatus && matchesSeverity && matchesCategory && matchesSearch;
-  });
-
-  const totalFindingsCount = filteredIssues.length;
-  const totalFindingsPages = Math.max(1, Math.ceil(totalFindingsCount / findingsPageSize));
-
-  // Auto reset page to 1 when search or filters change
-  useEffect(() => {
-    setFindingsPage(1);
-  }, [issueStatusFilter, severityFilter, categoryFilter, issueSearch, findingsPageSize]);
-
-  const paginatedIssues = useMemo(() => {
-    const startIndex = (findingsPage - 1) * findingsPageSize;
-    return filteredIssues.slice(startIndex, startIndex + findingsPageSize);
-  }, [filteredIssues, findingsPage, findingsPageSize]);
-
-  const filteredFiles = scannedFiles.filter((item) => {
-    if (!fileFilter) return true;
-    return item.file_path.toLowerCase().includes(fileFilter.toLowerCase());
-  });
-
-  const renderContextualSubNav = () => {
-    // 1. Scanner & Audits Cluster
-    if (['scan', 'targeted', 'logs', 'fim', 'vulnerabilities'].includes(navTab)) {
-      const isEssential = isSimpleMode;
-      const scannerTabs = [
-        {
-          id: 'scan',
-          label: 'Security Scan',
-          icon: Radar,
-          isActive: navTab === 'scan',
-          onClick: () => handleNavTabChange('scan'),
-        },
-        ...(!isEssential ? [{
-          id: 'targeted',
-          label: 'Targeted Audits',
-          icon: Target,
-          isActive: navTab === 'targeted',
-          onClick: () => handleNavTabChange('targeted'),
-        }] : []),
-        {
-          id: 'logs',
-          label: 'Scan Logs & History',
-          icon: History,
-          isActive: navTab === 'logs',
-          onClick: () => handleNavTabChange('logs'),
-        },
-        {
-          id: 'fim',
-          label: 'File Integrity (FIM)',
-          icon: FileCode,
-          isActive: navTab === 'fim',
-          onClick: () => handleNavTabChange('fim'),
-        },
-        {
-          id: 'vulnerabilities',
-          label: 'Vulnerabilities',
-          icon: AlertTriangle,
-          isActive: navTab === 'vulnerabilities',
-          onClick: () => handleNavTabChange('vulnerabilities'),
-        },
-      ];
-
-      return (
-        <ContextualSubNav
-          sectionTitle={isEssential ? 'Essential Scanner' : 'Scanner & Audits'}
-          sectionIcon={Radar}
-          tabs={scannerTabs}
-          relatedLinks={isEssential ? [
-            {
-              id: 'vault',
-              label: 'Quarantine Vault',
-              icon: Archive,
-              onClick: () => handleNavTabChange('vault'),
-            },
-          ] : [
-            {
-              id: 'vault',
-              label: 'Quarantine Vault',
-              icon: Archive,
-              onClick: () => handleNavTabChange('vault'),
-            },
-            {
-              id: 'forensics',
-              label: 'Deep Forensics',
-              icon: Search,
-              onClick: () => handleNavTabChange('forensics'),
-            },
-          ]}
-        />
-      );
-    }
-
-    // 2. Firewall & WAF Cluster
-    if (['firewall', 'waf_logs', 'vpatch'].includes(navTab)) {
-      const isEssential = isSimpleMode;
-      const firewallTabs = isEssential
-        ? [
-            {
-              id: 'stream',
-              label: 'Live Traffic Stream',
-              icon: Activity,
-              isActive: navTab === 'firewall' && (initialFirewallSubTab === 'stream' || !initialFirewallSubTab),
-              onClick: () => handleNavTabChange('firewall', 'stream'),
-            },
-            {
-              id: 'rules',
-              label: 'Firewall Rules & WAF',
-              icon: Shield,
-              isActive: navTab === 'firewall' && initialFirewallSubTab === 'rules',
-              onClick: () => handleNavTabChange('firewall', 'rules'),
-            },
-            {
-              id: 'caf',
-              label: 'Adaptive Firewall (CAF)',
-              icon: Sparkles,
-              isActive: navTab === 'firewall' && initialFirewallSubTab === 'caf',
-              onClick: () => handleNavTabChange('firewall', 'caf'),
-            },
-            {
-              id: 'waf_logs',
-              label: 'Incident Logs',
-              icon: History,
-              isActive: navTab === 'waf_logs',
-              onClick: () => handleNavTabChange('waf_logs'),
-            },
-          ]
-        : [
-            {
-              id: 'stream',
-              label: 'Live Traffic Stream',
-              icon: Activity,
-              isActive: navTab === 'firewall' && (initialFirewallSubTab === 'stream' || !initialFirewallSubTab),
-              onClick: () => handleNavTabChange('firewall', 'stream'),
-            },
-            {
-              id: 'rules',
-              label: 'Firewall Rules & WAF',
-              icon: Shield,
-              isActive: navTab === 'firewall' && initialFirewallSubTab === 'rules',
-              onClick: () => handleNavTabChange('firewall', 'rules'),
-            },
-            {
-              id: 'caf',
-              label: 'Adaptive Firewall (CAF)',
-              icon: Sparkles,
-              isActive: navTab === 'firewall' && initialFirewallSubTab === 'caf',
-              onClick: () => handleNavTabChange('firewall', 'caf'),
-            },
-            {
-              id: 'vpatch',
-              label: 'Virtual Patch Studio',
-              icon: Zap,
-              isActive: navTab === 'firewall' && initialFirewallSubTab === 'vpatch',
-              onClick: () => handleNavTabChange('firewall', 'vpatch'),
-            },
-            {
-              id: 'intel',
-              label: 'Threat Intel Cockpit',
-              icon: Globe,
-              isActive: navTab === 'firewall' && initialFirewallSubTab === 'intel',
-              onClick: () => handleNavTabChange('firewall', 'intel'),
-            },
-            {
-              id: 'cloudflare',
-              label: 'Cloudflare Edge Sync',
-              icon: Cloud,
-              isActive: navTab === 'firewall' && initialFirewallSubTab === 'cloudflare',
-              onClick: () => handleNavTabChange('firewall', 'cloudflare'),
-            },
-            {
-              id: 'waf_logs',
-              label: 'WAF Incident Logs',
-              icon: History,
-              isActive: navTab === 'waf_logs',
-              onClick: () => handleNavTabChange('waf_logs'),
-            },
-          ];
-
-      return (
-        <ContextualSubNav
-          sectionTitle={isEssential ? 'Essential Firewall' : 'Firewall & Active Defenses'}
-          sectionIcon={Shield}
-          tabs={firewallTabs}
-          relatedLinks={isEssential ? [
-            {
-              id: 'auth',
-              label: 'Identity Armor',
-              icon: Users,
-              onClick: () => handleNavTabChange('auth'),
-            },
-            {
-              id: 'headers',
-              label: 'Security Headers',
-              icon: ShieldCheck,
-              onClick: () => handleNavTabChange('settings', 'headers'),
-            },
-          ] : [
-            {
-              id: 'server',
-              label: 'Host Telemetry',
-              icon: Server,
-              onClick: () => handleNavTabChange('server'),
-            },
-            {
-              id: 'auth',
-              label: 'Identity Armor',
-              icon: Users,
-              onClick: () => handleNavTabChange('auth'),
-            },
-            {
-              id: 'headers',
-              label: 'Security Headers',
-              icon: ShieldCheck,
-              onClick: () => handleNavTabChange('settings', 'headers'),
-            },
-          ]}
-        />
-      );
-    }
-
-    // 3. Zero-Trust Identity Cluster
-    if (navTab === 'auth') {
-      return (
-        <ContextualSubNav
-          sectionTitle="Login & 2FA"
-          sectionIcon={Users}
-          tabs={[
-            {
-              id: '2fa',
-              label: 'Two-Factor Auth (2FA)',
-              icon: Key,
-              isActive: initialAuthSubTab === '2fa' || !initialAuthSubTab,
-              onClick: () => handleNavTabChange('auth', '2fa'),
-            },
-            {
-              id: 'admins',
-              label: 'Administrator 2FA Policy',
-              icon: ShieldCheck,
-              isActive: initialAuthSubTab === 'admins',
-              onClick: () => handleNavTabChange('auth', 'admins'),
-            },
-            {
-              id: 'zero_trust',
-              label: 'Session Forensics & Travel',
-              icon: Activity,
-              isActive: initialAuthSubTab === 'zero_trust',
-              onClick: () => handleNavTabChange('auth', 'zero_trust'),
-            },
-            {
-              id: 'sessions',
-              label: 'HIBP Password Shield',
-              icon: Lock,
-              isActive: initialAuthSubTab === 'sessions',
-              onClick: () => handleNavTabChange('auth', 'sessions'),
-            },
-            {
-              id: 'lockouts',
-              label: 'Brute-Force Lockouts',
-              icon: XCircle,
-              isActive: initialAuthSubTab === 'lockouts',
-              onClick: () => handleNavTabChange('auth', 'lockouts'),
-            },
-            {
-              id: 'app_passwords',
-              label: 'REST App Passwords & Shield',
-              icon: Key,
-              isActive: initialAuthSubTab === 'app_passwords',
-              onClick: () => handleNavTabChange('auth', 'app_passwords'),
-            },
-            {
-              id: 'settings',
-              label: 'Auth Hardening',
-              icon: SettingsIcon,
-              isActive: initialAuthSubTab === 'settings',
-              onClick: () => handleNavTabChange('auth', 'settings'),
-            },
-          ]}
-          relatedLinks={[
-            {
-              id: 'firewall',
-              label: 'Firewall Rules',
-              icon: Shield,
-              onClick: () => handleNavTabChange('firewall', 'rules'),
-            },
-            {
-              id: 'logs',
-              label: 'Audit History',
-              icon: History,
-              onClick: () => handleNavTabChange('logs'),
-            },
-          ]}
-        />
-      );
-    }
-
-    // 4. Vault & Diagnostics Cluster
-    if (['vault', 'quarantine', 'backup', 'forensics', 'server'].includes(navTab)) {
-      const isEssential = isSimpleMode;
-      const vaultTabs = isEssential
-        ? [
-            {
-              id: 'vault',
-              label: 'Quarantine Vault',
-              icon: Archive,
-              isActive: navTab === 'vault' || navTab === 'quarantine',
-              onClick: () => handleNavTabChange('vault'),
-            },
-            {
-              id: 'backup',
-              label: 'Database Backup Vault',
-              icon: Database,
-              isActive: navTab === 'backup',
-              onClick: () => handleNavTabChange('backup'),
-            },
-            {
-              id: 'server',
-              label: 'Server & PHP Environment',
-              icon: HardDrive,
-              isActive: navTab === 'server',
-              onClick: () => handleNavTabChange('server'),
-            },
-          ]
-        : [
-            {
-              id: 'vault',
-              label: 'Quarantine Vault',
-              icon: Archive,
-              isActive: navTab === 'vault' || navTab === 'quarantine',
-              onClick: () => handleNavTabChange('vault'),
-            },
-            {
-              id: 'backup',
-              label: 'Database Backup Vault',
-              icon: Database,
-              isActive: navTab === 'backup',
-              onClick: () => handleNavTabChange('backup'),
-            },
-            {
-              id: 'forensics',
-              label: 'Deep System Forensics',
-              icon: Search,
-              isActive: navTab === 'forensics',
-              onClick: () => handleNavTabChange('forensics'),
-            },
-            {
-              id: 'server',
-              label: 'Server & PHP Environment',
-              icon: HardDrive,
-              isActive: navTab === 'server',
-              onClick: () => handleNavTabChange('server'),
-            },
-          ];
-
-      return (
-        <ContextualSubNav
-          sectionTitle={isEssential ? 'Essential Vault & Tools' : 'WebCare Vault & System Diagnostics'}
-          sectionIcon={Server}
-          tabs={vaultTabs}
-          relatedLinks={isEssential ? [
-            {
-              id: 'fim',
-              label: 'File Integrity (FIM)',
-              icon: FileCode,
-              onClick: () => handleNavTabChange('fim'),
-            },
-          ] : [
-            {
-              id: 'fim',
-              label: 'File Integrity (FIM)',
-              icon: FileCode,
-              onClick: () => handleNavTabChange('fim'),
-            },
-            {
-              id: 'vulnerabilities',
-              label: 'CVE Advisor',
-              icon: AlertTriangle,
-              onClick: () => handleNavTabChange('vulnerabilities'),
-            },
-          ]}
-        />
-      );
-    }
-
-    // 5. Settings & Administration Cluster
-    if (['settings', 'notifications', 'activity_logs', 'about'].includes(navTab)) {
-      return (
-        <ContextualSubNav
-          sectionTitle="Settings & Doctor"
-          sectionIcon={SettingsIcon}
-          tabs={[
-            {
-              id: 'containment',
-              label: 'Emergency Containment',
-              icon: ShieldAlert,
-              badge: containmentActive ? 'ACTIVE' : undefined,
-              badgeType: 'danger',
-              isActive: navTab === 'settings' && initialSettingsSubTab === 'containment',
-              onClick: () => handleNavTabChange('settings', 'containment'),
-            },
-            {
-              id: 'schedule',
-              label: 'Schedule & General',
-              icon: Calendar,
-              isActive: navTab === 'settings' && (initialSettingsSubTab === 'schedule' || !initialSettingsSubTab),
-              onClick: () => handleNavTabChange('settings', 'schedule'),
-            },
-            {
-              id: 'ai',
-              label: 'AI Copilot & Assistant',
-              icon: Sparkles,
-              isActive: navTab === 'settings' && initialSettingsSubTab === 'ai',
-              onClick: () => handleNavTabChange('settings', 'ai'),
-            },
-            {
-              id: 'mcp',
-              label: 'Autonomous MCP Server',
-              icon: Bot,
-              isActive: navTab === 'settings' && initialSettingsSubTab === 'mcp',
-              onClick: () => handleNavTabChange('settings', 'mcp'),
-            },
-            {
-              id: 'webhooks',
-              label: 'DevSecOps Webhooks',
-              icon: MessageSquare,
-              isActive: navTab === 'settings' && (initialSettingsSubTab === 'webhooks' || initialSettingsSubTab === 'email'),
-              onClick: () => handleNavTabChange('settings', 'webhooks'),
-            },
-            {
-              id: 'headers',
-              label: 'Security Headers',
-              icon: ShieldCheck,
-              isActive: navTab === 'settings' && initialSettingsSubTab === 'headers',
-              onClick: () => handleNavTabChange('settings', 'headers'),
-            },
-            {
-              id: 'notifications',
-              label: 'Notifications Hub',
-              icon: Bell,
-              isActive: navTab === 'notifications',
-              onClick: () => handleNavTabChange('notifications'),
-            },
-            {
-              id: 'activity_logs',
-              label: 'Activity & Audit Logs',
-              icon: Activity,
-              isActive: navTab === 'activity_logs',
-              onClick: () => handleNavTabChange('activity_logs'),
-            },
-            {
-              id: 'about',
-              label: 'About & Direct Support',
-              icon: LifeBuoy,
-              isActive: navTab === 'about',
-              onClick: () => handleNavTabChange('about'),
-            },
-          ]}
-          relatedLinks={[
-            {
-              id: 'firewall',
-              label: 'WAF Rules',
-              icon: Shield,
-              onClick: () => handleNavTabChange('firewall', 'rules'),
-            },
-            {
-              id: 'logs',
-              label: 'Audit History',
-              icon: History,
-              onClick: () => handleNavTabChange('logs'),
-            },
-          ]}
-        />
-      );
-    }
-
-    // 6. Dashboard / Executive View
-    if (navTab === 'dashboard') {
-      return (
-        <ContextualSubNav
-          sectionTitle="Dashboard"
-          sectionIcon={LayoutDashboard}
-          tabs={[
-            {
-              id: 'overview',
-              label: 'Security Posture & Telemetry',
-              icon: LayoutDashboard,
-              isActive: true,
-              onClick: () => handleNavTabChange('dashboard'),
-            },
-          ]}
-          relatedLinks={[
-            {
-              id: 'scan',
-              label: 'Run Security Scan',
-              icon: Radar,
-              onClick: () => handleNavTabChange('scan'),
-            },
-            {
-              id: 'firewall',
-              label: 'Firewall Stream',
-              icon: Shield,
-              onClick: () => handleNavTabChange('firewall'),
-            },
-            {
-              id: 'auth',
-              label: 'Session Forensics',
-              icon: Users,
-              onClick: () => handleNavTabChange('auth', 'zero_trust'),
-            },
-          ]}
-        />
-      );
-    }
-
-    return null;
-  };
+  const handleOpenDbInspector = (issue: IssueData) => setDbFinding(issue.id);
 
   return (
     <div className={`webcare-container ${themeMode === 'light' ? 'webcare-theme-light' : 'webcare-theme-dark'}`}>
-      {/* =========================================================================
-          EXECUTIVE TWO-TIER PROFESSIONAL HEADER BAR (DATADOG / CLOUDFLARE STYLE)
-          Tier 1: Brand & Subtitle ("Enterprise Protection Active • v1.29.0") + Global Controls
-          Tier 2: Dedicated Navigation Row with 6 Core Pillars & Quick-Jump Modules
-          ========================================================================= */}
-      <header className="header-bar webcare-two-tier-header">
-        {/* TIER 1: BRAND IDENTITY & GLOBAL CONTROLS */}
-        <div className="webcare-header-tier-top">
-          <div className="brand-section">
-            <div 
-              style={{ cursor: 'pointer', display: 'flex', alignItems: 'center' }}
-              onClick={() => handleNavTabChange('dashboard')}
-              title="Return to Executive Security Dashboard"
-            >
-              <WebCareBrandLogo size={36} />
-            </div>
-            <div>
-              <div className="brand-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <span style={{ fontFamily: 'var(--font-display, "Outfit", sans-serif)', fontSize: '18px', fontWeight: 800, color: 'var(--webcare-text-title)', letterSpacing: '-0.02em' }}>
-                  WebCare <span className="highlight" style={{ color: '#0ea5e9' }}>Pro</span> Security
-                </span>
-              </div>
-              <div className="brand-subtitle" style={{ marginTop: '2px', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11.5px', color: 'var(--webcare-text-secondary)' }}>
-                <span className="pulse-dot" style={{ width: '7px', height: '7px', borderRadius: '50%', background: '#10b981', boxShadow: '0 0 0 3px rgba(16, 185, 129, 0.2)' }}></span>
-                <span>Enterprise Protection Active</span>
-                <span className="webcare-dot-bullet" />
-                <span style={{ fontFamily: 'var(--font-mono, monospace)', fontWeight: 600, color: 'var(--webcare-text-secondary)' }}>v{pluginVersion}</span>
-              </div>
-            </div>
-          </div>
-
-          <div className="webcare-header-actions" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
-            {/* Mode Switcher: Simple Owner View vs. Pro Engineer View */}
-            <button
-              type="button"
-              className={`webcare-mode-toggle-pill ${isDeveloperMode ? 'is-advanced' : 'is-essential'}`}
-              onClick={toggleWorkspaceMode}
-              title={isSimpleMode
-                ? "Switch to Pro Engineer Mode (Unlocks all 53 deep inspection engines, Hex dumps, AST analyzer & MCP controls)"
-                : "Switch to Simple Owner Mode (Plain-English protection outcomes for site owners & non-technical users)"
-              }
-              aria-label="Toggle Simple Owner or Pro Engineer View"
-            >
-              <div className="webcare-mode-toggle-thumb">
-                {isDeveloperMode ? (
-                  <SlidersHorizontal size={13} className="webcare-mode-icon" />
-                ) : (
-                  <ShieldCheck size={13} className="webcare-mode-icon" />
-                )}
-              </div>
-              <div className="webcare-mode-toggle-label">
-                <span className="webcare-mode-toggle-title">
-                  {isDeveloperMode ? 'Pro Engineer' : 'Simple Owner'}
-                </span>
-                <span className={`webcare-mode-toggle-chip ${isDeveloperMode ? 'chip-advanced' : 'chip-essential'}`}>
-                  {isDeveloperMode ? '53 Engines' : 'Simple'}
-                </span>
-              </div>
-            </button>
-
-            {/* Rescue Assistant ("Something Not Working?") */}
-            <button
-              type="button"
-              className="webcare-btn"
-              onClick={() => setRescueModalOpen(true)}
-              title="Something Not Working? Click to Troubleshoot & 1-Click Fix My Site"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                padding: '6px 12px',
-                borderRadius: '8px',
-                fontSize: '12px',
-                fontWeight: 700,
-                background: rescuePaused ? 'var(--webcare-status-warn-soft)' : 'var(--webcare-status-info-soft)',
-                color: rescuePaused ? 'var(--webcare-status-warn)' : 'var(--webcare-status-info)',
-                border: `1px solid ${rescuePaused ? 'var(--webcare-status-warn-border)' : 'var(--webcare-status-info-border)'}`,
-                cursor: 'pointer',
-                transition: 'all 0.15s ease',
-              }}
-            >
-              <Wrench size={13} />
-              <span>{rescuePaused ? 'Test Mode Active' : 'Something Not Working?'}</span>
-            </button>
-
-            {/* Welcome Guide Trigger */}
-            <button
-              type="button"
-              className="webcare-btn"
-              onClick={() => setIsWelcomeModalOpen(true)}
-              title="Open Welcome Guide & Pre-Flight Readiness"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                padding: '6px 12px',
-                borderRadius: '8px',
-                fontSize: '12px',
-                fontWeight: 700,
-                background: 'rgba(6, 182, 212, 0.08)',
-                color: '#0284c7',
-                border: '1px solid rgba(6, 182, 212, 0.25)',
-                cursor: 'pointer',
-                transition: 'all 0.15s ease',
-              }}
-            >
-              <Sparkles size={13} color="#0284c7" />
-              <span className="webcare-wizard-btn-text">Welcome Guide</span>
-            </button>
-
-            {/* 1-Click Emergency Incident Containment Trigger / Status Pill in Header */}
-            {containmentActive ? (
-              <button
-                type="button"
-                className="webcare-header-containment-badge"
-                onClick={() => handleNavTabChange('settings', 'containment')}
-                title="Emergency Incident Containment is ACTIVE. Click to manage."
-              >
-                <ShieldAlert size={14} />
-                <span>LOCKDOWN ACTIVE</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="webcare-btn webcare-emergency-lock-btn"
-                onClick={() => handleNavTabChange('settings', 'containment')}
-                title="1-Click Emergency Site Containment & Lock"
-              >
-                <ShieldAlert size={13} />
-                <span className="webcare-panic-btn-text">Emergency Lock</span>
-              </button>
-            )}
-
-            {/* Theme Toggle Button (Light / Dark Mode Switcher) */}
-            <button
-              type="button"
-              className="webcare-theme-toggle-btn"
-              onClick={toggleThemeMode}
-              title={`Switch to ${themeMode === 'dark' ? 'Light / White Mode' : 'Dark Mode'}`}
-              aria-label={`Switch to ${themeMode === 'dark' ? 'Light / White Mode' : 'Dark Mode'}`}
-            >
-              {themeMode === 'dark' ? (
-                <>
-                  <Sun size={14} className="webcare-theme-toggle-icon" />
-                  <span className="webcare-theme-toggle-text">White Mode</span>
-                </>
-              ) : (
-                <>
-                  <Moon size={14} className="webcare-theme-toggle-icon" />
-                  <span className="webcare-theme-toggle-text">Dark Mode</span>
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-
-        {/* TIER 2: PRIMARY NAVIGATION ROW (6 CORE PILLARS + ALL MODULES) */}
-        <div className="webcare-header-tier-bottom">
-          <nav className="nav-tabs">
-            <button
-              type="button"
-              className={`nav-tab-btn ${navTab === 'dashboard' ? 'active' : ''}`}
-              id="tabBtnDashboard"
-              onClick={() => handleNavTabChange('dashboard')}
-            >
-              <LayoutDashboard size={15} />
-              <span>Dashboard</span>
-            </button>
-
-            <button
-              type="button"
-              className={`nav-tab-btn ${['firewall', 'vpatch', 'custom_rules', 'modular_waf'].includes(navTab) ? 'active' : ''}`}
-              id="tabBtnFirewall"
-              onClick={() => handleNavTabChange('firewall')}
-            >
-              <Shield size={15} />
-              <span>Firewall</span>
-            </button>
-
-            <button
-              type="button"
-              className={`nav-tab-btn ${['waf_logs', 'activity_logs'].includes(navTab) ? 'active' : ''}`}
-              id="tabBtnLogs"
-              onClick={() => handleNavTabChange('waf_logs')}
-            >
-              <FileText size={15} />
-              <span>Logs &amp; Bans</span>
-            </button>
-
-            <button
-              type="button"
-              className={`nav-tab-btn ${['scan', 'targeted', 'logs', 'fim', 'vulnerabilities'].includes(navTab) ? 'active' : ''}`}
-              id="tabBtnScan"
-              onClick={() => handleNavTabChange('scan')}
-            >
-              <Radar size={15} />
-              <span>Malware &amp; Scanner</span>
-            </button>
-
-            <button
-              type="button"
-              className={`nav-tab-btn ${navTab === 'auth' ? 'active' : ''}`}
-              id="tabBtnIdentity"
-              onClick={() => handleNavTabChange('auth')}
-            >
-              <Users size={15} />
-              <span>Login &amp; Access</span>
-            </button>
-
-            <button
-              type="button"
-              className={`nav-tab-btn ${['vault', 'quarantine', 'backup', 'forensics', 'server'].includes(navTab) ? 'active' : ''}`}
-              id="tabBtnVault"
-              onClick={() => handleNavTabChange('vault')}
-            >
-              <Server size={15} />
-              <span>Backups &amp; Vault</span>
-            </button>
-
-            <button
-              type="button"
-              className={`nav-tab-btn ${['settings', 'notifications', 'about', 'cron_manager'].includes(navTab) ? 'active' : ''}`}
-              id="tabBtnSettings"
-              onClick={() => handleNavTabChange('settings')}
-            >
-              <SettingsIcon size={15} />
-              <span>Settings &amp; Doctor</span>
-            </button>
-
-            {/* Quick-Jump Mega Menu Button */}
-            <button
-              type="button"
-              className={`nav-tab-btn webcare-mega-menu-trigger ${megaMenuOpen ? 'active' : ''}`}
-              id="tabBtnAllModules"
-              onClick={() => setMegaMenuOpen(true)}
-              title="Explore all modules, tools & settings (Ctrl + K)"
-            >
-              <Grid size={15} />
-              <span>All Modules</span>
-              <span className="webcare-kbd-shortcut">⌘K</span>
-            </button>
-          </nav>
-        </div>
-      </header>
-
-      {/* Tier 2 Contextual Secondary Page Navigation Bar */}
-      {renderContextualSubNav()}
+      <OwnerNavigation dark={themeMode === 'dark'} toggleTheme={toggleThemeMode}
+        guide={() => setIsWelcomeModalOpen(true)} locked={navTab === 'dashboard' ? overview.summary?.containment : containmentActive}
+        rescue={() => setRescueModalOpen(true)} />
+      {observer.unavailable && <div className="webcare-rescue-banner" role="status">
+        {__('Scan progress is unavailable. The job may still be running.', 'webcare-pro-security')}
+        <button type="button" className="webcare-owner-button" onClick={observer.refresh}>
+          {__('Refresh status', 'webcare-pro-security')}
+        </button>
+      </div>}
 
       {/* Persistent Global Active Scan Top Banner (Only visible outside Scan page to avoid duplicate progress bars) */}
       {(scanning || targetedScanning) && navTab !== 'scan' && (
@@ -5636,50 +3856,7 @@ Source Code,${escapeCsv(code)}
            ========================================================= */}
       {navTab === 'dashboard' && (
         <main className="dashboard-view active" id="viewDashboard">
-          <DashboardOverview
-            currentScan={currentScan}
-            uniqueIssues={uniqueIssues}
-            firewallStatus={firewallStatus}
-            firewallLogs={firewallLogs}
-            serverInfo={serverInfo}
-            vulnReport={vulnReport}
-            quarantinedFiles={quarantinedFiles}
-            backups={backups}
-            isScanning={scanning}
-            onStartScan={() => handleStartScan('plugins_themes')}
-            onOpenRescueModal={() => setRescueModalOpen(true)}
-            isRescuePaused={rescuePaused}
-            onNavigate={(targetTab, subTab, nestedSubTab) =>
-              handleNavTabChange(targetTab, subTab, nestedSubTab)
-            }
-            formatRelativeTime={formatRelativeTime}
-          />
-
-          {/* MANDATORY SOLO FREELANCER SENIOR EXPERT CARD */}
-          <section className="expert-support-card webcare-card-elevated" style={{ marginTop: '24px' }}>
-            <div className="expert-info">
-              <div className="expert-avatar-wrap">
-                <User size={28} color="#ffffff" />
-                <div className="expert-badge-online" />
-              </div>
-              <div className="expert-text">
-                <h4>Connect directly with Mir Alamin (WebCare Pro)</h4>
-                <p>
-                  Senior Linux SysAdmin &amp; WordPress Security Engineer &bull; Direct 1-on-1 assistance for custom server hardening &amp; malware recovery.
-                </p>
-              </div>
-            </div>
-            <div className="expert-actions">
-              <button
-                type="button"
-                className="btn-expert"
-                onClick={() => handleNavTabChange('settings', 'support')}
-              >
-                <MessageSquare size={15} />
-                <span>Connect with me directly</span>
-              </button>
-            </div>
-          </section>
+        <DashboardOverview status={overview} onOpenRescueModal={() => setRescueModalOpen(true)} />
         </main>
       )}
 
@@ -5691,10 +3868,7 @@ Source Code,${escapeCsv(code)}
           <SecurityScannerPage
             scanStartError={scanStartError}
             apiRequest={apiRequest}
-            currentScan={currentScan}
-            availableScans={availableScans}
-            selectedDashboardScanId={selectedDashboardScanId}
-            setSelectedDashboardScanId={setSelectedDashboardScanId}
+            report={report}
             scanning={scanning}
             progress={progress}
             scanStage={scanStage}
@@ -5711,21 +3885,11 @@ Source Code,${escapeCsv(code)}
             onOpenCustomScanModal={() => setIsCustomScanModalOpen(true)}
             onStartScan={handleStartScan}
             onAbortScan={handleAbortScan}
-            onReloadLatestScan={loadLatestScan}
             onNavigateTab={handleNavTabChange}
-            quarantinedFiles={quarantinedFiles}
-            scannedFiles={scannedFiles}
-            issues={issues}
-            setIssues={setIssues}
-            summary={summary}
-            loading={loading}
             requestConfirmation={requestConfirmation}
             showGlobalToast={showGlobalToast}
             handleQuarantine={handleQuarantine}
-            handleRestoreQuarantine={handleRestoreQuarantine}
-            handleDeleteQuarantine={handleDeleteQuarantine}
             handleRemediateUser={handleRemediateUser}
-            handleRemediateDbRow={handleRemediateDbRow}
             handleDeleteCronHook={handleDeleteCronHook}
             handleModerateComment={handleModerateComment}
             handleFixPermissions={handleFixPermissions}
@@ -5736,7 +3900,6 @@ Source Code,${escapeCsv(code)}
             handleDeleteRogueFile={handleDeleteRogueFile}
             canQuarantineIssue={canQuarantineIssue}
             handleDisableWpDebug={handleDisableWpDebug}
-            handleUpdateIssue={handleUpdateIssue}
             onOpenVisualDiff={(filePath, issueId) => {
               setVisualDiffModal({
                 isOpen: true,
@@ -5746,17 +3909,22 @@ Source Code,${escapeCsv(code)}
             }}
             onOpenFileViewer={handleOpenFileViewer}
             onOpenChangelog={handleOpenChangelog}
-            onOpenWhitelistModal={(issue) => setWhitelistModal({ isOpen: true, issue })}
+            onOpenWhitelistModal={setWhitelistModal}
             onOpenCveModal={(issue) => setCveModal({ isOpen: true, issue })}
-            dbRowCache={dbRowCache}
-            loadDbRow={loadDbRow}
             onOpenDbInspector={handleOpenDbInspector}
           />
         </SafeErrorBoundary>
       )}
 
       {/* VIEW 2: TARGETED SCANS */}
-      {navTab === 'targeted' && (
+      {navTab === 'targeted' && isSimpleMode && !showTargeted &&
+        <section className="webcare-card webcare-advanced-notice">
+          <h2>Targeted checks</h2>
+          <p>Choose a specific type of check. You can open these tools without changing your saved mode.</p>
+          <button className="webcare-btn" onClick={() => setShowTargeted(true)}>Show advanced controls here</button>
+          <a href={buildAdminUrl('webcare-pro-scanner')}>Back to Scan</a>
+        </section>}
+      {navTab === 'targeted' && (!isSimpleMode || showTargeted) && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
           <div style={{ background: 'var(--webcare-bg-card, #ffffff)', padding: '24px', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
             <h2 style={{ margin: '0 0 6px 0', fontSize: '20px', display: 'flex', alignItems: 'center', gap: '10px' }}>
@@ -5995,7 +4163,7 @@ Source Code,${escapeCsv(code)}
                 </div>
               </div>
               <p style={{ fontSize: '13px', color: '#475569', minHeight: '52px', margin: '0 0 8px 0' }}>
-                Detects stealth privilege escalation (e.g. Customers/Subscribers granted upload or admin powers via Role Editor), flags ghost accounts missing capabilities, detects tampered roles, and audits weak passwords.
+                Review unexpected privileges, accounts with missing capabilities, role changes and public display names.
               </p>
               <div style={{ marginBottom: '14px' }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer', color: '#334155' }}>
@@ -6167,10 +4335,10 @@ Source Code,${escapeCsv(code)}
             <div ref={targetedResultRef} className="webcare-card" style={{ marginTop: '12px', scrollMarginTop: '24px' }}>
               <div className="webcare-card-header">
                 <div>
-                  <h3 style={{ margin: 0 }}>Targeted Audit Results: {targetedResult.target}</h3>
-                  <p style={{ margin: '4px 0 0 0', fontSize: '13px', color: '#64748b' }}>
-                    Risk Score: <strong>{targetedResult.summary.score}/100</strong> ({targetedResult.summary.level.toUpperCase()}) | Issues Found: <strong>{targetedResult.issues.length}</strong>
-                  </p>
+                  <h3>{__('Targeted scan', 'webcare-pro-security')} #{targetedResult.id}</h3>
+                  <p>{__('Shown', 'webcare-pro-security')} {targetedResult.issues.length} / {targetedResult.total}
+                    {' · '}{targetedResult.complete ? __('Selected checks completed', 'webcare-pro-security') : __('Coverage incomplete or unknown', 'webcare-pro-security')}</p>
+                  <a href={reportLink(targetedResult.id)}>{__('Open full report', 'webcare-pro-security')}</a>
                 </div>
                 <button
                   className="webcare-btn"
@@ -6188,55 +4356,6 @@ Source Code,${escapeCsv(code)}
                 </div>
               ) : (
                 <Fragment>
-                  {/* Expert Assistance Quick Banner for Targeted Audit Findings */}
-                  <div style={{
-                    margin: '16px 20px',
-                    padding: '12px 16px',
-                    borderRadius: '8px',
-                    background: 'var(--webcare-bg-surface, #f8fafc)',
-                    border: '1px solid var(--webcare-border, #cbd5e1)',
-                    borderLeft: '4px solid #7c3aed',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    flexWrap: 'wrap',
-                    gap: '12px'
-                  }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                      <LifeBuoy size={18} color="#7c3aed" />
-                      <div>
-                        <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--webcare-text-primary, #0f172a)' }}>
-                          Need Direct Expert Assistance with these {targetedResult.issues.length} {targetedResult.target} anomalies?
-                        </div>
-                        <div style={{ fontSize: '12px', color: '#64748b' }}>
-                          Connect with Mir Alamin for 1-on-1 forensics, remediation guidance, or custom server configuration.
-                        </div>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      className="webcare-btn"
-                      style={{
-                        background: '#7c3aed',
-                        color: '#ffffff',
-                        border: 'none',
-                        fontSize: '12px',
-                        fontWeight: 600,
-                        padding: '6px 14px',
-                        borderRadius: '6px',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '6px',
-                        cursor: 'pointer'
-                      }}
-                      onClick={() => handleNavTabChange('settings', 'support')}
-                    >
-                      <Phone size={13} />
-                      <span>Contact Mir Alamin</span>
-                      <ArrowUpRight size={13} />
-                    </button>
-                  </div>
 
                   <table className="webcare-table">
                   <thead>
@@ -6255,7 +4374,7 @@ Source Code,${escapeCsv(code)}
                       const isExpanded = expandedTargetedIssue === iss.id;
                       const isComment = iss.is_comment || iss.engine === 'content-comments' || Boolean(iss.file_path && iss.file_path.startsWith('comment:'));
                       const isPost = !isComment && iss.is_post;
-                      const isDbTable = iss.is_db_table || iss.engine === 'database-table' || Boolean(iss.file_path && !iss.file_path.includes('/') && !iss.file_path.includes('\\') && iss.file_path.includes('.') && iss.file_path.includes('[ID:'));
+                      const isDbTable = iss.is_db_table || iss.engine === 'database-table';
                       const isUpdate = iss.engine === 'wordpress-updates' || iss.is_software_update;
                       const isUser = Boolean(
                         iss.is_user ||
@@ -6573,12 +4692,9 @@ Source Code,${escapeCsv(code)}
                                   </Fragment>
                                 ) : isDbTable ? (
                                   <Fragment>
-                                    <button type="button" className="webcare-btn" style={{ background: '#f5f3ff', color: '#6d28d9', border: '1px solid #ddd6fe', fontSize: '11px', padding: '4px 8px' }} onClick={() => handleOpenDbInspector(iss)}>
-                                      <FileText size={11} /> Inspect Row
-                                    </button>
-                                    <button type="button" className="webcare-btn" style={{ background: '#fef2f2', color: '#dc2626', border: '1px solid #fca5a5', fontSize: '11px', padding: '4px 8px' }} onClick={() => handleRemediateDbRow(iss, 'delete_row')}>
-                                      <Trash2 size={11} /> Delete Row
-                                    </button>
+                                    {iss.db_primary_key && <button type="button" className="webcare-btn webcare-btn-secondary" onClick={() => handleOpenDbInspector(iss)}>
+                                      {__('Review content field', 'webcare-pro-security')}
+                                    </button>}
                                   </Fragment>
                                 ) : isPost ? (
                                   <Fragment>
@@ -6622,39 +4738,7 @@ Source Code,${escapeCsv(code)}
                                         <Edit3 size={11} /> Edit User
                                       </a>
                                     )}
-                                    {(iss.type === 'user_missing_capabilities' || iss.type?.includes('missing_cap')) && (
-                                      <button
-                                        type="button"
-                                        className="webcare-btn"
-                                        style={{ background: '#f0fdf4', color: '#16a34a', border: '1px solid #86efac', fontSize: '11px', padding: '4px 9px', fontWeight: 600 }}
-                                        onClick={() => handleRemediateUser(iss, 'assign_default_role')}
-                                        title="Repair user capabilities to standard role definition"
-                                      >
-                                        <RotateCcw size={12} /> Repair Role
-                                      </button>
-                                    )}
-                                    {(iss.type === 'suspicious_user_capabilities' || iss.type === 'injected_user_capabilities' || iss.type?.includes('injected_cap')) && (
-                                      <button
-                                        type="button"
-                                        className="webcare-btn"
-                                        style={{ background: '#fef2f2', color: '#dc2626', border: '1px solid #fca5a5', fontSize: '11px', padding: '4px 9px', fontWeight: 600 }}
-                                        onClick={() => handleRemediateUser(iss, 'strip_capabilities')}
-                                        title="Strip unauthorized injected capabilities"
-                                      >
-                                        <ShieldAlert size={12} /> Strip Privileges
-                                      </button>
-                                    )}
-                                    {(iss.type === 'ghost_admin_user' || iss.type === 'rogue_admin_user' || iss.type === 'rogue_admin') && (
-                                      <button
-                                        type="button"
-                                        className="webcare-btn"
-                                        style={{ background: '#fef2f2', color: '#dc2626', border: '1px solid #fca5a5', fontSize: '11px', padding: '4px 9px', fontWeight: 600 }}
-                                        onClick={() => handleRemediateUser(iss, 'delete_user')}
-                                        title="Safely delete rogue user account with automated snapshot backup"
-                                      >
-                                        <Trash2 size={12} /> Delete Account
-                                      </button>
-                                    )}
+                                    <AccountFindingActions issue={iss} choose={handleRemediateUser} />
                                   </Fragment>
                                 ) : isCron ? (
                                   <Fragment>
@@ -6859,12 +4943,9 @@ Source Code,${escapeCsv(code)}
                                         </strong>
                                       </div>
                                       <div style={{ display: 'flex', gap: '8px' }}>
-                                        <button type="button" className="webcare-btn" style={{ background: '#f5f3ff', color: '#6d28d9', border: '1px solid #ddd6fe', fontSize: '11px', padding: '4px 9px' }} onClick={() => handleOpenDbInspector(iss)}>
-                                          <FileText size={12} /> Inspect Full Row Data
-                                        </button>
-                                        <button type="button" className="webcare-btn" style={{ background: '#fef2f2', color: '#dc2626', border: '1px solid #fecaca', fontSize: '11px', padding: '4px 9px' }} onClick={() => handleRemediateDbRow(iss, 'delete_row')}>
-                                          <Trash2 size={12} /> Delete Row (Auto-Backup)
-                                        </button>
+                                        {iss.db_primary_key && <button type="button" className="webcare-btn webcare-btn-secondary" onClick={() => handleOpenDbInspector(iss)}>
+                                          {__('Review content field', 'webcare-pro-security')}
+                                        </button>}
                                       </div>
                                     </div>
                                     {iss.code_snippet && (
@@ -6872,90 +4953,6 @@ Source Code,${escapeCsv(code)}
                                         {iss.code_snippet}
                                       </pre>
                                     )}
-
-                                    {/* Full MySQL Database Row Inspection Table */}
-                                    {(() => {
-                                      const parsed = parseDbFinding(iss);
-                                      const activeRow = iss.db_row || dbRowCache[iss.id]?.row;
-                                      const isLoading = dbRowCache[iss.id]?.loading;
-                                      const loadErr = dbRowCache[iss.id]?.error;
-
-                                      return (
-                                        <div style={{ marginTop: '14px', borderTop: '1px solid #f3e8ff', paddingTop: '12px' }}>
-                                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '8px' }}>
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                              <Database size={14} color="#7e22ce" />
-                                              <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--webcare-text-primary, #0f172a)' }}>
-                                                Complete Database Row Record {activeRow ? `(${Object.keys(activeRow).length} Columns)` : ''}
-                                              </span>
-                                            </div>
-                                            <button
-                                              type="button"
-                                              className="webcare-btn"
-                                              style={{ fontSize: '11px', padding: '3px 8px', background: '#f5f3ff', color: '#6d28d9', border: '1px solid #ddd6fe', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '4px' }}
-                                              onClick={() => loadDbRow(iss)}
-                                            >
-                                              <RotateCcw size={11} /> {activeRow ? 'Refresh Row' : 'Load Full Row'}
-                                            </button>
-                                          </div>
-                                          {isLoading && (
-                                            <div style={{ padding: '12px', display: 'flex', alignItems: 'center', gap: '8px', color: '#64748b', fontSize: '12px', background: '#faf5ff', borderRadius: '6px' }}>
-                                              <Loader2 size={14} className="webcare-spin" color="#7e22ce" /> Querying complete record columns from MySQL database...
-                                            </div>
-                                          )}
-                                          {loadErr && !activeRow && (
-                                            <div style={{ padding: '8px 10px', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '6px', color: '#dc2626', fontSize: '12px' }}>
-                                              {loadErr}
-                                            </div>
-                                          )}
-                                          {!activeRow && !isLoading && !loadErr && (
-                                            <div style={{ padding: '10px 12px', background: '#f8fafc', border: '1px dashed #cbd5e1', borderRadius: '6px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                              <span style={{ fontSize: '12px', color: '#64748b' }}>Full row columns not yet loaded for record #{parsed.rowId || iss.row_id || 'N/A'}.</span>
-                                              <button type="button" className="webcare-btn" style={{ fontSize: '11px', padding: '3px 8px', background: '#7e22ce', color: '#ffffff', border: 'none', fontWeight: 600 }} onClick={() => loadDbRow(iss)}>
-                                                <Database size={11} /> Inspect Full Row
-                                              </button>
-                                            </div>
-                                          )}
-                                          {activeRow && (
-                                            <div style={{ border: '1px solid #e2e8f0', borderRadius: '8px', overflow: 'hidden', background: '#ffffff' }}>
-                                              <div style={{ maxHeight: '280px', overflowY: 'auto' }}>
-                                                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
-                                                  <thead>
-                                                    <tr style={{ background: '#faf5ff', borderBottom: '1px solid #e9d5ff', textAlign: 'left', position: 'sticky', top: 0, zIndex: 1 }}>
-                                                      <th style={{ padding: '8px 10px', width: '200px', color: '#6b21a8', fontWeight: 700 }}>Column Name</th>
-                                                      <th style={{ padding: '8px 10px', color: '#6b21a8', fontWeight: 700 }}>Stored Database Value</th>
-                                                    </tr>
-                                                  </thead>
-                                                  <tbody>
-                                                    {Object.entries(activeRow).map(([col, val], idx) => {
-                                                      const isFlagged = col === parsed.columnName || col === iss.column_name;
-                                                      const isPk = col === (iss.db_primary_key || 'id');
-                                                      const strVal = val === null ? 'NULL' : String(val);
-                                                      return (
-                                                        <tr key={col} style={{ borderBottom: idx < Object.keys(activeRow).length - 1 ? '1px solid #f1f5f9' : 'none', background: isFlagged ? '#fff1f2' : idx % 2 === 0 ? '#ffffff' : '#fcfcfd' }}>
-                                                          <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
-                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                                              <code style={{ fontWeight: 700, color: isFlagged ? '#e11d48' : 'var(--webcare-text-primary, #0f172a)' }}>{col}</code>
-                                                              {isPk && <span style={{ fontSize: '9px', background: '#e0e7ff', color: '#4338ca', padding: '1px 4px', borderRadius: '4px', fontWeight: 700 }}>PK</span>}
-                                                              {isFlagged && <span style={{ fontSize: '9px', background: '#fee2e2', color: '#b91c1c', padding: '1px 4px', borderRadius: '4px', fontWeight: 800 }}>FLAGGED</span>}
-                                                            </div>
-                                                          </td>
-                                                          <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
-                                                            <div style={{ fontFamily: 'monospace', color: val === null ? '#94a3b8' : isFlagged ? '#991b1b' : '#334155', wordBreak: 'break-all', whiteSpace: 'pre-wrap', maxHeight: '140px', overflowY: 'auto' }}>
-                                                              {strVal}
-                                                            </div>
-                                                          </td>
-                                                        </tr>
-                                                      );
-                                                    })}
-                                                  </tbody>
-                                                </table>
-                                              </div>
-                                            </div>
-                                          )}
-                                        </div>
-                                      );
-                                    })()}
                                   </div>
                                 )}
 
@@ -7124,39 +5121,7 @@ Source Code,${escapeCsv(code)}
 
       {/* VIEW 3: SCAN LOGS & HISTORY */}
       {navTab === 'logs' && (
-        <ScanLogsPage
-          apiRequest={apiRequest}
-          scanHistory={scanHistory}
-          historyLoading={historyLoading}
-          loadScanHistory={loadScanHistory}
-          handleClearAllScanHistory={handleClearAllScanHistory}
-          selectedScanDetail={selectedScanDetail}
-          setSelectedScanDetail={setSelectedScanDetail}
-          loadScanLogDetail={loadScanLogDetail}
-          scanning={scanning}
-          targetedScanning={targetedScanning}
-          handleNavTabChange={handleNavTabChange}
-          setVisualDiffModal={setVisualDiffModal}
-          handleOpenFileViewer={handleOpenFileViewer}
-          handleOpenChangelog={handleOpenChangelog}
-          canQuarantineIssue={canQuarantineIssue}
-          handleQuarantine={handleQuarantine}
-          handleRemediateUser={handleRemediateUser}
-          handleRemediateDbRow={handleRemediateDbRow}
-          handleDeleteCronHook={handleDeleteCronHook}
-          handleModerateComment={handleModerateComment}
-          handleFixPermissions={handleFixPermissions}
-          handleDisableWpDebug={handleDisableWpDebug}
-          handleOpenDbInspector={handleOpenDbInspector}
-          handleOpenPostViewer={handleOpenPostViewer}
-          setWhitelistModal={setWhitelistModal}
-          setCveModal={setCveModal}
-          handleUpdateIssue={handleUpdateIssue}
-          dbRowCache={dbRowCache}
-          loadDbRow={loadDbRow}
-          copiedIssuePath={copiedIssuePath}
-          setCopiedIssuePath={setCopiedIssuePath}
-        />
+        <ScanLogsPage apiRequest={apiRequest} />
       )}
 
       {/* VIEW: SYSTEM FORENSICS & DEEP DIAGNOSTICS */}
@@ -7165,7 +5130,6 @@ Source Code,${escapeCsv(code)}
           apiRequest={apiRequest}
           onNavigateToDashboard={() => handleNavTabChange('dashboard')}
           onNavigateToSupport={() => handleNavTabChange('about')}
-          scannedFiles={scannedFiles}
           initialSubTab={initialForensicsSubTab}
           onSubTabChange={setInitialForensicsSubTab}
           onOpenFileViewer={handleOpenFileViewer}
@@ -7177,13 +5141,6 @@ Source Code,${escapeCsv(code)}
       {(navTab === 'vault' || navTab === 'quarantine' || navTab === 'backup') && (
         <WebCareVaultPage
           apiRequest={apiRequest}
-          initialTab={
-            navTab === 'quarantine'
-              ? 'quarantine'
-              : navTab === 'backup'
-              ? 'database'
-              : ((new URLSearchParams(window.location.search).get('tab') as any) || 'quarantine')
-          }
           onNavigateToDashboard={() => handleNavTabChange('dashboard')}
         />
       )}
@@ -7202,29 +5159,7 @@ Source Code,${escapeCsv(code)}
 
       {/* 6. Vulnerabilities & Updates Dedicated Sub-Page */}
       {navTab === 'vulnerabilities' && (
-        <VulnerabilitiesPage
-          apiRequest={apiRequest}
-          onInspectCve={(cveList, componentName, version, updateUrl) => {
-            setCveModal({
-              isOpen: true,
-              issue: {
-                id: 0,
-                scan_id: 0,
-                engine: 'wordpress-updates',
-                type: 'vulnerable_software',
-                severity: 'critical',
-                confidence: 100,
-                file_path: componentName,
-                component_name: componentName,
-                installed_version: version,
-                update_url: updateUrl,
-                description: `${componentName} (v${version}) has ${cveList.length} documented CVE security advisory(s).`,
-                status: 'open',
-                cves: cveList
-              }
-            });
-          }}
-        />
+        <VulnerabilitiesPage apiRequest={apiRequest}/>
       )}
 
 
@@ -8439,245 +6374,11 @@ Source Code,${escapeCsv(code)}
         </div>
       )}
 
-      {/* =========================================================================
-          POPUP MODAL: DATABASE RECORD FORENSICS & INSPECTOR MODAL
-          ========================================================================= */}
-      {dbInspectorModal.isOpen && (
-        <div
-          className="webcare-modal-backdrop"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) {
-              setDbInspectorModal((prev) => ({ ...prev, isOpen: false }));
-            }
-          }}
-        >
-          <div className="webcare-modal-window webcare-modal-window-light" style={{ maxWidth: '980px', width: '95%' }}>
-            {/* Modal Header */}
-            <div className="webcare-post-modal-header">
-              <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flex: 1, minWidth: 0 }}>
-                <div className="webcare-modal-icon-badge" style={{ background: 'linear-gradient(135deg, #ec4899, #be185d)' }}>
-                  <Database size={22} color="#ffffff" />
-                </div>
-                <div style={{ minWidth: 0, flex: 1 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                    <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)', fontFamily: 'monospace' }}>
-                      {dbInspectorModal.data?.table || dbInspectorModal.issue?.table_name || 'Database Record'}
-                    </h3>
-                    <span className="webcare-type-badge-db" style={{ background: '#fdf2f8', color: '#9d174d', borderColor: '#fbcfe8' }}>
-                      ROW #{dbInspectorModal.data?.row_id || dbInspectorModal.issue?.row_id || ''}
-                    </span>
-                    {dbInspectorModal.data?.primary_key && (
-                      <span className="webcare-badge" style={{ background: '#f1f5f9', color: '#475569' }}>
-                        PK: {dbInspectorModal.data.primary_key}
-                      </span>
-                    )}
-                    {dbInspectorModal.data?.is_log_table && (
-                      <span className="webcare-badge" style={{ background: '#fef3c7', color: '#b45309' }}>
-                        LOG / AUDIT TABLE
-                      </span>
-                    )}
-                    {dbInspectorModal.issue && (
-                      <span className={`webcare-badge webcare-badge-${dbInspectorModal.issue.severity}`}>
-                        {dbInspectorModal.issue.severity.toUpperCase()} THREAT
-                      </span>
-                    )}
-                  </div>
-                  <div style={{ fontSize: '12px', color: '#64748b', marginTop: '4px' }}>
-                    Database Table Forensic Inspector &bull; Live MySQL record inspection with pre-action auto-backup
-                  </div>
-                </div>
-              </div>
+      {accountReview && <AccountFindingReview {...accountReview} request={apiRequest}
+        onClose={() => setAccountReview(null)} onChange={() => void loadLatestScan()} />}
 
-              {/* Header Actions */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
-                {dbInspectorModal.issue && (dbInspectorModal.data?.row || (dbInspectorModal.data && typeof dbInspectorModal.data === 'object' && Object.keys(dbInspectorModal.data).length > 0) || dbInspectorModal.issue?.db_row || dbRowCache[dbInspectorModal.issue.id]?.row) && (
-                  <Fragment>
-                    {dbInspectorModal.issue.column_name && (
-                      <button
-                        type="button"
-                        className="webcare-btn"
-                        style={{ background: '#fffbeb', color: '#b45309', border: '1px solid #fde68a', padding: '7px 12px', fontSize: '12px', fontWeight: 600 }}
-                        onClick={() => {
-                          if (dbInspectorModal.issue) {
-                            handleRemediateDbRow(dbInspectorModal.issue, 'cleanse_field');
-                            setDbInspectorModal((prev) => ({ ...prev, isOpen: false }));
-                          }
-                        }}
-                        title={`Cleanse only column '${dbInspectorModal.issue.column_name}' while keeping row intact`}
-                      >
-                        <RotateCcw size={13} /> Cleanse Column
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="webcare-btn"
-                      style={{ background: '#fff1f2', color: '#e11d48', border: '1px solid #fecdd3', padding: '7px 14px', fontSize: '12px', fontWeight: 600 }}
-                      onClick={() => {
-                        if (dbInspectorModal.issue) {
-                          handleRemediateDbRow(dbInspectorModal.issue, 'delete_row');
-                          setDbInspectorModal((prev) => ({ ...prev, isOpen: false }));
-                        }
-                      }}
-                      title="Delete this malicious log row from MySQL with pre-action auto-backup"
-                    >
-                      <Trash2 size={13} /> Delete Row (Auto-Backup)
-                    </button>
-                  </Fragment>
-                )}
-
-                <button
-                  type="button"
-                  className="webcare-modal-close-btn-light"
-                  onClick={() => setDbInspectorModal((prev) => ({ ...prev, isOpen: false }))}
-                  title="Close popup (Esc)"
-                >
-                  <X size={18} />
-                </button>
-              </div>
-            </div>
-
-            {/* Modal Body */}
-            <div style={{ padding: '24px', flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '20px' }}>
-              {dbInspectorModal.loading && (
-                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '280px', color: '#64748b', gap: '12px' }}>
-                  <Loader2 size={36} className="webcare-spin" color="#be185d" />
-                  <div style={{ fontSize: '14px' }}>Querying MySQL row data from database...</div>
-                </div>
-              )}
-
-              {!dbInspectorModal.loading && dbInspectorModal.error && (
-                <div style={{ padding: '36px', textAlign: 'center', color: '#ef4444' }}>
-                  <XCircle size={40} style={{ margin: '0 auto 10px auto' }} />
-                  <h4>Unable to Query Database Record</h4>
-                  <p style={{ color: '#64748b' }}>{dbInspectorModal.error}</p>
-                </div>
-              )}
-
-              {!dbInspectorModal.loading && !dbInspectorModal.error && (() => {
-                const rowObj = (dbInspectorModal.data?.row && typeof dbInspectorModal.data.row === 'object' ? dbInspectorModal.data.row : null)
-                  || (dbInspectorModal.data && !dbInspectorModal.data.row && typeof dbInspectorModal.data === 'object' && Object.keys(dbInspectorModal.data).length > 0 ? dbInspectorModal.data : null)
-                  || dbInspectorModal.issue?.db_row
-                  || (dbInspectorModal.issue ? dbRowCache[dbInspectorModal.issue.id]?.row : null);
-
-                if (!rowObj || typeof rowObj !== 'object' || Object.keys(rowObj).length === 0) {
-                  return (
-                    <div style={{ padding: '36px', textAlign: 'center', color: '#64748b' }}>
-                      <Database size={40} style={{ margin: '0 auto 10px auto', opacity: 0.5 }} />
-                      <h4>No Row Data Returned</h4>
-                      <p>The record might have been removed or cannot be retrieved from MySQL.</p>
-                      <button
-                        type="button"
-                        className="webcare-btn"
-                        style={{ marginTop: '12px', background: '#f5f3ff', color: '#6d28d9', border: '1px solid #ddd6fe' }}
-                        onClick={() => {
-                          if (dbInspectorModal.issue) handleOpenDbInspector(dbInspectorModal.issue);
-                        }}
-                      >
-                        <RotateCcw size={12} /> Retry Query
-                      </button>
-                    </div>
-                  );
-                }
-
-                return (
-                <Fragment>
-                  {/* Context Intelligence Advisory */}
-                  {dbInspectorModal.data?.is_log_table ? (
-                    <div style={{ background: '#fff7ed', border: '1px solid #fed7aa', borderRadius: '8px', padding: '14px 18px', display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
-                      <AlertTriangle size={20} color="#ea580c" style={{ flexShrink: 0, marginTop: '2px' }} />
-                      <div style={{ fontSize: '13px', color: '#9a3412', lineHeight: '1.5' }}>
-                        <strong>Redirection / Access Log Context:</strong> This table stores historical HTTP requests logged by a WordPress plugin. An external attacker probe sent a URL containing a malicious payload (e.g. suspicious encoded script strings), and the plugin recorded it here. It is an audit record of a past probe rather than executed server code. You can safely delete this row to clean your audit log.
-                      </div>
-                    </div>
-                  ) : (
-                    <div style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '8px', padding: '14px 18px', display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
-                      <ShieldCheck size={20} color="#16a34a" style={{ flexShrink: 0, marginTop: '2px' }} />
-                      <div style={{ fontSize: '13px', color: '#166534', lineHeight: '1.5' }}>
-                        <strong>Before changing a row</strong> keep a current database backup. A local snapshot can help recover an individual change.
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Flagged Column Highlight */}
-                  {dbInspectorModal.issue?.column_name && (
-                    <div style={{ background: '#fff1f2', border: '1px solid #fecdd3', borderRadius: '8px', padding: '16px' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                        <div style={{ fontSize: '12px', color: '#991b1b', fontWeight: 700, textTransform: 'uppercase' }}>
-                          Flagged Malicious Column: <code>{dbInspectorModal.issue.column_name}</code>
-                        </div>
-                        {(dbInspectorModal.issue?.confidence_score ?? 0) >= 90 ? (
-                          <span className="webcare-badge webcare-badge-critical">Priority Review</span>
-                        ) : (
-                          <span className="webcare-badge webcare-badge-warning">Needs Review</span>
-                        )}
-                      </div>
-                      <pre style={{ background: '#450a0a', color: '#fca5a5', padding: '12px', borderRadius: '6px', overflowX: 'auto', fontSize: '12px', margin: 0, fontFamily: 'monospace', whiteSpace: 'pre-wrap', maxHeight: '180px' }}>
-                        {String(rowObj[dbInspectorModal.issue.column_name] ?? dbInspectorModal.issue.code_snippet ?? '')}
-                      </pre>
-                    </div>
-                  )}
-
-                  {/* All Columns Table */}
-                  <div>
-                    <h4 style={{ margin: '0 0 10px 0', fontSize: '14px', color: 'var(--webcare-text-title, #0f172a)', fontWeight: 700 }}>
-                      Complete MySQL Row Data ({Object.keys(rowObj).length} Columns):
-                    </h4>
-                    <div style={{ border: '1px solid var(--webcare-border, #e2e8f0)', borderRadius: '8px', overflow: 'hidden' }}>
-                      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
-                        <thead>
-                          <tr style={{ background: 'var(--webcare-bg-surface, #f8fafc)', borderBottom: '1px solid var(--webcare-border, #e2e8f0)', textAlign: 'left' }}>
-                            <th style={{ padding: '10px 14px', width: '220px', color: '#475569', fontWeight: 600 }}>Column Name</th>
-                            <th style={{ padding: '10px 14px', color: '#475569', fontWeight: 600 }}>Stored Value</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {Object.entries(rowObj).map(([col, val], idx) => {
-                            const isFlaggedCol = col === dbInspectorModal.issue?.column_name;
-                            const isPk = col === dbInspectorModal.data?.primary_key;
-                            const strVal = val === null ? 'NULL' : String(val);
-                            return (
-                              <tr key={col} style={{ borderBottom: idx < Object.keys(rowObj).length - 1 ? '1px solid #f1f5f9' : 'none', background: isFlaggedCol ? '#fff1f2' : idx % 2 === 0 ? '#ffffff' : '#fcfcfd' }}>
-                                <td style={{ padding: '10px 14px', verticalAlign: 'top' }}>
-                                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                    <strong style={{ fontFamily: 'monospace', color: isFlaggedCol ? '#e11d48' : 'var(--webcare-text-primary, #0f172a)' }}>{col}</strong>
-                                    {isPk && <span style={{ fontSize: '10px', background: '#e0e7ff', color: '#4338ca', padding: '1px 5px', borderRadius: '4px', fontWeight: 700 }}>PK</span>}
-                                    {isFlaggedCol && <span style={{ fontSize: '10px', background: '#fee2e2', color: '#b91c1c', padding: '1px 5px', borderRadius: '4px', fontWeight: 700 }}>FLAGGED</span>}
-                                  </div>
-                                </td>
-                                <td style={{ padding: '10px 14px', verticalAlign: 'top' }}>
-                                  <div style={{ fontFamily: 'monospace', color: val === null ? '#94a3b8' : isFlaggedCol ? '#991b1b' : '#334155', wordBreak: 'break-all', whiteSpace: 'pre-wrap', maxHeight: '160px', overflowY: 'auto' }}>
-                                    {strVal}
-                                  </div>
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                </Fragment>
-                );
-              })()}
-            </div>
-
-            {/* Modal Footer */}
-            <div style={{ background: 'var(--webcare-bg-surface, #f8fafc)', padding: '14px 24px', borderTop: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div style={{ fontSize: '12px', color: '#64748b' }}>
-                <strong>Before you continue</strong> review the selected rows and make a database backup. Check the result after each change.
-              </div>
-              <button
-                type="button"
-                className="webcare-btn"
-                style={{ background: '#e2e8f0', color: '#334155', padding: '6px 14px', fontSize: '13px' }}
-                onClick={() => setDbInspectorModal((prev) => ({ ...prev, isOpen: false }))}
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {dbFinding !== null && <DatabaseFindingReview key={dbFinding} issueId={dbFinding} request={apiRequest}
+        onClose={() => setDbFinding(null)} onChange={() => void loadLatestScan()} />}
 
       {/* MODAL 3: CVE SECURITY ADVISORY & FORENSIC INSPECTOR */}
       {cveModal.isOpen && cveModal.issue && (
@@ -9045,122 +6746,21 @@ Source Code,${escapeCsv(code)}
         issueId={visualDiffModal.issueId}
         onClose={() => setVisualDiffModal({ isOpen: false, filePath: null, issueId: null })}
         apiRequest={apiRequest}
-        onRemediated={(remediatedPath, remediatedIssueId) => {
-          const isMatch = (item: any) => {
-            if (remediatedIssueId && item.id === remediatedIssueId) return true;
-            if (remediatedPath && item.file_path) {
-              if (item.file_path === remediatedPath) return true;
-              const p1 = item.file_path.replace(/\\/g, '/').toLowerCase();
-              const p2 = remediatedPath.replace(/\\/g, '/').toLowerCase();
-              if (p1 === p2 || p1.endsWith(p2) || p2.endsWith(p1)) return true;
-            }
-            return false;
-          };
-
-          // 1. Immediately update deep scanner findings
-          setIssues((prev) =>
-            prev.map((i) => (isMatch(i) ? { ...i, status: 'repaired' } : i))
-          );
-
-          // 2. Immediately update targeted scan results if open
-          if (targetedResult) {
-            setTargetedResult((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    issues: prev.issues.map((i) => (isMatch(i) ? { ...i, status: 'repaired' } : i)),
-                  }
-                : null
-            );
-          }
-
-          // 3. Immediately update selected historical scan on Scan Logs & Audit History page
-          setSelectedScanDetail((prev) => {
-            if (!prev) return null;
-            const updatedIssues = prev.issues.map((i) =>
-              isMatch(i) ? { ...i, status: 'repaired' } : i
-            );
-            const openIssuesCount = updatedIssues.filter(
-              (i) => i.status !== 'ignored' && !i.is_whitelisted && i.status !== 'repaired' && i.status !== 'quarantined'
-            ).length;
-            return {
-              ...prev,
-              issues: updatedIssues,
-              scan: {
-                ...prev.scan,
-                issues_found: openIssuesCount,
-              },
-            };
-          });
-
-          // 4. Update scan history list entry
-          setScanHistory((prev) =>
-            prev.map((scan) => {
-              if (selectedScanDetail && scan.id === selectedScanDetail.scan?.id) {
-                return {
-                  ...scan,
-                  issues_found: Math.max(0, (scan.issues_found || 1) - 1),
-                };
-              }
-              return scan;
-            })
-          );
-
-          // 5. Background sync for latest scan and active scan detail
-          loadLatestScan();
-          if (selectedScanDetail?.scan?.id) {
-            const currentScanId = selectedScanDetail.scan.id;
-            apiRequest({ path: `/webcare-pro-security/v1/scan/history/${currentScanId}` })
-              .then((res: any) => {
-                if (res?.success) {
-                  setSelectedScanDetail((prev: any) => {
-                    if (!prev || prev.scan?.id !== currentScanId) return prev;
-                    return normalizeScanLogDetail(res, prev);
-                  });
-                }
-              })
-              .catch((err) => console.error('Silent scan history sync failed', err));
-          }
-        }}
+        onRemediated={() => void loadLatestScan()}
         onAiAnalyze={handleAiAnalyzeCode}
       />
 
 
-      <WhitelistModal
-        isOpen={whitelistModal.isOpen}
-        issue={whitelistModal.issue}
-        onClose={() => setWhitelistModal({ isOpen: false, issue: null })}
+      {whitelistModal && <WhitelistModal
+        issue={whitelistModal}
+        onClose={() => setWhitelistModal(null)}
         onSuccess={() => {
-          if (whitelistModal.issue?.id) {
-            const targetId = whitelistModal.issue.id;
-            const isMatch = (item: any) => String(item.id) === String(targetId);
-            setIssues((prev) =>
-              prev.map((i) => (isMatch(i) ? { ...i, status: 'ignored', is_whitelisted: true } : i))
-            );
-            if (targetedResult) {
-              setTargetedResult((prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      issues: prev.issues.map((i) => (isMatch(i) ? { ...i, status: 'ignored', is_whitelisted: true } : i)),
-                    }
-                  : null
-              );
-            }
-            setSelectedScanDetail((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    issues: prev.issues.map((i) => (isMatch(i) ? { ...i, status: 'ignored', is_whitelisted: true } : i)),
-                  }
-                : null
-            );
-          }
-          loadLatestScan();
-          loadScanHistory();
+          setWhitelistModal(null);
+          showGlobalToast('success', __('Review saved. You can reopen findings in Scanner and end future exceptions in Exceptions.', 'webcare-pro-security'));
+          void loadLatestScan();
         }}
         apiRequest={apiRequest}
-      />
+      />}
 
       {/* First-Time 3D Aesthetic Welcome & Pre-Flight System Readiness Modal */}
       <WelcomeModal
@@ -9275,21 +6875,13 @@ Source Code,${escapeCsv(code)}
         </div>
       )}
 
-      {/* Global Command Center / All Modules Mega-Menu */}
-      <MegaMenuModal
-        isOpen={megaMenuOpen}
-        onClose={() => setMegaMenuOpen(false)}
-        onNavigate={(slug, tab, section, subtab) => {
-          window.location.href = buildAdminUrl(slug, tab, section, subtab ? { subtab } : {});
-        }}
-        currentTab={navTab}
-      />
-
-      {/* 1-Click Fix My Site Rescue Assistant Modal */}
       <RescueAssistantModal
         isOpen={rescueModalOpen}
-        onClose={() => setRescueModalOpen(false)}
-        onPauseChange={(ps) => setRescuePaused(Boolean(ps?.paused))}
+        onClose={() => {
+          setRescueModalOpen(false);
+          if (new URLSearchParams(window.location.search).has('rescue')) navigateToRoute('webcare-pro-security');
+        }}
+        onPauseChange={overview.refresh}
       />
     </div>
   );

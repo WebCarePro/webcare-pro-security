@@ -1020,140 +1020,29 @@ class WafFileLogger {
     }
 
     /**
-     * Compute aggregate metrics and statistics from daily JSON files.
-     *
-     * @param string $range 'today'|'7days'|'30days'|'6months'|'all'
-     * @return array
+     * Read the same UTC partitions, rotations and limits used by Activity.
+     * Skip the per-row display index. Never report a partial read as zero.
      */
     public static function get_log_stats(string $range = 'today'): array {
-        $files = self::resolve_target_files(['range' => $range]);
+        $date = gmdate('Y-m-d');
+        $missing = ['complete' => false, 'range' => $range, 'through_utc' => $date];
+        $dir = self::get_storage_dir();
+        if (!in_array($range, ['today', '7days', '30days', '6months', 'all'], true)
+            || $dir === '' || !is_dir($dir) || !is_readable($dir)) {
+            return $missing;
+        }
 
-        $total_intercepted = 0;
-        $blocked_count     = 0;
-        $detected_count    = 0;
-        $unique_ips        = [];
-        $categories        = [];
-        $top_ips           = [];
-        $targets           = [];
-        $methods           = [];
-        $hourly_buckets    = [];
-
-        $one_day_ago = time() - 86400;
-
-        foreach ($files as $filepath) {
-            if (!file_exists($filepath) || !is_readable($filepath)) {
-                continue;
+        try {
+            $files = array_reverse(self::resolve_target_files(['range' => $range]));
+            $query = new WafLogQuery(['overview' => true]);
+            $summary = $query->pages($files, static fn(array $row): bool => false, '', 0, 1)->current()['overview'];
+            if (!is_array($summary) || $date !== gmdate('Y-m-d')) {
+                return $missing;
             }
-
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Low-memory progressive streaming of partitioned JSONL log files
-            $handle = @fopen($filepath, 'r');
-            if (!$handle) {
-                continue;
-            }
-
-            while (($line = fgets($handle)) !== false) {
-                $line = trim($line);
-                if ($line === '' || $line[0] !== '{') {
-                    continue;
-                }
-
-                $rec = json_decode($line, true);
-                if (!is_array($rec)) {
-                    continue;
-                }
-
-                $total_intercepted++;
-                $action = $rec['action_taken'] ?? 'blocked';
-                $ip     = $rec['ip_address'] ?? 'unknown';
-                $cat    = $rec['rule_category'] ?? 'general';
-                $uri    = $rec['request_uri'] ?? '/';
-                $method = $rec['request_method'] ?? 'GET';
-                $ts     = (int) ($rec['timestamp'] ?? (isset($rec['created_at']) ? strtotime($rec['created_at']) : 0));
-
-                if ($action === 'blocked') {
-                    $blocked_count++;
-                } else {
-                    $detected_count++;
-                }
-
-                $unique_ips[$ip] = true;
-
-                $categories[$cat]  = ($categories[$cat] ?? 0) + 1;
-                $targets[$uri]     = ($targets[$uri] ?? 0) + 1;
-                $methods[$method]  = ($methods[$method] ?? 0) + 1;
-
-                if (!isset($top_ips[$ip])) {
-                    $top_ips[$ip] = [
-                        'count'          => 0,
-                        'last_seen'      => $rec['created_at'] ?? '',
-                        'primary_reason' => $cat,
-                    ];
-                }
-                $top_ips[$ip]['count']++;
-
-                if ($ts >= $one_day_ago) {
-                    $slot = gmdate('Y-m-d H:00', $ts);
-                    $hourly_buckets[$slot] = ($hourly_buckets[$slot] ?? 0) + 1;
-                }
-            }
-
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Stream resource cleanup
-            fclose($handle);
+            return ['complete' => true, 'range' => $range, 'through_utc' => $date] + $summary;
+        } catch (\RuntimeException) {
+            return $missing;
         }
-
-        // Sort Top Categories
-        arsort($categories);
-        $top_categories = [];
-        foreach (array_slice($categories, 0, 8, true) as $k => $v) {
-            $top_categories[] = ['rule_category' => $k, 'count' => $v];
-        }
-
-        // Sort Top IPs
-        uasort($top_ips, function ($a, $b) {
-            return $b['count'] <=> $a['count'];
-        });
-        $formatted_top_ips = [];
-        foreach (array_slice($top_ips, 0, 10, true) as $ip_str => $data) {
-            $formatted_top_ips[] = [
-                'ip_address'     => $ip_str,
-                'count'          => $data['count'],
-                'last_seen'      => $data['last_seen'],
-                'primary_reason' => $data['primary_reason'],
-            ];
-        }
-
-        // Sort Top Targets
-        arsort($targets);
-        $top_targets = [];
-        foreach (array_slice($targets, 0, 8, true) as $k => $v) {
-            $top_targets[] = ['request_uri' => $k, 'count' => $v];
-        }
-
-        // Sort Methods
-        arsort($methods);
-        $methods_breakdown = [];
-        foreach ($methods as $k => $v) {
-            $methods_breakdown[] = ['request_method' => $k, 'count' => $v];
-        }
-
-        // Format Hourly Trend
-        ksort($hourly_buckets);
-        $hourly_trend = [];
-        foreach ($hourly_buckets as $slot => $count) {
-            $hourly_trend[] = ['hour_slot' => $slot, 'count' => $count];
-        }
-
-        return [
-            'total_intercepted' => $total_intercepted,
-            'blocked_24h'       => $blocked_count,
-            'detected_learning' => $detected_count,
-            'unique_attack_ips' => count($unique_ips),
-            'top_categories'    => $top_categories,
-            'top_ips'           => $formatted_top_ips,
-            'top_targets'       => $top_targets,
-            'methods_breakdown' => $methods_breakdown,
-            'hourly_trend'      => $hourly_trend,
-        ];
     }
 
     /**
@@ -1493,7 +1382,7 @@ class WafFileLogger {
         }
 
         $now = time();
-        if (function_exists('apcu_fetch') && function_exists('apcu_store') && filter_var(ini_get('apc.enabled'), FILTER_VALIDATE_BOOL)) {
+        if (function_exists('apcu_enabled') && apcu_enabled() && function_exists('apcu_fetch') && function_exists('apcu_store')) {
             $ok = false;
             $exp = apcu_fetch($cache_key, $ok);
             if ($ok && is_int($exp) && $exp > $now) {
@@ -1647,7 +1536,7 @@ class WafFileLogger {
         $now = time();
         $key = 'webcareproscan_waf_surge_60s';
 
-        if (function_exists('apcu_fetch') && function_exists('apcu_store') && filter_var(ini_get('apc.enabled'), FILTER_VALIDATE_BOOL)) {
+        if (function_exists('apcu_enabled') && apcu_enabled() && function_exists('apcu_fetch') && function_exists('apcu_store')) {
             $ok   = false;
             $data = apcu_fetch($key, $ok);
             if (!$ok || !is_array($data) || ($now - (int) ($data['start'] ?? 0)) >= $window_seconds) {
@@ -1666,7 +1555,7 @@ class WafFileLogger {
         if (!is_dir($dir) && !self::ensure_directory_secured()) {
             return 1;
         }
-        $suffix = class_exists('\WebCareProScanner\Security\SecretVault') && method_exists('\WebCareProScanner\Security\SecretVault', 'get_key')
+        $suffix = class_exists(\WebCareProScanner\Security\SecretVault::class)
             ? substr(hash_hmac('sha256', 'waf_surge_window_v1', (string) \WebCareProScanner\Security\SecretVault::get_key()), 0, 16)
             : (function_exists('wp_hash') ? substr(wp_hash('webcareproscan_surge_window_v1'), 0, 16) : substr(hash('sha256', $dir . '|surge_window_v1'), 0, 16));
         $file   = $dir . '/surge-window-' . $suffix . '.json';

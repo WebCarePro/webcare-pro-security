@@ -1,7 +1,6 @@
 <?php
 namespace WebCareProScanner\Api;
 
-use WebCareProScanner\Findings\WhitelistManager;
 use WebCareProScanner\Integrity\BehavioralBaselineEngine;
 use WebCareProScanner\Remediation\TransactionalRemediation;
 use WebCareProScanner\Quarantine\QuarantineManager;
@@ -55,7 +54,6 @@ class MCPAgentService {
     ];
 
     const MUTATING_TOOLS = [
-        'webcareproscan_whitelist_finding',
         'webcareproscan_rollback_remediation',
         'webcareproscan_deploy_virtual_patch',
         'webcareproscan_quarantine_file',
@@ -278,9 +276,6 @@ class MCPAgentService {
                     'list'    => [],
                 ];
             }
-            $tx_started = true;
-            $committed  = false;
-
             try {
                 // Clear any previous error before query
                 $wpdb->last_error = '';
@@ -466,13 +461,10 @@ class MCPAgentService {
                     ];
                 }
 
-                $committed = true;
             } catch (\Throwable $e) {
-                if ($tx_started && !$committed) {
-                    try {
-                        $wpdb->query('ROLLBACK');
-                    } catch (\Throwable) {}
-                }
+                try {
+                    $wpdb->query('ROLLBACK');
+                } catch (\Throwable) {}
                 try {
                     \WebCareProScanner\System\AuditLogger::log_operational('mcp_ledger_mutation_failed', [
                         'stage'    => 'transaction_exception',
@@ -741,7 +733,7 @@ class MCPAgentService {
         }
         if ($tool === 'webcareproscan_save_custom_visual_rule') {
             $check = MCPAntiLockoutValidator::validate_custom_rule($args);
-            if ((int) ($check['escalate_tier'] ?? 0) > $base) {
+            if ($check['escalate_tier'] > $base) {
                 $base = (int) $check['escalate_tier'];
             }
             if (($args['action_type'] ?? '') === 'allow') {
@@ -999,41 +991,6 @@ class MCPAgentService {
                             'description' => 'Filter by approval status (default: pending_approval)',
                         ],
                     ],
-                ],
-            ],
-            [
-                'name'        => 'webcareproscan_whitelist_finding',
-                'description' => 'Suppress false-positive finding by exact SHA-256 hash-lock, file path, or issue signature with audit reason.',
-                'category'    => 'mutating',
-                'isMutating'  => true,
-                'policy'      => self::get_tool_policy('webcareproscan_whitelist_finding'),
-                'inputSchema' => [
-                    'type'       => 'object',
-                    'properties' => [
-                        'target_path' => [
-                            'type'        => 'string',
-                            'description' => 'Relative file path under WordPress root (e.g. wp-content/plugins/custom/lib.php)',
-                        ],
-                        'rule_type' => [
-                            'type'        => 'string',
-                            'enum'        => ['file_hash', 'file_path', 'issue_type'],
-                            'description' => 'Type of whitelist matching (file_hash is strongest: auto-invalidates if modified)',
-                        ],
-                        'duration' => [
-                            'type'        => 'string',
-                            'enum'        => ['30_days', '90_days', 'permanent'],
-                            'description' => 'Suppression lifespan before re-audit is required',
-                        ],
-                        'reason' => [
-                            'type'        => 'string',
-                            'description' => 'Administrator explanation for whitelisting this code/file',
-                        ],
-                        'issue_id' => [
-                            'type'        => 'integer',
-                            'description' => 'Optional database issue ID to immediately mark as ignored',
-                        ],
-                    ],
-                    'required' => ['target_path', 'reason'],
                 ],
             ],
             [
@@ -1374,9 +1331,7 @@ class MCPAgentService {
         ];
 
         foreach ($tools as &$base_t) {
-            if (!isset($base_t['tier'])) {
-                $base_t['tier'] = self::get_tool_tier((string) ($base_t['name'] ?? ''));
-            }
+            $base_t['tier'] = self::get_tool_tier($base_t['name']);
         }
         unset($base_t);
 
@@ -1429,7 +1384,7 @@ class MCPAgentService {
         $bucket = substr(hash('sha256', $identifier), 0, 24);
         if (class_exists(\WebCareProScanner\Firewall\Core\FastLocalStore::class)) {
             $res = \WebCareProScanner\Firewall\Core\FastLocalStore::increment('mcp_rl', $bucket, 60);
-            return (int) ($res['count'] ?? 1) <= $limit_per_min;
+            return $res['count'] <= $limit_per_min;
         }
         $transient_key = 'webcareproscan_mcp_rl_' . substr($bucket, 0, 16);
         $current = (int) get_transient($transient_key);
@@ -1766,10 +1721,6 @@ class MCPAgentService {
 
             case 'webcareproscan_list_staged_actions':
                 $response = self::tool_list_staged_actions($args);
-                break;
-
-            case 'webcareproscan_whitelist_finding':
-                $response = self::tool_whitelist_finding($args);
                 break;
 
             case 'webcareproscan_rollback_remediation':
@@ -2202,7 +2153,7 @@ class MCPAgentService {
             if ($step_up_secret !== '') {
                 $step_up_rl_key = 'webcareproscan_mcp_stepup_rl_' . hash('sha256', $uid . '|' . (class_exists(\WebCareProScanner\Firewall\FirewallEngine::class) ? \WebCareProScanner\Firewall\FirewallEngine::get_client_ip() : 'local'));
                 $step_up_count  = class_exists(\WebCareProScanner\Firewall\Core\FastLocalStore::class)
-                    ? (int) (\WebCareProScanner\Firewall\Core\FastLocalStore::increment('mcp_stepup_rl', $step_up_rl_key, 300)['count'] ?? 1)
+                    ? (int) \WebCareProScanner\Firewall\Core\FastLocalStore::increment('mcp_stepup_rl', $step_up_rl_key, 300)['count']
                     : ((int) get_transient($step_up_rl_key) + 1);
                 if (!class_exists(\WebCareProScanner\Firewall\Core\FastLocalStore::class)) {
                     set_transient($step_up_rl_key, $step_up_count, 300);
@@ -2219,9 +2170,7 @@ class MCPAgentService {
                 }
                 if ($has_2fa) {
                     // Enforce replay-protected 2FA (TOTP or backup code) with no password downgrade when 2FA is enabled.
-                    $totp_res = method_exists(TwoFactorAuth::class, 'verify_totp_attempt')
-                        ? TwoFactorAuth::verify_totp_attempt($uid, $step_up_secret)
-                        : ['valid' => false];
+                    $totp_res = TwoFactorAuth::verify_totp_attempt($uid, $step_up_secret);
                     if (!empty($totp_res['valid'])) {
                         $step_up_ok = true;
                     } elseif (TwoFactorAuth::verify_and_consume_backup_code($uid, $step_up_secret)) {
@@ -2253,16 +2202,7 @@ class MCPAgentService {
         if (!add_option($claim_key, time(), '', false)) {
             $claim_time = (int) get_option($claim_key, 0);
             // Recover abandoned claims: claim > 120s old AND action still pending_approval (e.g. PHP crashed right after claiming)
-            if ($claim_time > 0 && (time() - $claim_time) > 120 && $target_action['status'] === 'pending_approval') {
-                delete_option($claim_key);
-                if (!add_option($claim_key, time(), '', false)) {
-                    return [
-                        'success' => false,
-                        'status'  => 409,
-                        'message' => __('Staged action already claimed or executed.', 'webcare-pro-security'),
-                    ];
-                }
-            } else {
+            if ($claim_time <= 0 || time() - $claim_time <= 120 || !self::reclaim_abandoned_action($claim_key)) {
                 return [
                     'success' => false,
                     'status'  => 409,
@@ -2604,31 +2544,9 @@ class MCPAgentService {
         ];
     }
 
-    private static function tool_whitelist_finding(array $args): array {
-        $target_path = sanitize_text_field($args['target_path'] ?? '');
-        $rule_type   = sanitize_text_field($args['rule_type'] ?? 'file_hash');
-        $duration    = sanitize_text_field($args['duration'] ?? '90_days');
-        $reason      = sanitize_text_field($args['reason'] ?? 'Whitelisted autonomously by MCP Agent');
-        $issue_id    = isset($args['issue_id']) ? (int) $args['issue_id'] : null;
-
-        $res = WhitelistManager::add_rule([
-            'target_path' => $target_path,
-            'rule_type'   => $rule_type,
-            'duration'    => $duration,
-            'reason'      => $reason,
-            'issue_id'    => $issue_id,
-        ]);
-
-        return [
-            'isError' => empty($res['success']),
-            'content' => [
-                [
-                    'type' => 'text',
-                    'text' => wp_json_encode($res, JSON_PRETTY_PRINT),
-                ],
-            ],
-            'result'  => $res,
-        ];
+    /** The pending action is checked again under the ledger mutex before execution. */
+    private static function reclaim_abandoned_action(string $claim_key): bool {
+        return delete_option($claim_key) && add_option($claim_key, time(), '', false);
     }
 
     private static function tool_rollback_remediation(array $args): array {
@@ -3196,7 +3114,7 @@ class MCPAgentService {
                 $out['force_stage']   = true;
             }
             if (($args['action_type'] ?? '') === 'allow') {
-                $out['escalate_tier'] = max((int) ($out['escalate_tier'] ?? 0), 3);
+                $out['escalate_tier'] = max($out['escalate_tier'], 3);
                 $out['force_stage']   = true;
             }
             $out['warnings'] = $lock_check['warnings'];
@@ -3242,7 +3160,6 @@ class MCPAgentService {
                 'webcareproscan_restore_quarantined_file',
                 'webcareproscan_delete_quarantined_file',
                 'webcareproscan_undo_last_mcp_change',
-                'webcareproscan_whitelist_finding',
                 'webcareproscan_rollback_remediation',
                 'webcareproscan_update_plugin_settings',
             ], true)
@@ -3252,7 +3169,7 @@ class MCPAgentService {
 
             if ($is_permissive) {
                 $out['force_stage']   = true;
-                $out['escalate_tier'] = max((int) ($out['escalate_tier'] ?? 0), 3);
+                $out['escalate_tier'] = max($out['escalate_tier'], 3);
                 $out['warnings'][]    = __('Tainted Session Guard: Active session observed untrusted external telemetry. Sensitive operation was escalated to Staged Action confirmation queue.', 'webcare-pro-security');
             }
         }

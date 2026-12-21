@@ -37,7 +37,15 @@ final class NdjsonFallbackStore {
             return 0;
         }
 
-        return (int) self::withLock($safe, static function (string $dir, string $dataPath, string $seqPath) use ($record, $maxRows): int {
+        return (int) self::withLock($safe, static function (string $dir, string $dataPath, string $seqPath) use ($safe, $record, $maxRows): int {
+            // Match the unique scan operation constraint under the same lock that appends the row.
+            if ($safe === 'scans' && isset($record['operation_id'])) {
+                foreach (self::iterateRowsUnlocked($dataPath) as $existing) {
+                    if (($existing['operation_id'] ?? null) === $record['operation_id']) {
+                        return 0;
+                    }
+                }
+            }
             $seq = self::readCheckpoint($seqPath);
             $explicitId = isset($record['id']) && is_numeric($record['id']) && (int) $record['id'] > 0
                 ? (int) $record['id']
@@ -78,7 +86,7 @@ final class NdjsonFallbackStore {
      * Bulk-insert records under a single exclusive lock acquisition.
      *
      * @param string                            $collection
-     * @param array<int, array<string, mixed>>  $records
+     * @param array<int, mixed> $records Each input must be a row. Reject the batch on invalid input.
      * @param int                               $maxRows Optional FIFO row cap (0 = unlimited).
      * @return int Number of inserted records.
      */

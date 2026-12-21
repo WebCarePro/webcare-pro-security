@@ -1,3 +1,6 @@
+import { __ } from '@wordpress/i18n';
+import { useWebCareRoute } from './hooks/useWebCareRoute';
+import { navigateToRoute } from './utils/routeRegistry';
 import { useState, useEffect, useMemo } from '@wordpress/element';
 import { copyToClipboard as copyTextToClipboard } from './utils/clipboard';
 import {
@@ -281,16 +284,14 @@ export const AuthSecurityPage = ({
   const { isSimpleMode, setMode } = useWorkspaceMode();
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
-  const [activeTab, setActiveTab] = useState<AuthSubTab>(() => {
-    try {
-      const urlParams = new URLSearchParams(window.location.search);
-      const sub = urlParams.get('tab') || urlParams.get('subtab');
-      if (sub && ['2fa', 'passkeys', 'admins', 'zero_trust', 'sessions', 'lockouts', 'app_passwords', 'settings'].includes(sub)) {
-        return sub as any;
-      }
-    } catch (e) {}
-    return initialSubTab || '2fa';
-  });
+  const route = useWebCareRoute();
+  const activeTab: AuthSubTab = route.page !== 'webcare-pro-login' ? initialSubTab || '2fa'
+    : route.tab === 'rules' ? 'settings' : route.tab === 'app-passwords' ? 'app_passwords'
+    : route.tab === 'sessions' && route.section !== 'devices' ? 'zero_trust'
+    : route.tab as AuthSubTab;
+  const openLogin = (tab: AuthSubTab, child?: string) => {
+    navigateToRoute('webcare-pro-login', toCanonicalAuthTab(tab), tab === 'sessions' ? 'devices' : child);
+  };
   const [revokingSession, setRevokingSession] = useState<string | null>(null);
   const [revokingAllOthers, setRevokingAllOthers] = useState<boolean>(false);
   const [revokingTrustedDevices, setRevokingTrustedDevices] = useState<boolean>(false);
@@ -459,108 +460,14 @@ export const AuthSecurityPage = ({
         variant: 'warning',
         onConfirm: () => {
           handleDiscardSettings();
-          setActiveTab(tab);
-          const canonical = toCanonicalAuthTab(tab);
-          if (onSubTabChange) {
-            onSubTabChange(canonical as any, nestedSubTab);
-          } else {
-            try {
-              const url = new URL(window.location.href);
-              url.searchParams.set('tab', canonical);
-              if (nestedSubTab) {
-                url.searchParams.set('section', nestedSubTab);
-              } else {
-                url.searchParams.delete('section');
-              }
-              url.searchParams.delete('subtab');
-              window.history.pushState({ tab: canonical, section: nestedSubTab }, '', url.toString());
-            } catch (e) {}
-          }
+          openLogin(tab, nestedSubTab);
         },
       });
       return;
     }
 
-    setActiveTab(tab);
-    const canonical = toCanonicalAuthTab(tab);
-    if (onSubTabChange) {
-      onSubTabChange(canonical as any, nestedSubTab);
-    } else {
-      try {
-        const url = new URL(window.location.href);
-        url.searchParams.set('tab', canonical);
-        if (nestedSubTab) {
-          url.searchParams.set('section', nestedSubTab);
-        } else {
-          url.searchParams.delete('section');
-        }
-        url.searchParams.delete('subtab');
-        window.history.pushState({ tab: canonical, section: nestedSubTab }, '', url.toString());
-      } catch (e) {}
-    }
+    openLogin(tab, nestedSubTab);
   };
-
-  // Auto-switch to Developer Mode on explicit deep link to an engineer-only tab, or fallback to '2fa' if switched manually to Simple Mode
-  useEffect(() => {
-    const normalizeAuthTab = (raw: string | null): string | null => {
-      if (!raw) return null;
-      if (raw === 'app-passwords') return 'app_passwords';
-      if (raw === 'zero-trust') return 'zero_trust';
-      return raw;
-    };
-    const engineerTabs = ['admins', 'zero_trust', 'sessions', 'app_passwords'];
-    if (isSimpleMode && engineerTabs.includes(activeTab)) {
-      try {
-        const urlParams = new URLSearchParams(window.location.search);
-        const requestedTab = normalizeAuthTab(urlParams.get('tab') || urlParams.get('subtab'));
-        if (requestedTab && engineerTabs.includes(requestedTab)) {
-          setMode('developer');
-          toast.info(`Switched to Developer Mode for ${requestedTab.replace('_', ' ')}.`);
-          return;
-        }
-      } catch (e) {}
-      handleTabSwitch('2fa');
-    }
-  }, [isSimpleMode, activeTab]);
-
-  // Synchronize if prop changes
-  useEffect(() => {
-    try {
-      const urlParams = new URLSearchParams(window.location.search);
-      const rawUrlTab = urlParams.get('tab') || urlParams.get('subtab');
-      const urlTab = rawUrlTab === 'app-passwords' ? 'app_passwords' : rawUrlTab === 'zero-trust' ? 'zero_trust' : rawUrlTab;
-      if (urlTab && ['2fa', 'passkeys', 'admins', 'zero_trust', 'sessions', 'lockouts', 'app_passwords', 'settings'].includes(urlTab)) {
-        setActiveTab(urlTab as any);
-        return;
-      }
-    } catch (e) {}
-
-    if (initialSubTab && initialSubTab !== activeTab) {
-      setActiveTab(initialSubTab);
-    }
-  }, [initialSubTab]);
-
-  // Synchronize browser back/forward history navigation and route-change events
-  useEffect(() => {
-    const handleSync = () => {
-      try {
-        const urlParams = new URLSearchParams(window.location.search);
-        const rawSub = urlParams.get('tab') || urlParams.get('subtab');
-        const sub = rawSub === 'app-passwords' ? 'app_passwords' : rawSub === 'zero-trust' ? 'zero_trust' : rawSub;
-        if (sub && ['2fa', 'passkeys', 'admins', 'zero_trust', 'sessions', 'lockouts', 'app_passwords', 'settings'].includes(sub)) {
-          setActiveTab(sub as any);
-        } else if (!sub) {
-          setActiveTab('2fa');
-        }
-      } catch (e) {}
-    };
-    window.addEventListener('popstate', handleSync);
-    window.addEventListener('webcare:route-change', handleSync);
-    return () => {
-      window.removeEventListener('popstate', handleSync);
-      window.removeEventListener('webcare:route-change', handleSync);
-    };
-  }, []);
 
   // User Forensics Inspection Modal State
   const [forensicsModal, setForensicsModal] = useState<{
@@ -1415,7 +1322,7 @@ export const AuthSecurityPage = ({
             className={`webcare-tab-link ${activeTab === 'zero_trust' ? 'is-active' : ''}`}
             onClick={() => handleTabSwitch('zero_trust')}
           >
-            <Fingerprint size={16} /> Zero-Trust Identity &amp; Sessions
+                <Fingerprint size={16} /> Sessions and password checks
           </button>
         )}
 
@@ -1425,7 +1332,7 @@ export const AuthSecurityPage = ({
             className={`webcare-tab-link ${activeTab === 'sessions' ? 'is-active' : ''}`}
             onClick={() => handleTabSwitch('sessions')}
           >
-            <Laptop size={16} /> Active Sessions Sentinel ({status?.active_sessions?.length || 1})
+                <Laptop size={16} /> Signed-in devices ({status?.active_sessions?.length ?? '—'})
           </button>
         )}
 
@@ -1867,7 +1774,7 @@ export const AuthSecurityPage = ({
                     {policyMode !== 'immediate' && (
                       <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                         <input
-                          type="number"
+                          type="number" aria-label={__('Grace period in days', 'webcare-pro-security')}
                           min={1}
                           max={90}
                           value={policyGraceDays || (policyMode === 'remind_login' ? 30 : 7)}
@@ -2298,7 +2205,7 @@ export const AuthSecurityPage = ({
           />
           <IdentityForensicsCard
             apiRequest={apiRequest}
-            initialSubTab={(initialNestedSubTab as any) || (new URLSearchParams(window.location.search).get('subtab') as any) || 'sessions'}
+              initialSubTab={route.section === 'password-leaks' ? 'breach' : 'sessions'}
             onSubTabChange={(sub) => handleTabSwitch('zero_trust', sub)}
           />
         </div>
@@ -2320,11 +2227,9 @@ export const AuthSecurityPage = ({
                 <div className="webcare-sentinel-icon-wrap">
                   <Radio size={20} />
                 </div>
-                <h3 className="webcare-sentinel-title">
-                  Concurrent Administrator Session Sentinel
-                </h3>
+                    <h3 className="webcare-sentinel-title">Signed-in devices</h3>
                 <span className="webcare-sentinel-badge">
-                  Anti-Session Hijack Active
+                    Review active sessions
                 </span>
                 <span className="webcare-session-forensic-tag" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11px', fontWeight: 700, padding: '3px 8px', borderRadius: '12px', background: '#ecfdf5', color: '#047857', border: '1px solid #a7f3d0' }}>
                   <ShieldCheck size={11} /> Database &amp; Vault Encrypted
@@ -3395,7 +3300,7 @@ export const AuthSecurityPage = ({
                   <div>
                     <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--webcare-text-heading, #0f172a)', display: 'flex', alignItems: 'center', gap: '6px' }}>
                       SHA-512 &bull; 8 Digits
-                      <span className="webcare-badge-pill" style={{ fontSize: '10px', padding: '1px 6px', background: 'rgba(79, 70, 229, 0.12)', color: '#6366f1', fontWeight: 600 }}>High Security</span>
+                        <span className="webcare-badge-pill webcare-badge-info" style={{ color: 'var(--webcare-action-text)' }}>{__('High Security', 'webcare-pro-security')}</span>
                     </div>
                     <div style={{ fontSize: '12px', color: 'var(--webcare-text-secondary, #64748b)', marginTop: '2px', lineHeight: 1.4 }}>
                       Maximum cryptographic resistance against collision and brute force. Supported by Aegis, 1Password, YubiKey, Bitwarden, and 2FAS.
@@ -3428,16 +3333,16 @@ export const AuthSecurityPage = ({
 
               {loginSettings.auth_2fa_remember_device && (
                 <div style={{ paddingLeft: '26px' }}>
-                  <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: '#334155', marginBottom: '6px' }}>
-                    Trusted Device Expiration (Days)
+                  <label htmlFor="webcare-remember-days" style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: 'var(--webcare-text-primary)', marginBottom: '6px' }}>
+                    {__('Trusted device expiration (days)', 'webcare-pro-security')}
                   </label>
-                  <input
+                  <input id="webcare-remember-days" className="webcare-input"
                     type="number"
                     min={1}
                     max={90}
                     value={loginSettings.auth_2fa_remember_days}
                     onChange={(e) => setLoginSettings({ ...loginSettings, auth_2fa_remember_days: parseInt(e.target.value) || 7 })}
-                    style={{ width: '120px', padding: '8px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '13px' }}
+                    style={{ width: '120px' }}
                   />
                   <span style={{ fontSize: '12px', color: '#64748b', display: 'block', marginTop: '4px' }}>
                     Default: 7 days. After this duration, the user must re-enter their 2FA code.
@@ -3462,16 +3367,16 @@ export const AuthSecurityPage = ({
             </label>
 
             <div>
-              <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: '#334155', marginBottom: '6px' }}>
-                Maximum Failed Attempts Before Lockout
+              <label htmlFor="webcare-login-max-retries" style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: 'var(--webcare-text-primary)', marginBottom: '6px' }}>
+                {__('Maximum failed attempts before lockout', 'webcare-pro-security')}
               </label>
-              <input
+              <input id="webcare-login-max-retries" className="webcare-input"
                 type="number"
                 min={1}
                 max={20}
                 value={loginSettings.login_max_retries}
                 onChange={(e) => setLoginSettings({ ...loginSettings, login_max_retries: parseInt(e.target.value) || 5 })}
-                style={{ width: '120px', padding: '8px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '13px' }}
+                style={{ width: '120px' }}
               />
               <span style={{ fontSize: '12px', color: '#64748b', display: 'block', marginTop: '4px' }}>
                 Recommended: 5 attempts.
@@ -3479,16 +3384,16 @@ export const AuthSecurityPage = ({
             </div>
 
             <div>
-              <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: '#334155', marginBottom: '6px' }}>
-                Temporary Lockout Duration (Minutes)
+              <label htmlFor="webcare-login-lockout-duration" style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: 'var(--webcare-text-primary)', marginBottom: '6px' }}>
+                {__('Temporary lockout duration (minutes)', 'webcare-pro-security')}
               </label>
-              <input
+              <input id="webcare-login-lockout-duration" className="webcare-input"
                 type="number"
                 min={5}
                 max={1440}
                 value={loginSettings.login_lockout_duration}
                 onChange={(e) => setLoginSettings({ ...loginSettings, login_lockout_duration: parseInt(e.target.value) || 15 })}
-                style={{ width: '120px', padding: '8px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '13px' }}
+                style={{ width: '120px' }}
               />
               <span style={{ fontSize: '12px', color: '#64748b', display: 'block', marginTop: '4px' }}>
                 Recommended: 15 minutes.

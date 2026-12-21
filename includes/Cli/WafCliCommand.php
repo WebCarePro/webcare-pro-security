@@ -73,7 +73,7 @@ final class WafCliCommand {
             'virtual_patching'    => !empty($settings['waf_auto_enforce_virtual_patches']),
             'preload_active'      => is_array($preload_meta) && !empty($preload_meta['active']),
             'stack_compiled'      => !empty($manifest['routes']),
-            'blocked_today'       => (int) ($today_stats['blocked_24h'] ?? 0),
+            'blocked_today_utc'   => $today_stats['blocked'] ?? null,
             'locked_ip_count'     => count($locked_ips),
             'custom_rule_count'   => count($custom_rules),
         ];
@@ -84,7 +84,7 @@ final class WafCliCommand {
         }
 
         foreach ($summary as $key => $value) {
-            \WP_CLI::line(sprintf('%-20s : %s', $key, is_bool($value) ? ($value ? 'enabled' : 'disabled') : (string) $value));
+            \WP_CLI::line(sprintf('%-20s : %s', $key, is_bool($value) ? ($value ? 'enabled' : 'disabled') : (string) ($value ?? 'unavailable')));
         }
     }
 
@@ -106,7 +106,6 @@ final class WafCliCommand {
         if (in_array($action, ['enable', 'disable', 'shadow'], true)) {
             if ($rule_id === '') {
                 \WP_CLI::error('Usage: wp webcare waf rules <enable|disable|shadow> <rule_id>');
-                return;
             }
             $res = ModularFirewallSynthesizer::toggle_rule($rule_id, $action);
             if (!empty($res['success'])) {
@@ -154,7 +153,6 @@ final class WafCliCommand {
         if ($sub === 'add') {
             if ($target === '' || !self::is_valid_ip_or_cidr($target)) {
                 \WP_CLI::error('Provide a valid IPv4/IPv6 address or CIDR range to allowlist.');
-                return;
             }
             if (!in_array($target, $entries, true)) {
                 $entries[] = $target;
@@ -169,7 +167,6 @@ final class WafCliCommand {
         if ($sub === 'remove') {
             if ($target === '') {
                 \WP_CLI::error('Provide an IP or CIDR entry to remove from the allowlist.');
-                return;
             }
             $filtered = array_values(array_filter($entries, static fn(string $item): bool => $item !== $target));
             if (count($filtered) === count($entries)) {
@@ -212,7 +209,6 @@ final class WafCliCommand {
         $ip = trim((string) ($args[0] ?? ''));
         if ($ip === '' || !self::is_valid_ip_or_cidr($ip)) {
             \WP_CLI::error('Usage: wp webcare waf unblock <ip|cidr> or wp webcare waf unblock --all');
-            return;
         }
 
         $removed = BlocklistRepository::remove_blocked_ip($ip);
@@ -242,9 +238,9 @@ final class WafCliCommand {
                 'policy'          => (string) ($assoc_args['policy'] ?? 'allow'),
             ]);
             if (!empty($res['success'])) {
-                \WP_CLI::success((string) ($res['message'] ?? 'Custom crawler added.'));
+                \WP_CLI::success($res['message']);
             } else {
-                \WP_CLI::error((string) ($res['message'] ?? 'Unable to add custom crawler.'));
+                \WP_CLI::error($res['message']);
             }
             return;
         }
@@ -270,7 +266,6 @@ final class WafCliCommand {
             $ua = (string) ($args[2] ?? '');
             if (!filter_var($ip, FILTER_VALIDATE_IP) || $ua === '') {
                 \WP_CLI::error('Usage: wp webcare waf crawlers test <ip> <user-agent>');
-                return;
             }
             $builtin = BotReconDefense::is_genuine_search_engine($ip, $ua, '/', 'GET');
             $custom  = CustomCrawlerRegistry::inspect_request($ip, $ua, '/', 'GET');
@@ -314,7 +309,6 @@ final class WafCliCommand {
         if ($sub === 'restore') {
             if ($id === '') {
                 \WP_CLI::error('Usage: wp webcare waf quarantine restore <id>');
-                return;
             }
             $res = FormSpamProtectionEngine::restore_quarantined_submission($id);
             if (!empty($res['success'])) {
@@ -328,7 +322,6 @@ final class WafCliCommand {
         if ($sub === 'delete') {
             if ($id === '') {
                 \WP_CLI::error('Usage: wp webcare waf quarantine delete <id>');
-                return;
             }
             if (FormSpamProtectionEngine::delete_quarantined_submission($id)) {
                 \WP_CLI::success(sprintf('Deleted quarantined entry %s.', $id));
@@ -428,12 +421,10 @@ final class WafCliCommand {
         $mode = strtolower(trim((string) ($args[0] ?? '')));
         if (!in_array($mode, ['on', 'off'], true)) {
             \WP_CLI::error('Usage: wp webcare privacy strict-mode <on|off>');
-            return;
         }
 
         if ($mode === 'off' && defined('WEBCAREPROSCAN_STRICT_LOCAL_ONLY') && WEBCAREPROSCAN_STRICT_LOCAL_ONLY) {
             \WP_CLI::error('Cannot disable Strict Local Mode while WEBCAREPROSCAN_STRICT_LOCAL_ONLY is defined true in wp-config.php.');
-            return;
         }
 
         $settings = SettingsManager::get_settings();
@@ -497,7 +488,6 @@ final class WafCliCommand {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
             if (@file_put_contents($out_path, $encoded) === false) {
                 \WP_CLI::error(sprintf('Unable to write policy export to %s.', $out_path));
-                return;
             }
             \WP_CLI::success(sprintf('Exported portable policy profile (%d keys) to %s.', count((array) $bundle['settings']), $out_path));
             return;
@@ -519,20 +509,17 @@ final class WafCliCommand {
         $file = trim((string) ($args[0] ?? ''));
         if ($file === '' || !is_readable($file)) {
             \WP_CLI::error('Usage: wp webcare policy import <path-to-json-file>');
-            return;
         }
 
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
         $raw = @file_get_contents($file);
         if (!is_string($raw) || $raw === '' || !json_validate($raw)) {
             \WP_CLI::error('Policy file does not contain valid JSON.');
-            return;
         }
 
         $decoded = json_decode($raw, true);
         if (!is_array($decoded)) {
             \WP_CLI::error('Decoded policy payload is not an object.');
-            return;
         }
 
         $res = \WebCareProScanner\Core\PolicyManager::import_portable_policy($decoded);
@@ -583,7 +570,6 @@ final class WafCliCommand {
         $resp = \WebCareProScanner\Api\Controllers\ScanController::start_scan($req);
         if (is_wp_error($resp)) {
             \WP_CLI::error($resp->get_error_message());
-            return;
         }
         $data = $resp->get_data();
         if (($assoc_args['format'] ?? '') === 'json') {
@@ -621,7 +607,6 @@ final class WafCliCommand {
         }
         if ($slug === '') {
             \WP_CLI::error('Please provide a valid plugin or theme slug.');
-            return;
         }
         $res = \WebCareProScanner\Findings\WhitelistManager::snapshot_extension_baseline($slug, $type, 'wp-cli');
         if (!empty($res['success'])) {
@@ -666,18 +651,19 @@ final class WafCliCommand {
         $file = (string) ($args[0] ?? '');
         if ($file === '' || !is_file($file) || !is_readable($file)) {
             \WP_CLI::error('Please provide a readable path to an advisory snapshot JSON file.');
-            return;
+        }
+        $limit = \WebCareProScanner\Firewall\AdvisorySnapshotStore::MAX_SNAPSHOT_BYTES;
+        $size = filesize($file);
+        if (!$size || $size > $limit || $size * 48 >= \WebCareProScanner\Core\MemoryGuard::get_remaining_budget_bytes(0.65)) {
+            \WP_CLI::error('Advisory snapshot size exceeds the available memory or file limit.');
+        }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Bounded local CLI input.
+        $raw = @file_get_contents($file, false, null, 0, $size + 1);
+        if (!is_string($raw) || strlen($raw) !== $size) {
+            \WP_CLI::error('Failed to read the full advisory snapshot.');
         }
 
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
-        $raw = @file_get_contents($file);
-        if (!is_string($raw) || $raw === '') {
-            \WP_CLI::error('Failed to read advisory snapshot file.');
-            return;
-        }
-
-        $allow_unsigned = isset($assoc_args['allow-unsigned']);
-        $res = \WebCareProScanner\Firewall\AdvisorySnapshotStore::import_snapshot_json($raw, $allow_unsigned);
+        $res = \WebCareProScanner\Firewall\AdvisorySnapshotStore::import_snapshot_json($raw);
         if (!empty($res['success'])) {
             $meta = is_array($res['meta'] ?? null) ? $res['meta'] : [];
             \WP_CLI::success(sprintf(
@@ -697,7 +683,6 @@ final class WafCliCommand {
         $result = \WebCareProScanner\Firewall\AdvisorySnapshotRefresh::refresh();
         if (!$result['success']) {
             \WP_CLI::error($result['error']);
-            return;
         }
         \WP_CLI::success(!empty($result['unchanged']) ? 'The local advisory snapshot is current.' : 'Signed advisory snapshot imported.');
     }

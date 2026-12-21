@@ -1,2 +1,13 @@
+v:0.0.1 - 2026-12-21
+- Rotate local vault data keys with a preview, resumable verification, recovery and undo. Preserve access to older records.
+- Restore eligible deleted profiles only when the account is free. Require a new password. Review file and content changes before restoring them.
+- Limit finding exceptions to the reviewed file and show the age and scope of advisory data. Open WordPress Updates for software changes.
+- Keep routine account checks separate from optional password checks. Reduce database reads on public requests.
+- Show actual local event counts and saved scan states in the dashboard and weekly summary. Keep connection choices separate from setup.
+- Show scan coverage, interruptions and incomplete checks across Overview, Scanner and Scan History. Page large reports and identify what each export includes.
+- Keep setup, scan launch and backup progress tied to confirmed results. Stop only the selected scan.
+- Protect unsaved settings and privacy choices across tabs. Review proposed changes, conflicts and temporary recovery actions before applying them.
+- Simplify navigation and tool search, add direct links to individual views and improve keyboard focus and mobile layouts.
+
 v:0.0.1 - 2026-12-20
 - Baseline release.

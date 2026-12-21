@@ -1,330 +1,167 @@
-import React, { useState } from 'react';
-import { CheckCircle2, AlertCircle, Info, RefreshCw, ShieldCheck, ArrowRight, Wrench, Loader2 } from 'lucide-react';
+import { useEffect, useRef, useState } from '@wordpress/element';
+import { __ } from '@wordpress/i18n';
+import { RefreshCw } from 'lucide-react';
+import { buildAdminUrl } from '../utils/routeRegistry';
+import { ConfirmDialog } from './ConfirmDialog';
 
-interface ConflictItem {
+const changes = {
+  disable_webcare_2fa: {
+    key: 'auth_2fa_enabled', before: true, after: false,
+    title: __('Turn off two-factor sign-in in WebCare Pro?', 'webcare-pro-security'),
+    impact: __('This removes the WebCare Pro second-factor requirement. Verify that another method and recovery access work in a separate session first. Keep this session open. You can turn it back on under Login.', 'webcare-pro-security'),
+  },
+  enable_cloudflare_proxy_trust: {
+    key: 'waf_cloudflare_proxy_trust_mode', before: 'disabled', after: 'enabled',
+    title: __('Use visitor addresses from verified Cloudflare peers?', 'webcare-pro-security'),
+    impact: __('This changes local visitor identification and rate limits. Confirm your proxy configuration with your host first. You can turn off proxy trust under Firewall. No Cloudflare rules will change.', 'webcare-pro-security'),
+  },
+} as const;
+type Action = keyof typeof changes;
+interface Item {
   id: string;
-  severity: 'attention' | 'info';
-  plugin_name: string;
-  plugin_file: string;
   category: string;
   plain_title: string;
   extended_details: string;
   recommended_action: string;
-  target_page?: string;
-  target_tab?: string;
-  fix_action?: string;
+  target_page: string;
+  target_tab: string;
+  fix_action?: Action;
   fix_label?: string;
 }
-
-interface ConflictCheckResult {
+interface Report {
   success: boolean;
-  status: 'clean' | 'attention';
-  headline: string;
-  summary: string;
   checked_plugins_count: number;
-  attention_count: number;
-  conflicts: ConflictItem[];
   checked_at_gmt: string;
+  conflicts: Item[];
+  checks: { id: string; title: string; signal: string; evidence: string; next: string }[];
 }
 
-interface PluginConflictCheckerCardProps {
-  apiRequest: (options: { path: string; method?: string; data?: any }) => Promise<any>;
+function validReport(report: Report | undefined): report is Report {
+  return report?.success === true && Number.isSafeInteger(report.checked_plugins_count) &&
+    report.checked_plugins_count >= 0 && Array.isArray(report.conflicts) && Array.isArray(report.checks) &&
+    Number.isFinite(Date.parse(report.checked_at_gmt));
 }
 
-export const PluginConflictCheckerCard: React.FC<PluginConflictCheckerCardProps> = ({ apiRequest }) => {
-  const [loading, setLoading] = useState(false);
-  const [fixingId, setFixingId] = useState<string | null>(null);
-  const [recheckingId, setRecheckingId] = useState<string | null>(null);
-  const [result, setResult] = useState<ConflictCheckResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+export function PluginConflictCheckerCard({ apiRequest, commit, locked, revision }: {
+  apiRequest: (options: { path: string; method: string; signal: AbortSignal }) => Promise<Report>;
+  commit: (path: string, data: Record<string, unknown>) => Promise<{settings: object; revision: number; report?: Report}>;
+  locked: boolean;
+  revision: number | null;
+}) {
+  const [result, setResult] = useState<Report | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [stale, setStale] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [observed, setObserved] = useState<string[]>([]);
+  const [review, setReview] = useState<{ action: Action; undo: boolean } | null>(null);
+  const [undo, setUndo] = useState<{ action: Action; revision: number } | null>(null);
+  const controller = useRef<AbortController | null>(null);
+  const status = useRef<HTMLDivElement>(null);
+  useEffect(() => () => controller.current?.abort(), []);
 
-  const handleRunCheck = async (itemId?: string) => {
-    if (itemId) {
-      setRecheckingId(itemId);
-    } else {
-      setLoading(true);
-      setNotice(null);
-    }
-    setError(null);
+  const check = async (id?: string) => {
+    controller.current?.abort();
+    const next = new AbortController();
+    controller.current = next;
+    setBusy(true);
+    setNotice('');
     try {
-      const res = await apiRequest({ path: '/system/conflict-check', method: 'POST' });
-      if (res && res.success) {
-        setResult(res as ConflictCheckResult);
-        if (itemId) {
-          const stillExists = Array.isArray(res.conflicts) && res.conflicts.some((c: ConflictItem) => c.id === itemId);
-          if (!stillExists) {
-            setNotice('Resolved — item cleared on re-check.');
-          }
-        }
-      } else {
-        setError(res?.message || 'Unable to complete the compatibility check right now.');
-      }
-    } catch (err: any) {
-      setError(err?.message || 'Unable to complete the compatibility check right now.');
+      const res = await apiRequest({path: '/system/conflict-check', method: 'POST', signal: next.signal});
+      if (next.signal.aborted) return;
+      if (!validReport(res)) throw new Error();
+      setResult(res);
+      setStale(false);
+      if (id) setNotice(res.conflicts.some(item => item.id === id)
+        ? __('The same signal is still present. Test the affected task.', 'webcare-pro-security')
+        : __('The earlier signal was not observed this time. Test the task to verify the outcome.', 'webcare-pro-security'));
+    } catch {
+      if (!next.signal.aborted) setStale(true);
     } finally {
-      setLoading(false);
-      setRecheckingId(null);
+      if (!next.signal.aborted) setBusy(false);
     }
   };
 
-  const handleApplyFix = async (item: ConflictItem) => {
-    if (!item.fix_action) return;
-    setFixingId(item.id);
-    setError(null);
-    setNotice(null);
+  const apply = async () => {
+    if (locked || !review || busy || (stale && !review.undo)) return;
+    const { action, undo: reverting } = review;
+    const { key, before, after } = changes[action];
+    setBusy(true);
+    setNotice('');
     try {
-      const res = await apiRequest({
-        path: '/system/conflict-check/fix',
-        method: 'POST',
-        data: { fix_action: item.fix_action },
-      });
-      if (res && res.success) {
-        if (res.report) {
-          setResult(res.report as ConflictCheckResult);
-        }
-        setNotice(res.message || 'Compatibility fix applied and re-checked.');
-      } else {
-        setError(res?.message || 'Failed to apply compatibility fix.');
-      }
-    } catch (err: any) {
-      setError(err?.message || 'Failed to apply compatibility fix.');
+      if (reverting && (undo?.revision !== revision || undo.action !== action)) throw new Error();
+      const res = reverting
+        ? await commit('/settings', { [key]: before })
+        : await commit('/system/conflict-check/fix', { fix_action: action });
+      if (Reflect.get(res.settings, key) !== (reverting ? before : after)) throw new Error();
+      setUndo(reverting ? null : { action, revision: res.revision });
+      if (validReport(res.report)) {
+        setResult(res.report);
+        setStale(false);
+      } else await check();
+      setNotice(reverting
+        ? __('The previous WebCare Pro setting was restored. Repeat your safe test.', 'webcare-pro-security')
+        : __('Setting saved. Awaiting verification. Repeat the affected task in another window before leaving this page.', 'webcare-pro-security'));
+    } catch {
+      setStale(true);
+      setNotice(__('Change unconfirmed. Review saved settings before trying again.', 'webcare-pro-security'));
     } finally {
-      setFixingId(null);
+      setBusy(false);
+      setReview(null);
+      requestAnimationFrame(() => status.current?.focus());
     }
   };
 
-  return (
-    <div
-      className="webcare-firewall-section-group"
-      style={{
-        marginTop: '20px',
-        padding: '22px',
-        borderRadius: '14px',
-        border: '1px solid var(--webcare-border, #e2e8f0)',
-      }}
-    >
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '16px', flexWrap: 'wrap' }}>
-        <div style={{ maxWidth: '680px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
-            <ShieldCheck size={18} style={{ color: 'var(--webcare-accent-indigo, #4f46e5)' }} />
-            <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: 'var(--webcare-text-primary, #0f172a)' }}>
-              Plugin Compatibility &amp; Conflict Check
-            </h3>
-          </div>
-          <p style={{ margin: 0, fontSize: '13.5px', lineHeight: 1.55, color: 'var(--webcare-text-secondary, #475569)' }}>
-            Gently checks your active plugins and server preload settings to make sure everything works smoothly alongside WebCare Pro Security &amp; Firewall. Read-only — we never modify other plugins&apos; settings.
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => handleRunCheck()}
-          disabled={loading || fixingId !== null}
-          className="button button-primary"
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '8px',
-            padding: '8px 16px',
-            borderRadius: '8px',
-            fontWeight: 600,
-            background: '#4f46e5',
-            borderColor: '#4338ca',
-            cursor: loading ? 'not-allowed' : 'pointer',
-          }}
-        >
-          <RefreshCw size={15} className={loading ? 'webcare-spin' : ''} />
-          <span>{loading ? 'Checking Compatibility...' : result ? 'Re-run Conflict Check' : 'Run Conflict Check'}</span>
-        </button>
-      </div>
-
-      {error && (
-        <div
-          style={{
-            marginTop: '16px',
-            padding: '12px 14px',
-            borderRadius: '8px',
-            background: 'var(--webcare-badge-danger-bg, #fef2f2)',
-            border: '1px solid var(--webcare-badge-danger-border, #fecaca)',
-            color: 'var(--webcare-badge-danger-text, #dc2626)',
-            fontSize: '13px',
-          }}
-        >
-          {error}
-        </div>
-      )}
-
-      {notice && (
-        <div
-          style={{
-            marginTop: '16px',
-            padding: '12px 14px',
-            borderRadius: '8px',
-            background: 'var(--webcare-status-clean-soft, #ecfdf5)',
-            border: '1px solid var(--webcare-status-clean-border, #a7f3d0)',
-            color: 'var(--webcare-status-clean, #047857)',
-            fontSize: '13px',
-            fontWeight: 600,
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-          }}
-        >
-          <CheckCircle2 size={15} />
-          <span>{notice}</span>
-        </div>
-      )}
-
-      {result && (
-        <div style={{ marginTop: '18px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <div
-            className="webcare-firewall-rule-card"
-            style={{
-              padding: '16px',
-              borderRadius: '10px',
-              border: '1px solid var(--webcare-border, #e2e8f0)',
-              display: 'flex',
-              alignItems: 'flex-start',
-              gap: '12px',
-            }}
-          >
-            {result.status === 'clean' ? (
-              <CheckCircle2 size={20} style={{ color: '#10b981', flexShrink: 0, marginTop: '2px' }} />
-            ) : (
-              <AlertCircle size={20} style={{ color: '#d97706', flexShrink: 0, marginTop: '2px' }} />
-            )}
-            <div style={{ flex: 1 }}>
-              <div style={{ fontSize: '14.5px', fontWeight: 700, color: 'var(--webcare-text-primary, #0f172a)' }}>
-                {result.headline}
-              </div>
-              <div style={{ fontSize: '13px', color: 'var(--webcare-text-secondary, #475569)', marginTop: '4px', lineHeight: 1.5 }}>
-                {result.summary}
-              </div>
-              <div style={{ fontSize: '11.5px', color: 'var(--webcare-text-muted, #64748b)', marginTop: '6px' }}>
-                Checked {result.checked_plugins_count} active plugins • {result.checked_at_gmt} UTC
-              </div>
-            </div>
-          </div>
-
-          {result.conflicts.map((item) => (
-            <div
-              key={item.id}
-              className="webcare-firewall-rule-card"
-              style={{
-                padding: '16px',
-                borderRadius: '10px',
-                border: '1px solid var(--webcare-border, #e2e8f0)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '8px',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  {item.severity === 'attention' ? (
-                    <AlertCircle size={16} style={{ color: '#d97706', flexShrink: 0 }} />
-                  ) : (
-                    <Info size={16} style={{ color: '#4f46e5', flexShrink: 0 }} />
-                  )}
-                  <span style={{ fontSize: '14px', fontWeight: 700, color: 'var(--webcare-text-primary, #0f172a)' }}>
-                    {item.plain_title}
-                  </span>
-                </div>
-                <span className="webcare-firewall-role-chip" style={{ fontSize: '11px', fontWeight: 600 }}>
-                  {item.category}
-                </span>
-              </div>
-
-              <p style={{ margin: 0, fontSize: '13px', lineHeight: 1.55, color: 'var(--webcare-text-secondary, #475569)' }}>
-                {item.extended_details}
-              </p>
-
-              <div
-                style={{
-                  padding: '10px 12px',
-                  borderRadius: '8px',
-                  background: 'var(--webcare-bg-surface, #f1f5f9)',
-                  fontSize: '12.5px',
-                  color: 'var(--webcare-text-primary, #0f172a)',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  gap: '12px',
-                  flexWrap: 'wrap',
-                }}
-              >
-                <span style={{ flex: '1 1 320px' }}>
-                  <strong>What to do:</strong> {item.recommended_action}
-                </span>
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                  {item.fix_action && (
-                    <button
-                      type="button"
-                      onClick={() => handleApplyFix(item)}
-                      disabled={fixingId !== null || recheckingId === item.id}
-                      className="webcare-btn webcare-btn-primary"
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '6px',
-                        fontSize: '12px',
-                        padding: '5px 12px',
-                        fontWeight: 600,
-                        cursor: fixingId !== null ? 'not-allowed' : 'pointer',
-                      }}
-                    >
-                      {fixingId === item.id ? <Loader2 size={13} className="webcare-spin" /> : <Wrench size={13} />}
-                      <span>{fixingId === item.id ? 'Fixing...' : (item.fix_label || '1-Click Fix')}</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => handleRunCheck(item.id)}
-                    disabled={recheckingId === item.id || fixingId === item.id || loading}
-                    className="webcare-btn"
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '5px',
-                      fontSize: '12px',
-                      padding: '5px 10px',
-                      fontWeight: 600,
-                      background: 'var(--webcare-bg-panel, #ffffff)',
-                      color: 'var(--webcare-text-primary, #0f172a)',
-                      border: '1px solid var(--webcare-border-strong, #cbd5e1)',
-                      borderRadius: '6px',
-                      cursor: recheckingId === item.id ? 'not-allowed' : 'pointer',
-                    }}
-                  >
-                    <RefreshCw size={12} className={recheckingId === item.id ? 'webcare-spin' : ''} />
-                    <span>{recheckingId === item.id ? 'Rechecking...' : 'Re-check'}</span>
-                  </button>
-                  {item.target_page && (
-                    <a
-                      href={`admin.php?page=${item.target_page}${item.target_tab ? `&tab=${item.target_tab}` : ''}`}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '4px',
-                        fontSize: '12px',
-                        fontWeight: 600,
-                        color: 'var(--webcare-accent-indigo, #4f46e5)',
-                        textDecoration: 'none',
-                        whiteSpace: 'nowrap',
-                        marginLeft: '4px',
-                      }}
-                    >
-                      <span>Open Setting</span>
-                      <ArrowRight size={13} />
-                    </a>
-                  )}
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
+  return <section className="webcare-card webcare-conflict-check" aria-label={__('Plugin Conflict Checker', 'webcare-pro-security')}>
+    <p>{__('Check active plugins, server startup, proxy settings and selected WordPress hooks locally. This read-only check cannot confirm a conflict or test a live transaction.', 'webcare-pro-security')}</p>
+    <button type="button" className="webcare-owner-button" onClick={() => check()} disabled={busy}>
+      <RefreshCw size={15} aria-hidden="true"/>
+      {busy ? __('Checking…', 'webcare-pro-security') : result ? __('Check again', 'webcare-pro-security') : __('Run conflict check', 'webcare-pro-security')}
+    </button>
+    <div role="status" tabIndex={-1} ref={status}>
+      {notice && <p>{notice}</p>}
+      {stale && <p>{result ? __('Check unavailable. The previous results below may be out of date.', 'webcare-pro-security') : __('Check unavailable. Try again.', 'webcare-pro-security')}</p>}
+      {undo && revision === undo.revision && <button type="button" className="webcare-owner-button" disabled={busy || locked}
+        onClick={() => setReview({ action: undo.action, undo: true })}>{__('Undo this change', 'webcare-pro-security')}</button>}
     </div>
-  );
-};
+    {result && <>
+      <p>{__('Last checked', 'webcare-pro-security')} <time dateTime={result.checked_at_gmt}>{new Date(result.checked_at_gmt).toLocaleString()}</time>
+        {' · '}{__('Other active plugins checked', 'webcare-pro-security')} {result.checked_plugins_count}</p>
+      <h3>{__('Possible overlaps', 'webcare-pro-security')} ({result.conflicts.length})</h3>
+      {!result.conflicts.length && <p>{__('No matching overlap in these checks. Other causes are possible.', 'webcare-pro-security')}</p>}
+      {result.conflicts.map(item => {
+        const action = item.fix_action;
+        const seen = observed.includes(item.id);
+        return <article key={item.id} className="webcare-firewall-rule-card">
+          <span className="webcare-badge-pill">{item.category}</span>
+          <h4>{item.plain_title}</h4>
+          <p>{item.extended_details}</p>
+          <p>{item.recommended_action}</p>
+          <label><input type="checkbox" checked={seen} onChange={() => setObserved(seen
+            ? observed.filter(id => id !== item.id) : [...observed, item.id])} />
+            {__('I noticed this symptom', 'webcare-pro-security')}</label>
+          <p>{seen ? __('Symptom reported in this window. Cause unconfirmed.', 'webcare-pro-security') : __('Possible overlap based on local settings or names only.', 'webcare-pro-security')}</p>
+          <div className="webcare-rescue-actions">
+            <a href={buildAdminUrl(item.target_page, item.target_tab)}>{__('Review related settings or activity', 'webcare-pro-security')}</a>
+            <button type="button" className="webcare-owner-button" onClick={() => check(item.id)} disabled={busy}>{__('Recheck', 'webcare-pro-security')}</button>
+            {action && Object.hasOwn(changes, action) && <button type="button" className="webcare-owner-button"
+              disabled={busy || stale || locked || !seen || !!(undo && revision === undo.revision)}
+              onClick={() => setReview({ action, undo: false })}>{item.fix_label}</button>}
+          </div>
+          {action && !seen && <p>{__('Confirm the symptom above to review a WebCare Pro change.', 'webcare-pro-security')}</p>}
+          {action && locked && <p>{__('Resolve any unsaved or conflicting edits first. Administrator access is required.', 'webcare-pro-security')}</p>}
+        </article>;
+      })}
+      <h3>{__('Workflow checks', 'webcare-pro-security')}</h3>
+      {result.checks.map(item => <article key={item.id} className="webcare-firewall-rule-card">
+        <h4>{item.title}</h4><p>{item.evidence}</p><p>{item.next}</p>
+      </article>)}
+    </>}
+    <ConfirmDialog isOpen={!!review} isLoading={busy} variant="warning" onClose={() => setReview(null)} onConfirm={apply}
+      title={!review ? '' : review.undo ? __('Restore the previous WebCare Pro setting?', 'webcare-pro-security') : changes[review.action].title}
+      message={!review ? '' : review.undo ? (review.action === 'disable_webcare_2fa'
+        ? __('Turn WebCare Pro two-factor sign-in back on. Keep a separate session open while testing access.', 'webcare-pro-security')
+        : __('Turn verified proxy trust off. This may affect visitor identification and rate limits.', 'webcare-pro-security')) : changes[review.action].impact}
+      cancelLabel={__('Keep current settings', 'webcare-pro-security')}
+      confirmLabel={review?.undo ? __('Restore setting', 'webcare-pro-security') : __('Change WebCare Pro only', 'webcare-pro-security')}/>
+  </section>;
+}

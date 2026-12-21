@@ -1,18 +1,15 @@
 <?php
+declare(strict_types=1);
 namespace WebCareProScanner\WordPress;
 
 use WebCareProScanner\Findings\Finding;
+use WebCareProScanner\Scanner\AdvisoryMatcher;
 
 if (!defined('ABSPATH')) {
     exit;
 }
 
 class UpdateScanner {
-
-    /**
-     * Cache duration for CVE / vulnerability queries (12 hours)
-     */
-    const CACHE_TTL = 43200;
 
     /**
      * Check for outdated & vulnerable WordPress core, plugins, and themes.
@@ -28,14 +25,13 @@ class UpdateScanner {
             require_once ABSPATH . 'wp-admin/includes/update.php';
         }
 
-        wp_version_check();
         $core_updates = get_core_updates();
         global $wp_version;
 
         $core_is_outdated = false;
         $core_latest = $wp_version;
 
-        if (!empty($core_updates) && is_array($core_updates)) {
+        if (!empty($core_updates)) {
             $latest = $core_updates[0];
             if (isset($latest->response) && $latest->response === 'upgrade') {
                 $core_is_outdated = true;
@@ -44,7 +40,7 @@ class UpdateScanner {
         }
 
         // Query CVEs / Security advisories for installed WordPress core
-        $core_cves = self::get_core_cves($wp_version);
+        $core_cves = self::get_core_cves($wp_version, true);
 
         if ($core_is_outdated || !empty($core_cves)) {
             $severity = !empty($core_cves) ? 'critical' : 'high';
@@ -91,7 +87,6 @@ class UpdateScanner {
         }
 
         // 2. Check Plugin Updates & Vulnerable Plugins
-        wp_update_plugins();
         $update_plugins = get_site_transient('update_plugins');
 
         if (!function_exists('get_plugins')) {
@@ -142,10 +137,10 @@ class UpdateScanner {
             }
 
             // Check CVEs for this plugin
-            $plugin_cves = self::get_plugin_cves($plugin_slug, $cur_version, $plugin_name);
+            $plugin_cves = self::get_plugin_cves($plugin_slug, $cur_version, $plugin_name, true);
 
             if ($is_outdated || !empty($plugin_cves)) {
-                $severity = !empty($plugin_cves) ? self::resolve_cve_severity($plugin_cves) : ($is_outdated ? 'medium' : 'low');
+                $severity = !empty($plugin_cves) ? self::resolve_cve_severity($plugin_cves) : 'medium';
                 $cve_count = count($plugin_cves);
                 $cve_str = $cve_count > 0 ? " [{$cve_count} Known CVE Reference(s)]" : '';
 
@@ -194,7 +189,6 @@ class UpdateScanner {
         }
 
         // 3. Check Theme Updates & Vulnerable Themes
-        wp_update_themes();
         $update_themes = get_site_transient('update_themes');
 
         if (!function_exists('wp_get_themes')) {
@@ -229,10 +223,10 @@ class UpdateScanner {
             }
 
             // Check CVEs for this theme
-            $theme_cves = self::get_theme_cves($theme_slug, $cur_version, $theme_name);
+            $theme_cves = self::get_theme_cves($theme_slug, $cur_version, $theme_name, true);
 
             if ($is_outdated || !empty($theme_cves)) {
-                $severity = !empty($theme_cves) ? self::resolve_cve_severity($theme_cves) : ($is_outdated ? 'medium' : 'low');
+                $severity = !empty($theme_cves) ? self::resolve_cve_severity($theme_cves) : 'medium';
                 $cve_count = count($theme_cves);
                 $cve_str = $cve_count > 0 ? " [{$cve_count} Known CVE Reference(s)]" : '';
 
@@ -282,15 +276,9 @@ class UpdateScanner {
         return $findings;
     }
 
-    /**
-     * Retrieve complete audit report of WordPress Core, Plugins, and Themes
-     * with detailed update status, version comparisons, and full CVE reference advisories.
-     *
-     * @return array
-     */
-    public static function get_detailed_report() {
+    /** Read the installed inventory and already available local intelligence. No refresh side effects. */
+    public static function get_detailed_report(): array {
         global $wp_version;
-
         if (!function_exists('get_core_updates')) {
             require_once ABSPATH . 'wp-admin/includes/update.php';
         }
@@ -298,362 +286,92 @@ class UpdateScanner {
             require_once ABSPATH . 'wp-admin/includes/plugin.php';
         }
 
-        wp_version_check();
-        wp_update_plugins();
-        wp_update_themes();
-
         $core_updates = get_core_updates();
-        $update_plugins = get_site_transient('update_plugins');
-        $update_themes = get_site_transient('update_themes');
-
-        // 1. Core Audit
-        $core_is_outdated = false;
-        $core_latest = $wp_version;
-        if (!empty($core_updates) && is_array($core_updates)) {
-            $latest = $core_updates[0];
-            if (isset($latest->response) && $latest->response === 'upgrade') {
-                $core_is_outdated = true;
-                $core_latest = $latest->current ?? $wp_version;
-            }
-        }
-        $core_cves = self::get_core_cves($wp_version);
-
-        $core_data = [
-            'name'              => 'WordPress Core',
-            'type'              => 'core',
-            'installed_version' => $wp_version,
-            'latest_version'    => $core_latest,
-            'is_outdated'       => $core_is_outdated,
-            'has_cve'           => !empty($core_cves),
-            'cves'              => $core_cves,
-            'cve_count'         => count($core_cves),
-            'max_cvss'          => !empty($core_cves) ? max(array_column($core_cves, 'cvss')) : 0,
-            'update_url'        => admin_url('update-core.php'),
-            'status'            => !empty($core_cves) ? 'vulnerable' : ($core_is_outdated ? 'outdated' : 'secure')
-        ];
-
-        // 2. Plugins Audit
-        $all_plugins = get_plugins();
+        $core_offer = is_array($core_updates) ? ($core_updates[0] ?? null) : null;
+        $plugins = get_site_transient('update_plugins');
+        $themes = get_site_transient('update_themes');
         $active_plugins = (array) get_option('active_plugins', []);
-        $plugins_data = [];
-
-        foreach ($all_plugins as $plugin_file => $plugin_data) {
-            $plugin_name = $plugin_data['Name'] ?? dirname($plugin_file);
-            $cur_version = $plugin_data['Version'] ?? '0.0.0';
-            $author = $plugin_data['Author'] ?? ($plugin_data['AuthorName'] ?? '');
-            $plugin_slug = self::resolve_plugin_slug($plugin_file, $update_plugins);
-
-            $is_outdated = false;
-            $new_version = $cur_version;
-            $package_url = '';
-
-            if (!empty($update_plugins->response[$plugin_file])) {
-                $is_outdated = true;
-                $new_version = $update_plugins->response[$plugin_file]->new_version ?? 'Latest';
-                $package_url = $update_plugins->response[$plugin_file]->package ?? '';
-            }
-
-            $plugin_cves = self::get_plugin_cves($plugin_slug, $cur_version, $plugin_name);
-            $is_active = in_array($plugin_file, $active_plugins, true);
-
-            // Determine if official WP.org plugin or custom/premium
-            $is_official = false;
-            $unknown_files = [];
-
-            // Check if plugin is abandoned or closed in WP.org repository
-            $is_abandoned = false;
-            if (!empty($update_plugins->response[$plugin_file]) && empty($update_plugins->response[$plugin_file]->package)) {
-                $is_abandoned = true;
-                if (class_exists('\\WebCareProScanner\\Notifications\\NotificationDispatcher')) {
-                    \WebCareProScanner\Notifications\NotificationDispatcher::trigger('vuln_abandoned_extension', [
-                        'severity' => 'warning',
-                        /* translators: %s: plugin name */
-                        'message'  => sprintf(__('Plugin "%s" appears to be abandoned, closed, or removed from the official WordPress directory.', 'webcare-pro-security'), $plugin_name),
-                        'details'  => [
-                            'Plugin Name' => $plugin_name,
-                            'Plugin Slug' => $plugin_slug,
-                            'Status'      => 'Closed / No Package Available',
-                        ],
-                    ]);
-                }
-            }
-
-            // 1. Check WP.org transient response / update feed
-            if (!empty($update_plugins->response[$plugin_file]) || !empty($update_plugins->no_update[$plugin_file])) {
-                $is_official = true;
-            }
-
-            // 2. Query checksum provider for official release manifest
-            $checksum_provider = new \WebCareProScanner\Integrity\ChecksumProvider();
-            $checksums = $checksum_provider->get_plugin_checksums($plugin_slug, $cur_version);
-            if ($checksums !== null) {
-                $is_official = true;
-
-                // Inspect directory for unrecognized/foreign files
-                $plugin_dir = WP_PLUGIN_DIR . '/' . $plugin_slug;
-                if (is_dir($plugin_dir)) {
-                    $ignored_basenames = ['.htaccess', 'web.config', 'error_log', '.ds_store', 'thumbs.db'];
-                    try {
-                        $iterator = new \RecursiveIteratorIterator(
-                            new \RecursiveDirectoryIterator($plugin_dir, \RecursiveDirectoryIterator::SKIP_DOTS),
-                            \RecursiveIteratorIterator::SELF_FIRST
-                        );
-                        $normalized_plugin_dir = str_replace('\\', '/', rtrim($plugin_dir, '/\\') . '/');
-
-                        foreach ($iterator as $file_item) {
-                            if (!$file_item->isFile()) continue;
-                            $real_path = $file_item->getPathname();
-                            $normalized_path = str_replace('\\', '/', $real_path);
-                            $rel_file = str_replace($normalized_plugin_dir, '', $normalized_path);
-                            $filename = strtolower($file_item->getBasename());
-
-                            if (in_array($filename, $ignored_basenames, true)) continue;
-
-                            if (!isset($checksums[$rel_file])) {
-                                $ext = strtolower($file_item->getExtension());
-                                $is_executable = in_array($ext, ['php', 'phtml', 'php5', 'php7', 'phar', 'inc', 'cgi', 'sh', 'pl'], true);
-                                $unknown_files[] = [
-                                    'file'          => $rel_file,
-                                    'full_path'     => $real_path,
-                                    'size'          => $file_item->getSize(),
-                                    'is_executable' => $is_executable
-                                ];
-                                if (count($unknown_files) >= 20) break; // Cap to first 20 unknown files
-                            }
-                        }
-                    } catch (\Exception $e) {}
-                }
-            }
-
-            $origin = $is_official ? 'official' : 'premium_custom';
-
-            $plugins_data[] = [
-                'name'              => $plugin_name,
-                'slug'              => $plugin_slug,
-                'file'              => $plugin_file,
-                'author'            => wp_strip_all_tags($author),
-                'plugin_uri'        => $plugin_data['PluginURI'] ?? '',
-                'is_active'         => $is_active,
-                'type'              => 'plugin',
-                'origin'            => $origin, // 'official' | 'premium_custom'
-                'is_official'       => $is_official,
-                'unknown_files'     => $unknown_files,
-                'unknown_count'     => count($unknown_files),
-                'installed_version' => $cur_version,
-                'latest_version'    => $new_version,
-                'is_outdated'       => $is_outdated,
-                'has_cve'           => !empty($plugin_cves),
-                'cves'              => $plugin_cves,
-                'cve_count'         => count($plugin_cves),
-                'max_cvss'          => !empty($plugin_cves) ? max(array_column($plugin_cves, 'cvss')) : 0,
-                'update_url'        => admin_url('plugins.php'),
-                'package_url'       => $package_url,
-                'status'            => !empty($plugin_cves) ? 'vulnerable' : ($is_outdated ? 'outdated' : 'secure')
-            ];
+        $active_theme = function_exists('get_stylesheet') ? get_stylesheet() : '';
+        $parent_theme = function_exists('get_template') ? get_template() : '';
+        $theme_api = function_exists('wp_get_themes');
+        $core_version = (string) ($wp_version ?? '');
+        $core = self::inventory_item('core', 'wordpress', 'WordPress Core', $core_version, true,
+            ($core_offer->response ?? '') === 'upgrade' ? (string) ($core_offer->current ?? '') : '');
+        $catalog = ['core' => $core, 'plugins' => [], 'themes' => [], 'mu_plugins' => [], 'dropins' => []];
+        foreach (get_plugins() as $file => $plugin) {
+            $slug = self::resolve_plugin_slug($file, $plugins);
+            $catalog['plugins'][] = self::inventory_item('plugin', $slug, (string) ($plugin['Name'] ?? $slug),
+                (string) ($plugin['Version'] ?? ''), in_array($file, $active_plugins, true),
+                (string) ($plugins->response[$file]->new_version ?? ''), $file);
         }
-
-        // 3. Themes Audit
-        $has_theme_api = function_exists('wp_get_themes');
-        $all_themes = $has_theme_api ? wp_get_themes() : [];
-        $current_theme_slug = function_exists('get_stylesheet') ? get_stylesheet() : '';
-        $themes_data = [];
-
-        foreach ($all_themes as $theme_slug => $theme_obj) {
-            $theme_name = $theme_obj->get('Name') ?: $theme_slug;
-            $cur_version = $theme_obj->get('Version') ?: '0.0.0';
-            $author = $theme_obj->get('Author') ?: '';
-            $theme_uri = $theme_obj->get('ThemeURI') ?: '';
-
-            $is_outdated = false;
-            $new_version = $cur_version;
-
-            if (!empty($update_themes->response[$theme_slug])) {
-                $is_outdated = true;
-                $new_version = $update_themes->response[$theme_slug]['new_version'] ?? 'Latest';
-            }
-
-            $theme_cves = self::get_theme_cves($theme_slug, $cur_version, $theme_name);
-            $is_active = ($theme_slug === $current_theme_slug);
-
-            // Determine if official WP.org theme or custom/premium
-            $is_official = false;
-            $unknown_files = [];
-
-            if (!empty($update_themes->response[$theme_slug])) {
-                $is_official = true;
-            }
-
-            // Check if bundled default theme or official WP.org theme
-            $checksum_provider = new \WebCareProScanner\Integrity\ChecksumProvider();
-            $theme_checksums = $checksum_provider->get_theme_checksums($theme_slug, $cur_version);
-            if ($theme_checksums !== null) {
-                $is_official = true;
-
-                $theme_dir = $theme_obj->get_stylesheet_directory();
-                if (is_dir($theme_dir)) {
-                    $ignored_basenames = ['.htaccess', 'web.config', 'error_log', '.ds_store', 'thumbs.db'];
-                    try {
-                        $iterator = new \RecursiveIteratorIterator(
-                            new \RecursiveDirectoryIterator($theme_dir, \RecursiveDirectoryIterator::SKIP_DOTS),
-                            \RecursiveIteratorIterator::SELF_FIRST
-                        );
-                        $normalized_theme_dir = str_replace('\\', '/', rtrim($theme_dir, '/\\') . '/');
-
-                        foreach ($iterator as $file_item) {
-                            if (!$file_item->isFile()) continue;
-                            $real_path = $file_item->getPathname();
-                            $normalized_path = str_replace('\\', '/', $real_path);
-                            $rel_file = str_replace($normalized_theme_dir, '', $normalized_path);
-                            $filename = strtolower($file_item->getBasename());
-
-                            if (in_array($filename, $ignored_basenames, true)) continue;
-
-                            if (!isset($theme_checksums[$rel_file])) {
-                                $ext = strtolower($file_item->getExtension());
-                                $is_executable = in_array($ext, ['php', 'phtml', 'php5', 'php7', 'phar', 'inc', 'cgi', 'sh', 'pl'], true);
-                                $unknown_files[] = [
-                                    'file'          => $rel_file,
-                                    'full_path'     => $real_path,
-                                    'size'          => $file_item->getSize(),
-                                    'is_executable' => $is_executable
-                                ];
-                                if (count($unknown_files) >= 20) break;
-                            }
-                        }
-                    } catch (\Exception $e) {}
-                }
-            }
-
-            $origin = $is_official ? 'official' : 'premium_custom';
-
-            $themes_data[] = [
-                'name'              => $theme_name,
-                'slug'              => $theme_slug,
-                'author'            => wp_strip_all_tags($author),
-                'theme_uri'         => $theme_uri,
-                'is_active'         => $is_active,
-                'type'              => 'theme',
-                'origin'            => $origin, // 'official' | 'premium_custom'
-                'is_official'       => $is_official,
-                'unknown_files'     => $unknown_files,
-                'unknown_count'     => count($unknown_files),
-                'installed_version' => $cur_version,
-                'latest_version'    => $new_version,
-                'is_outdated'       => $is_outdated,
-                'has_cve'           => !empty($theme_cves),
-                'cves'              => $theme_cves,
-                'cve_count'         => count($theme_cves),
-                'max_cvss'          => !empty($theme_cves) ? max(array_column($theme_cves, 'cvss')) : 0,
-                'update_url'        => admin_url('themes.php'),
-                'status'            => !empty($theme_cves) ? 'vulnerable' : ($is_outdated ? 'outdated' : 'secure')
-            ];
+        foreach ($theme_api ? wp_get_themes() : [] as $slug => $theme) {
+            $catalog['themes'][] = self::inventory_item('theme', (string) $slug, (string) ($theme->get('Name') ?: $slug),
+                (string) $theme->get('Version'), $slug === $active_theme || $slug === $parent_theme,
+                (string) ($themes->response[$slug]['new_version'] ?? ''));
         }
-
-        // 4. Must-Use (MU) Plugins Audit
-        $mu_plugins_data = [];
-        if (!function_exists('get_mu_plugins')) {
-            require_once ABSPATH . 'wp-admin/includes/plugin.php';
+        foreach (function_exists('get_mu_plugins') ? get_mu_plugins() : [] as $file => $plugin) {
+            $catalog['mu_plugins'][] = self::inventory_item('mu-plugin', basename($file, '.php'),
+                (string) ($plugin['Name'] ?? $file), (string) ($plugin['Version'] ?? ''), true, '', $file);
         }
-        $all_mu_plugins = function_exists('get_mu_plugins') ? get_mu_plugins() : [];
-        foreach ($all_mu_plugins as $mu_file => $mu_data) {
-            $mu_name = $mu_data['Name'] ?? basename($mu_file);
-            $mu_version = $mu_data['Version'] ?? '0.0.0';
-            $mu_slug = basename($mu_file, '.php');
-
-            $mu_cves = self::get_plugin_cves($mu_slug, $mu_version, $mu_name);
-            $mu_plugins_data[] = [
-                'name'              => $mu_name,
-                'slug'              => $mu_slug,
-                'file'              => $mu_file,
-                'is_active'         => true,
-                'type'              => 'mu-plugin',
-                'origin'            => 'mu-plugin',
-                'is_official'       => false,
-                'installed_version' => $mu_version,
-                'latest_version'    => $mu_version,
-                'is_outdated'       => false,
-                'has_cve'           => !empty($mu_cves),
-                'cves'              => $mu_cves,
-                'cve_count'         => count($mu_cves),
-                'status'            => !empty($mu_cves) ? 'vulnerable' : 'secure',
-            ];
+        foreach (function_exists('get_dropins') ? get_dropins() : [] as $file => $plugin) {
+            $catalog['dropins'][] = self::inventory_item('dropin', basename($file, '.php'),
+                (string) ($plugin['Name'] ?? $file), (string) ($plugin['Version'] ?? ''), null, '', $file);
         }
-
-        // 5. Drop-ins Audit
-        $dropins_data = [];
-        $all_dropins = function_exists('get_dropins') ? get_dropins() : [];
-        foreach ($all_dropins as $dropin_file => $dropin_data) {
-            $dropin_name = $dropin_data['Name'] ?? basename($dropin_file);
-            $dropin_slug = basename($dropin_file, '.php');
-            $dropins_data[] = [
-                'name'              => $dropin_name,
-                'slug'              => $dropin_slug,
-                'file'              => $dropin_file,
-                'is_active'         => true,
-                'type'              => 'dropin',
-                'origin'            => 'dropin',
-                'is_official'       => false,
-                'installed_version' => '1.0.0',
-                'latest_version'    => '1.0.0',
-                'is_outdated'       => false,
-                'has_cve'           => false,
-                'cves'              => [],
-                'cve_count'         => 0,
-                'status'            => 'unknown',
-            ];
-        }
-
-        // Summary calculations
-        $total_items = 1 + count($plugins_data) + count($themes_data) + count($mu_plugins_data) + count($dropins_data);
-        $all_items = array_merge([$core_data], $plugins_data, $themes_data, $mu_plugins_data, $dropins_data);
-
-        $outdated_count = count(array_filter($all_items, function($item) {
-            return !empty($item['is_outdated']);
-        }));
-
-        $vulnerable_count = count(array_filter($all_items, function($item) {
-            return !empty($item['has_cve']);
-        }));
-
-        $total_cves = array_sum(array_map(function($item) {
-            return $item['cve_count'] ?? 0;
-        }, $all_items));
-
-        $official_count = count(array_filter($all_items, function($item) {
-            return ($item['type'] === 'core') || (!empty($item['is_official']));
-        }));
-
-        $premium_count = $total_items - $official_count;
-
-        $items_with_unknown_files = count(array_filter($all_items, function($item) {
-            return !empty($item['unknown_count']) && $item['unknown_count'] > 0;
-        }));
-
-        $total_unknown_files = array_sum(array_map(function($item) {
-            return $item['unknown_count'] ?? 0;
-        }, $all_items));
-
-        return [
+        $rows = array_merge([$core], $catalog['plugins'], $catalog['themes'], $catalog['mu_plugins'], $catalog['dropins']);
+        $missing = count(array_filter($rows, static fn (array $row): bool => $row['snapshot_verdict'] === 'unknown'));
+        return $catalog + [
+            'advisory' => AdvisoryMatcher::health(),
             'summary' => [
-                'total_components'         => $total_items,
-                'outdated_count'           => $outdated_count,
-                'vulnerable_count'         => $vulnerable_count,
-                'total_cves'               => $total_cves,
-                'official_count'           => $official_count,
-                'premium_count'            => $premium_count,
-                'items_with_unknown_files' => $items_with_unknown_files,
-                'total_unknown_files'      => $total_unknown_files,
-                'secure_count'             => $total_items - count(array_filter($all_items, function($item) {
-                    return $item['is_outdated'] || $item['has_cve'];
-                })),
-                'themes_inspection_incomplete' => !$has_theme_api,
-                'timestamp'                => current_time('mysql'),
+                'total_components' => count($rows),
+                'outdated_count' => count(array_filter(array_column($rows, 'is_outdated'))),
+                'vulnerable_count' => count(array_filter(array_column($rows, 'has_cve'))),
+                'total_cves' => array_sum(array_column($rows, 'cve_count')),
+                'without_data_count' => $missing,
+                'with_data_count' => count($rows) - $missing,
+                'themes_inspection_incomplete' => !$theme_api,
+                'update_checks' => [
+                    'core' => (int) (get_site_transient('update_core')->last_checked ?? 0),
+                    'plugins' => (int) ($plugins->last_checked ?? 0),
+                    'themes' => (int) ($themes->last_checked ?? 0),
+                ],
+                'timestamp' => time(),
             ],
-            'core'       => $core_data,
-            'plugins'    => $plugins_data,
-            'themes'     => $themes_data,
-            'mu_plugins' => $mu_plugins_data,
-            'dropins'    => $dropins_data,
+        ];
+    }
+
+    /** File verification is a separate scanner task. Update metadata alone cannot identify a package's origin. */
+    private static function inventory_item(
+        string $type, string $slug, string $name, string $version, ?bool $active, string $offer, string $file = ''
+    ): array {
+        if (\WebCareProScanner\Core\MemoryGuard::get_remaining_budget_bytes(0.65) < 4194304) {
+            throw new \RuntimeException('Not enough memory to finish the inventory.');
+        }
+        $version = trim($version);
+        $supported = $type !== 'dropin' && $version !== '' && $slug !== '';
+        $match_type = $type === 'mu-plugin' ? 'plugin' : $type;
+        $verdict = $supported ? AdvisoryMatcher::matchComponent($match_type, $slug, $version)['verdict'] : 'unknown';
+        $cves = $supported ? match ($match_type) {
+            'core' => self::get_core_cves($version),
+            'plugin' => self::get_plugin_cves($slug, $version, $name),
+            'theme' => self::get_theme_cves($slug, $version, $name),
+            default => [],
+        } : [];
+        $outdated = $offer !== '' && $version !== '' && version_compare($version, $offer, '<');
+        return [
+            'type' => $type,
+            'slug' => $slug,
+            'name' => wp_strip_all_tags($name),
+            'file' => $file,
+            'installed_version' => $version,
+            'latest_version' => $offer,
+            'is_active' => $active,
+            'is_outdated' => $outdated,
+            'snapshot_verdict' => $verdict,
+            'has_cve' => $cves !== [],
+            'cves' => $cves,
+            'cve_count' => count($cves),
+            'update_url' => admin_url('update-core.php'),
+            'status' => $cves ? 'vulnerable' : ($outdated ? 'outdated' : ($verdict === 'unknown' ? 'unknown' : 'no_match')),
         ];
     }
 
@@ -663,13 +381,8 @@ class UpdateScanner {
      * @param string $version
      * @return array
      */
-    public static function get_core_cves($version) {
-        $version = (string) ($version ?? '0.0.0');
-        $cache_key = 'webcareproscan_cve_v2_core_' . sanitize_key($version);
-        $cached = get_transient($cache_key);
-        if ($cached !== false && is_array($cached)) {
-            return $cached;
-        }
+    public static function get_core_cves($version, bool $refresh = false): array {
+        $version = (string) $version;
 
         $cves = [];
         $known_core_db = self::get_known_core_vulnerabilities();
@@ -691,9 +404,8 @@ class UpdateScanner {
 
         self::merge_signed_advisory_matcher_cves($cves, 'core', 'wordpress', (string) $version);
         self::merge_nist_vault_cves($cves, 'core', 'wordpress', (string) $version);
-        self::merge_wpvulnerability_cves($cves, 'core', 'wordpress', (string) $version, 'WordPress Core');
+        self::merge_wpvulnerability_cves($cves, 'core', 'wordpress', (string) $version, 'WordPress Core', $refresh);
 
-        set_transient($cache_key, $cves, self::CACHE_TTL);
         return $cves;
     }
 
@@ -729,16 +441,10 @@ class UpdateScanner {
      * @param string $name
      * @return array
      */
-    public static function get_plugin_cves($slug, $version, $name = '') {
+    public static function get_plugin_cves($slug, $version, $name = '', bool $refresh = false): array {
         $canon_slug = class_exists('\\WebCareProScanner\\Firewall\\NistCveVaultSync')
             ? \WebCareProScanner\Firewall\NistCveVaultSync::resolve_canonical_slug((string) $slug)
             : strtolower((string) $slug);
-        $cache_key = 'webcareproscan_cve_v2_plugin_' . sanitize_key($canon_slug . '_' . $version);
-        $cached = get_transient($cache_key);
-        if ($cached !== false && is_array($cached)) {
-            return self::filter_addon_cves_for_parent($cached, $canon_slug);
-        }
-
         $cves = [];
         $known_plugin_db = self::get_known_plugin_vulnerabilities();
         $db_items = $known_plugin_db[$canon_slug] ?? ($known_plugin_db[$slug] ?? []);
@@ -761,10 +467,9 @@ class UpdateScanner {
         self::merge_signed_advisory_matcher_cves($cves, 'plugin', $canon_slug, (string) $version);
         self::merge_threat_intel_cves($cves, $canon_slug, (string) $version);
         self::merge_nist_vault_cves($cves, 'plugin', $canon_slug, (string) $version);
-        self::merge_wpvulnerability_cves($cves, 'plugin', $canon_slug, (string) $version, (string) $name);
+        self::merge_wpvulnerability_cves($cves, 'plugin', $canon_slug, (string) $version, (string) $name, $refresh);
 
         $cves = self::filter_addon_cves_for_parent($cves, $canon_slug);
-        set_transient($cache_key, $cves, self::CACHE_TTL);
         return $cves;
     }
 
@@ -779,9 +484,6 @@ class UpdateScanner {
             return $cves;
         }
         return array_values(array_filter($cves, static function ($item) use ($slug): bool {
-            if (!is_array($item)) {
-                return false;
-            }
             $title_desc = trim((string) ($item['title'] ?? '') . ' ' . (string) ($item['cve_details'] ?? ($item['description'] ?? '')));
             return !\WebCareProScanner\Firewall\NistCveVaultSync::is_third_party_addon_cve_for_parent($title_desc, $slug);
         }));
@@ -795,13 +497,7 @@ class UpdateScanner {
      * @param string $name
      * @return array
      */
-    public static function get_theme_cves($slug, $version, $name = '') {
-        $cache_key = 'webcareproscan_cve_v2_theme_' . sanitize_key($slug . '_' . $version);
-        $cached = get_transient($cache_key);
-        if ($cached !== false && is_array($cached)) {
-            return $cached;
-        }
-
+    public static function get_theme_cves($slug, $version, $name = '', bool $refresh = false): array {
         $cves = [];
         $known_theme_db = self::get_known_theme_vulnerabilities();
 
@@ -825,9 +521,8 @@ class UpdateScanner {
         self::merge_signed_advisory_matcher_cves($cves, 'theme', (string) $slug, (string) $version);
         self::merge_threat_intel_cves($cves, (string) $slug, (string) $version);
         self::merge_nist_vault_cves($cves, 'theme', (string) $slug, (string) $version);
-        self::merge_wpvulnerability_cves($cves, 'theme', (string) $slug, (string) $version, (string) $name);
+        self::merge_wpvulnerability_cves($cves, 'theme', (string) $slug, (string) $version, (string) $name, $refresh);
 
-        set_transient($cache_key, $cves, self::CACHE_TTL);
         return $cves;
     }
 
@@ -841,7 +536,7 @@ class UpdateScanner {
         }
 
         $res = \WebCareProScanner\Scanner\AdvisoryMatcher::matchComponent($componentType, $slug, $installedVersion);
-        if (($res['verdict'] ?? '') !== 'affected' || empty($res['matches']) || !is_array($res['matches'])) {
+        if ($res['verdict'] !== 'affected' || empty($res['matches'])) {
             return;
         }
 
@@ -853,9 +548,6 @@ class UpdateScanner {
         }
 
         foreach ($res['matches'] as $adv) {
-            if (!is_array($adv)) {
-                continue;
-            }
             $id = strtoupper(trim((string) ($adv['cve_id'] ?? ($adv['id'] ?? ''))));
             if ($id === '' || isset($seen[$id])) {
                 continue;
@@ -891,10 +583,7 @@ class UpdateScanner {
         }
     }
 
-    /**
-     * Merge cached advisories from the local signed AdvisorySnapshotStore (zero egress)
-     * and the encrypted NistCveVaultSync store with strict type & version validation.
-     */
+    /** Merge cached supplementary advisories. Only the active signed generation can contribute signed matches. */
     private static function merge_nist_vault_cves(array &$cves, string $type, string $slug, string $version): void {
         if ($slug === '' || $version === '') {
             return;
@@ -907,32 +596,6 @@ class UpdateScanner {
             }
         }
 
-        // 1. Offline local signed advisory snapshot (runs even under Strict Local Mode with zero outbound requests)
-        if (class_exists('\\WebCareProScanner\\Firewall\\AdvisorySnapshotStore')) {
-            $match = \WebCareProScanner\Firewall\AdvisorySnapshotStore::match_component($type, $slug, $version);
-            if (($match['status'] ?? '') === 'affected' && !empty($match['advisories'])) {
-                foreach ($match['advisories'] as $adv) {
-                    $id = strtoupper((string) ($adv['id'] ?? ''));
-                    if ($id === '' || isset($seen[$id])) {
-                        continue;
-                    }
-                    $seen[$id] = true;
-                    $fixed = (string) ($adv['fixed_version'] ?? '');
-                    $cves[] = [
-                        'cve_id'        => $id,
-                        'title'         => sprintf('%s (%s)', $id, $slug),
-                        'severity'      => strtolower((string) ($adv['severity'] ?? 'medium')),
-                        'fixed_version' => $fixed,
-                        'fixed_in'      => $fixed,
-                        'kev'           => !empty($adv['kev']),
-                        'source'        => 'local_advisory_snapshot',
-                        'publisher'     => (string) ($adv['publisher'] ?? 'snapshot'),
-                    ];
-                }
-            }
-        }
-
-        // 2. Encrypted NistCveVaultSync cache
         if (!class_exists('\\WebCareProScanner\\Firewall\\NistCveVaultSync') || !\WebCareProScanner\Firewall\NistCveVaultSync::is_audit_enabled()) {
             return;
         }
@@ -956,7 +619,7 @@ class UpdateScanner {
     /**
      * Merge slug-authoritative advisories from WPVulnerability.net API.
      */
-    private static function merge_wpvulnerability_cves(array &$cves, string $type, string $slug, string $version, string $name = ''): void {
+    private static function merge_wpvulnerability_cves(array &$cves, string $type, string $slug, string $version, string $name, bool $refresh): void {
         if ($slug === '' || $version === '' || !class_exists('\\WebCareProScanner\\Firewall\\NistCveVaultSync')) {
             return;
         }
@@ -966,8 +629,10 @@ class UpdateScanner {
         $cached_today = \WebCareProScanner\Firewall\NistCveVaultSync::get_same_day_vault_cves($slug, $version, $type);
         if ($cached_today !== null) {
             $vulns = $cached_today;
-        } else {
+        } elseif ($refresh) {
             $vulns = \WebCareProScanner\Firewall\NistCveVaultSync::fetch_wpvulnerability_for_component($slug, $name !== '' ? $name : $slug, $version, $type);
+        } else {
+            return;
         }
         if (empty($vulns)) {
             return;
@@ -1009,7 +674,7 @@ class UpdateScanner {
         if (empty($catalog) || !is_array($catalog)) {
             $catalog = \WebCareProScanner\Firewall\ThreatIntelService::get_seed_cves();
         }
-        if (empty($catalog) || !is_array($catalog)) {
+        if (empty($catalog)) {
             return;
         }
 
@@ -1377,7 +1042,7 @@ class UpdateScanner {
      * Resolve the highest severity across a list of CVE advisories using CVSS score
      * first, then advisory text severity, defaulting to 'high'.
      *
-     * @param array<int, array<string, mixed>> $cves
+     * @param array<int, mixed> $cves Advisory records from the available local sources.
      */
     private static function resolve_cve_severity(array $cves): string {
         $max_cvss = 0.0;

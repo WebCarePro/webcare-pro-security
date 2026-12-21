@@ -22,23 +22,6 @@ function mountFirewall() {
         onNavigateToVpatch={() => { window.location.href = 'admin.php?page=webcare-pro-firewall&tab=virtual-patches'; }}
         onNavigateToSettings={(sub) => { window.location.href = `admin.php?page=webcare-pro-settings&tab=${sub}`; }}
         onNavigateToServerTelemetry={() => { window.location.href = 'admin.php?page=webcare-pro-firewall&tab=server'; }}
-        onSubTabChange={(sub, section) => {
-          try {
-            const url = new URL(window.location.href);
-            const canonicalSub = sub === 'rules' ? 'rules' : sub === 'custom_rules' ? 'custom-rules' : sub === 'behavioral' ? 'bots' : sub === 'crawlers' ? 'crawlers' : sub === 'form_quarantine' ? 'form-quarantine' : sub === 'caf' ? 'adaptive' : sub === 'vpatch' ? 'virtual-patches' : sub === 'ai_defense' ? 'ai-defense' : sub === 'supply_chain' ? 'supply-chain' : sub === 'server_sec' ? 'server' : sub === 'stream' ? 'traffic' : sub;
-            url.searchParams.set('tab', canonicalSub);
-            if (section) {
-              url.searchParams.set('section', section);
-            } else {
-              url.searchParams.delete('section');
-            }
-            url.searchParams.delete('subtab');
-            window.history.pushState({ tab: canonicalSub, section }, '', url.toString());
-            window.dispatchEvent(new CustomEvent('webcare:route-change', {
-              detail: { page: 'webcare-pro-firewall', tab: canonicalSub, section: section || '' },
-            }));
-          } catch (e) {}
-        }}
       />
     </WebCareShell>
   );
