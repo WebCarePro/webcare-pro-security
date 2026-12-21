@@ -1,4 +1,5 @@
 v:0.0.1 - 2026-12-22
+- Preserve scan progress and completion markers on WordPress sites using persistent object caching.
 - Highlight the protection label and Settings icons, and restore the amber Docs links.
 - Restore Settings category cards and shortcuts, and show the installed version beside the WebCare Pro logo.
 

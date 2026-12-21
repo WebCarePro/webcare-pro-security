@@ -60,10 +60,14 @@ final class ScanBackgroundWorker {
      * WordPress object-cache entries during multi-slice loops or after sleep().
      */
     public static function get_fresh_transient(string $name): mixed {
+        if (wp_using_ext_object_cache()) {
+            // The cache entry is the stored transient. Refresh without deleting shared worker state.
+            return wp_cache_get($name, 'transient', true);
+        }
+
         if (function_exists('wp_cache_delete')) {
             wp_cache_delete('_transient_' . $name, 'options');
             wp_cache_delete('_transient_timeout_' . $name, 'options');
-            wp_cache_delete($name, 'transient');
             if (function_exists('wp_cache_get') && function_exists('wp_cache_set')) {
                 $notoptions = wp_cache_get('notoptions', 'options');
                 if (is_array($notoptions)) {
