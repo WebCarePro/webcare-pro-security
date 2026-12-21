@@ -1081,6 +1081,12 @@ final class ScanBackgroundWorker {
                     $audit_data = $audit_res instanceof \WP_REST_Response
                         ? $audit_res->get_data()
                         : (is_array($audit_res) ? $audit_res : []);
+                    // A saved audit checkpoint is one slice, not a reason to wait a full cron interval.
+                    // Re-enter through the normal memory, deadline, cancellation and lease checks.
+                    if (($audit_data['success'] ?? false) === true && ($audit_data['status'] ?? '') === 'running'
+                        && $slices < $max_slices && ($slice_budget - (microtime(true) - $start_time)) >= 4.0) {
+                        continue;
+                    }
                     if (($audit_data['status'] ?? '') !== 'completed') {
                         $still_running = ScanLock::get_locked_scan_id() === $locked_id;
                         $fresh_touch   = (float) self::get_fresh_transient("webcareproscan_active_scan_last_browser_touch_{$locked_id}");

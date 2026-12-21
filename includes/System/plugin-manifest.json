@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-21T20:36:09.518Z",
+  "generated_at": "2026-12-21T21:08:35.104Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -1577,8 +1577,8 @@
       "size": 3969
     },
     "includes/Scan/ScanBackgroundWorker.php": {
-      "sha256": "0f489b7c6e55c8ebe1a889c9e5f8d4435301b06e420d7873b45694d6662d9e95",
-      "size": 61100
+      "sha256": "4d9ca4bd9707dbf46d9fc50127237f00e007d93515d1feceaff107f95ed62326",
+      "size": 61587
     },
     "includes/Scan/ScanBatchProgress.php": {
       "sha256": "cdde3d8988ac91f2ef16657b145399f10c168b9cf4b1fe209196db0c78ab2649",
