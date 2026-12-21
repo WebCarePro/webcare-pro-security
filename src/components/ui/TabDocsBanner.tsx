@@ -61,7 +61,7 @@ export const TabDocsBanner: React.FC<TabDocsBannerProps> = ({
       >
         <BookOpen size={15} aria-hidden="true" />
         <span className="webcare-tab-docs-tag">{__('DOCS', 'webcare-pro-security')}</span>
-        <span>{ctaLabel}</span>
+        <span className="webcare-tab-docs-label">{ctaLabel}</span>
         <span className="webcare-sr-only">{__('(opens in a new tab)', 'webcare-pro-security')}</span>
         <ArrowUpRight size={15} aria-hidden="true" />
       </a>

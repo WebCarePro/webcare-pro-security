@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from '@wordpress/element';
 import { __, sprintf } from '@wordpress/i18n';
 import {
   Activity, Blocks, ChevronRight, Compass, FileClock, LayoutGrid, LifeBuoy, CircleHelp, LayoutDashboard, Menu, Moon, Radar, RotateCcw,
-  Search, Settings, Shield, Sun, UserRound, X,
+  Search, Settings, Shield, ShieldCheck, Sun, UserRound, X,
 } from 'lucide-react';
 import WebCareBrandLogo from './WebCareBrandLogo';
 import { lazyPanel } from './ui/lazyPanel';
@@ -75,8 +75,11 @@ export function OwnerNavigation({ dark, toggleTheme, rescue, guide, locked, back
           <span className="webcare-owner-brand-copy">
             <span>WebCare Pro</span>
             <strong className="webcare-owner-brand-subtitle">
+              <ShieldCheck size={14} aria-hidden="true" />
+              <span>
               {/* translators: %s: installed plugin version. */}
               {sprintf(__('Enterprise Protection | Activev %s', 'webcare-pro-security'), (window as Window & { webcareScannerSettings?: { version?: string } }).webcareScannerSettings?.version || '0.0.1')}
+              </span>
             </strong>
           </span>
         </a>

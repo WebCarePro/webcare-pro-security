@@ -12,11 +12,11 @@ const page = 'webcare-pro-settings';
 const tabs = PILLAR_MAP[page].tabs;
 
 const groups = [
-  { title: __('Health & Rescue', 'webcare-pro-security'), ids: ['doctor', 'lockdown'] },
-  { title: __('Alerts & Schedules', 'webcare-pro-security'), ids: ['schedules', 'cron', 'email', 'alerts', 'webhooks', 'threat_intel'] },
-  { title: __('Hardening & AI', 'webcare-pro-security'), ids: ['headers', 'cloudflare', 'ai', 'mcp'] },
-  { title: __('Logs & Activity', 'webcare-pro-security'), ids: ['activity_logs'] },
-  { title: __('System & Maintenance', 'webcare-pro-security'), ids: ['privacy', 'performance', 'import-export', 'data', 'support'] },
+  { tone: 'rose', title: __('Health & Rescue', 'webcare-pro-security'), ids: ['doctor', 'lockdown'] },
+  { tone: 'sky', title: __('Alerts & Schedules', 'webcare-pro-security'), ids: ['schedules', 'cron', 'email', 'alerts', 'webhooks', 'threat_intel'] },
+  { tone: 'violet', title: __('Hardening & AI', 'webcare-pro-security'), ids: ['headers', 'cloudflare', 'ai', 'mcp'] },
+  { tone: 'amber', title: __('Logs & Activity', 'webcare-pro-security'), ids: ['activity_logs'] },
+  { tone: 'teal', title: __('System & Maintenance', 'webcare-pro-security'), ids: ['privacy', 'performance', 'import-export', 'data', 'support'] },
 ];
 
 const icons: Record<string, typeof Shield> = {
@@ -54,7 +54,7 @@ export function SettingsIndex({ tab, section, simple, onCopy, copied }: Props) {
           return rows;
         });
         if (!items.length) return null;
-        return <section key={group.title} className={group === activeGroup ? 'is-active' : undefined}>
+        return <section key={group.title} data-tone={group.tone} className={group === activeGroup ? 'is-active' : undefined}>
           <h2>{group.title}</h2>
           {items.map(item => {
             const active = tab === item.id && (tab !== 'doctor' || (section === 'conflicts') === !!item.section);

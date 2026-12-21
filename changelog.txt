@@ -1,4 +1,5 @@
 v:0.0.1 - 2026-12-22
+- Highlight the protection label and Settings icons, and restore the amber Docs links.
 - Restore Settings category cards and shortcuts, and show the installed version beside the WebCare Pro logo.
 
 v:0.0.1 - 2026-12-21
