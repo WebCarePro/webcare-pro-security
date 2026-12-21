@@ -350,23 +350,38 @@ final class ScanController extends AbstractApiController {
             );
         }
 
-        // Pre-insert scan record into Zero-MySQL SqliteVault with unique generation_token
-        $scan_id = \WebCareProScanner\Vault\SqliteVault::insertScan([
-            'status'           => 'running',
-            'generation_token' => $generation_token,
-            'operation_id'     => $operation,
-            'scan_target'      => $target,
-            'trigger_type'     => $scheduled ? 'scheduled' : 'manual',
-            'scanned_files'    => 0,
-            'total_files'      => 0,
-            'issues_found'     => 0,
-            'risk_score'       => 0,
-            'duration'         => 0,
-            'duration_ms'      => 0,
-            'created_at'       => current_time('mysql'),
-            'created_at_gmt'   => gmdate('Y-m-d H:i:s'),
-            'started_at'       => $now_exact,
-        ]);
+        if (!\WebCareProScanner\Vault\SqliteVault::scanStorageReady()) {
+            return new \WP_Error(
+                'scan_storage_unavailable',
+                __('Scan history storage is unavailable or incompatible with this build. Keep the current vault intact and use a fresh installation with separate private storage.', 'webcare-pro-security'),
+                ['status' => 503]
+            );
+        }
+
+        try {
+            $scan_id = \WebCareProScanner\Vault\SqliteVault::insertScan([
+                'status'           => 'running',
+                'generation_token' => $generation_token,
+                'operation_id'     => $operation,
+                'scan_target'      => $target,
+                'trigger_type'     => $scheduled ? 'scheduled' : 'manual',
+                'scanned_files'    => 0,
+                'total_files'      => 0,
+                'issues_found'     => 0,
+                'risk_score'       => 0,
+                'duration'         => 0,
+                'duration_ms'      => 0,
+                'created_at'       => current_time('mysql'),
+                'created_at_gmt'   => gmdate('Y-m-d H:i:s'),
+                'started_at'       => $now_exact,
+            ]);
+        } catch (\PDOException) {
+            return new \WP_Error(
+                'scan_storage_unavailable',
+                __('WordPress could not save the scan. Check private storage access and free disk space before retrying.', 'webcare-pro-security'),
+                ['status' => 503]
+            );
+        }
         if ($scan_id <= 0) {
             return new \WP_Error(
                 'scan_db_insert_failed',

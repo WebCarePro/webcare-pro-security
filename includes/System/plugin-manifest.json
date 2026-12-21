@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-21T21:08:35.104Z",
+  "generated_at": "2026-12-21T21:23:59.111Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -657,8 +657,8 @@
       "size": 50044
     },
     "includes/Api/Controllers/ScanController.php": {
-      "sha256": "73a2c4f13df0681688b8a2dd3aaa8d0c15abd29f6d947641e581205fa469a5b3",
-      "size": 350772
+      "sha256": "5bc6b41de1099b63d8848eca4d862ff405ce6785642b18ff80af1c43e788d62e",
+      "size": 351495
     },
     "includes/Api/Controllers/SystemController.php": {
       "sha256": "2c500b2aa2a8ae94865486c65c4abcecef9af47d6cb575b0b78b1bb8a8f08b48",
@@ -1905,8 +1905,8 @@
       "size": 2219
     },
     "includes/Vault/SqliteVault.php": {
-      "sha256": "f00d04bb18020a7a3184ce3ad442a9c0343009af7ed13be90fb3354c5b35a257",
-      "size": 99398
+      "sha256": "9917ddd4c8881ce8ea7e5eaaaca16cea450a9a13eb5e20477a2b16bc97b7301e",
+      "size": 100018
     },
     "includes/Vault/VaultLocator.php": {
       "sha256": "d2e53c993484ffd41b9131ca64924a198c606defedf23645d6269a0c2c2e384c",

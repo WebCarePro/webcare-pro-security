@@ -188,6 +188,23 @@ final class SqliteVault {
      * 1. SCANS REPOSITORY
      * ========================================================================= */
 
+    /** Validate the launch and report fields, including the unique conflict target, without inserting a row. */
+    public static function scanStorageReady(): bool {
+        $pdo = self::getConnection();
+        if (!$pdo instanceof \PDO) {
+            return self::usesFallbackBackend();
+        }
+        try {
+            $pdo->query(
+                'EXPLAIN INSERT INTO scans (operation_id, report_summary) VALUES (NULL, NULL)
+                 ON CONFLICT(operation_id) DO NOTHING'
+            )->closeCursor();
+            return true;
+        } catch (\PDOException) {
+            return false;
+        }
+    }
+
     /**
      * @param array<string, mixed> $data
      */
