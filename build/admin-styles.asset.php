@@ -8,7 +8,7 @@ return [
     'base' => '4a1f68e3f793e298',
     'overview' => '475a7cfacd1d58b0',
     'controls' => '5822145a326325ba',
-    'forensics' => '67774aa605eba455',
+    'forensics' => 'fb86b730dadf7c5d',
     'protection' => 'd649416a326e52f4',
     'inspector' => '243a65d08525400a',
     'sessions' => '828c53857a0f344c',

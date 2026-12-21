@@ -19119,29 +19119,48 @@ button[style*="background: linear-gradient"] {
 .webcare-scanner-result .webcare-report-bar a { display: inline-flex; align-items: center; gap: 6px; }
 .webcare-scan-launcher-card .webcare-scopes { border: 0; margin: 16px 0; padding: 0; min-inline-size: 0; }
 .webcare-scopes legend { padding: 0; font-weight: 600; color: var(--webcare-text-secondary); }
-.webcare-scope-grid {
-  margin-block-start: 10px;
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
-  gap: 12px;
+.webcare-scan-hero { margin-bottom: 20px; }
+.webcare-scan-hero .webcare-hero-status-left { min-width: 0; flex: 2 1 430px; }
+.webcare-scan-hero .webcare-hero-badge { color: var(--webcare-text-main); background: var(--webcare-bg-panel); }
+.webcare-scan-hero .webcare-hero-badge svg { color: #0284c7; }
+.webcare-scan-hero .webcare-hero-highlight-pill:first-child svg { color: #10b981; }
+.webcare-scan-hero .webcare-hero-highlight-pill:nth-child(2) svg { color: #0284c7; }
+.webcare-scan-hero .webcare-hero-highlight-pill:last-child svg { color: #8b5cf6; }
+.webcare-scan-hero .webcare-hero-gauge-box {
+  min-width: 0;
+  flex: 1 1 245px;
+  gap: 10px;
+  color: var(--webcare-text-main);
+  background: var(--webcare-bg-panel);
 }
-.webcare-scope-grid label.webcare-firewall-rule-card {
-  display: flex;
-  align-items: baseline;
-  padding: 15px;
-  gap: 6px;
-  margin: 0;
-  border: 1px solid var(--webcare-border);
-  cursor: pointer;
-  color: var(--webcare-text-primary);
+.webcare-scan-hero .webcare-run-status { justify-content: center; }
+.webcare-scan-hero .webcare-run-status strong { white-space: normal; }
+.webcare-scan-hero a { display: inline-flex; align-items: center; gap: 6px; text-decoration: underline; }
+.webcare-scan-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.webcare-scan-heading h2 { margin: 0; color: var(--webcare-text-main); }
+.webcare-scan-heading button.webcare-btn.webcare-start-scan {
+  font-weight: 700;
+  box-shadow: 0 4px 12px rgba(4, 120, 87, 0.2);
+  background: linear-gradient(135deg, #047857, #066550);
+  color: white;
+  border-color: #047857;
 }
-.webcare-scope-grid label.webcare-firewall-rule-card:is(.is-selected,:focus-within) {
-  border-color: var(--webcare-primary);
-  box-shadow: inset 0 0 0 1px var(--webcare-primary);
+.webcare-scan-heading button.webcare-btn.webcare-start-scan:hover { background: #065f46; }
+.webcare-scopes .webcare-scan-options-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  margin: 10px 0 0;
 }
-.webcare-scope-grid input { flex-shrink: 0; }
-.webcare-scope-grid strong, .webcare-scope-grid span span { display: block; }
-.webcare-scope-grid span span { margin-block-start: 6px; color: var(--webcare-text-secondary); line-height: 1.55; }
+.webcare-scopes .webcare-scan-option-pill { justify-content: flex-start; }
+.webcare-scopes .webcare-scan-option-pill:focus-within { outline: 2px solid var(--webcare-primary); outline-offset: 2px; }
+.webcare-scopes .webcare-scan-option-desc { color: var(--webcare-text-secondary); font-size: 13px; }
+.webcare-scopes input { flex-shrink: 0; }
+@media (max-width: 600px) {
+  .webcare-scan-hero, .webcare-scan-launcher-card { padding: 16px; }
+  .webcare-scan-heading .webcare-report-actions { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .webcare-scopes .webcare-scan-option-pill { transform: none; transition: none; }
+}
 .webcare-scan-launcher-card .webcare-report-actions button {
   min-height: 42px;
   white-space: normal;

@@ -500,33 +500,23 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
   const timestamp = currentScan?.completed_at || currentScan?.started_at || currentScan?.created_at;
   return (
     <Fragment>
-      <section className="webcare-reports webcare-scanner-result" aria-label={__('Scan result', 'webcare-pro-security')}>
-        <div className="webcare-report-card">
-          <div className="webcare-report-bar">
-            <h2>{currentScan ? <>#{currentScan.id} · {scanScope(currentScan)}</> : __('Security scan', 'webcare-pro-security')}</h2>
-            <a href={reportLink()}><History size={15} /> {__('Scan history', 'webcare-pro-security')}</a>
+      <section className="webcare-hero-status-card webcare-scan-hero">
+        <div className="webcare-hero-status-left">
+          <span className="webcare-hero-badge"><Radar size={15}/> {__('Malware detection', 'webcare-pro-security')}</span>
+          <h2 className="webcare-hero-title">{__('Deep WordPress Security Scanner', 'webcare-pro-security')}</h2>
+          <p className="webcare-hero-desc">{__('Check your site for suspicious files and unexpected changes. Review the findings before making repairs.', 'webcare-pro-security')}</p>
+          <div className="webcare-hero-highlights">
+            <span className="webcare-hero-highlight-pill"><ShieldCheck size={14}/> {__('Configurable checks', 'webcare-pro-security')}</span>
+            <span className="webcare-hero-highlight-pill"><Sparkles size={14}/> {__('Live progress', 'webcare-pro-security')}</span>
+            <span className="webcare-hero-highlight-pill"><Lock size={14}/> {__('Quarantine vault', 'webcare-pro-security')}</span>
           </div>
-          {!detail && !loading && !report.error && <p>{__('Choose a scope below to run your first scan. You can review the results before making changes.', 'webcare-pro-security')}</p>}
-          {detail && <>
-            {timestamp && <p>{formatTelemetryDateFull(timestamp)}</p>}
-            <RunStatus scan={currentScan} detail={detail}/>
-            <p>{__('Fully checked', 'webcare-pro-security')} {currentScan.coverage?.complete_files ?? '—'} · {__('Checks completed', 'webcare-pro-security')} {detail.diagnostics?.engines_completed ?? '—'} · {__('Open findings', 'webcare-pro-security')} {detail.status_counts.open ?? '—'}</p>
-            {!outcome.complete && outcome.state !== 'running' && <p className="webcare-report-notice">
-              {__('Some checks could not be confirmed. Open the report to see what needs another scan.', 'webcare-pro-security')}
-            </p>}
-            <div className="webcare-report-actions">
-              <a className="webcare-btn webcare-btn-secondary" href={reportLink(currentScan.id)}>{__('Open full report', 'webcare-pro-security')}</a>
-              {availableScans.length > 1 && <label>{__('Saved scan', 'webcare-pro-security')}{' '}
-                <select className="webcare-input" value={currentScan.id}
-                  onChange={event => report.select(Number(event.target.value))}>
-                  {availableScans.map(scan => <option key={scan.id} value={scan.id}>#{scan.id} · {scanScope(scan)} · {scan.created_at}</option>)}
-                </select>
-              </label>}
-              <button type="button" className="webcare-btn webcare-btn-secondary" disabled={loading}
-                onClick={() => void report.reload()}><RefreshCw size={14}/> {__('Refresh', 'webcare-pro-security')}</button>
-            </div>
-          </>}
-          {report.checked && <p>{__('Last confirmed', 'webcare-pro-security')} {report.checked.toLocaleString()}</p>}
+        </div>
+        <div className="webcare-hero-gauge-box">
+          <strong>{scanning ? __('Scan in progress', 'webcare-pro-security') : __('Selected scan status', 'webcare-pro-security')}</strong>
+          {scanning ? <progress max="100" value={progress} aria-label={__('Scan progress', 'webcare-pro-security')}/>
+            : detail ? <RunStatus scan={currentScan} detail={detail}/>
+            : <span>{loading ? __('Loading report...', 'webcare-pro-security') : report.error ? __('Report unavailable', 'webcare-pro-security') : __('No saved scan', 'webcare-pro-security')}</span>}
+          <a href={reportLink()}><History size={15}/> {__('Scan history', 'webcare-pro-security')}</a>
         </div>
       </section>
       {/* =========================================================
@@ -539,45 +529,52 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
             <p style={{ marginBottom: 0 }}>{scanStartError}</p>
           </div>
         )}
-        <h2>{__('Run a security scan', 'webcare-pro-security')}</h2>
-        <p>{__('Review unexpected changes and back up your files before repairing them.', 'webcare-pro-security')}</p>
+        <div className="webcare-scan-heading">
+          <h2>{__('Run a security scan', 'webcare-pro-security')}</h2>
+          <div className="webcare-report-actions">
+            <button type="button" disabled={scanning} className="webcare-btn webcare-btn-secondary" onClick={onOpenCustomScanModal}>
+              <Sliders size={14}/> {__('Configure Engines', 'webcare-pro-security')}
+            </button>
+            <button type="button" className="webcare-btn webcare-btn-secondary" onClick={() => setIsScanOptionsModalOpen(true)}>
+              <SlidersHorizontal size={14}/> {__('Scan Options', 'webcare-pro-security')}
+            </button>
+            {scanning ? <>
+              <span role="status"><RotateCw size={15} className="webcare-spin-icon" /> {activeScanTrigger === 'scheduled'
+                ? __('Scheduled scan running…', 'webcare-pro-security') : __('Scanning…', 'webcare-pro-security')}</span>
+              <button type="button" className="webcare-btn webcare-btn-secondary" onClick={onAbortScan}>
+                <XCircle size={15}/> {__('Stop Scan', 'webcare-pro-security')}
+              </button>
+            </> : (
+              <button type="button" className="webcare-btn webcare-start-scan" onClick={() => onStartScan()}>
+                <Play size={15}/> {scanTarget === 'custom'
+                  ? __('Start Custom Scan', 'webcare-pro-security')
+                  : scanTarget === 'full' ? __('Start Complete Website Scan', 'webcare-pro-security')
+                  : __('Start Quick Scan', 'webcare-pro-security')}
+              </button>
+            )}
+          </div>
+        </div>
         <fieldset className="webcare-scopes" disabled={scanning}>
           <legend>{__('Choose what to check', 'webcare-pro-security')}</legend>
-          <div className="webcare-scope-grid">
+          <div className="webcare-scan-options-grid">
             {([
-              ['plugins_themes', __('Plugins and themes', 'webcare-pro-security'), __('Check installed extensions for suspicious files.', 'webcare-pro-security')],
-              ['full', __('Full site', 'webcare-pro-security'), __('Include WordPress core, uploads and database checks. Larger sites may take longer.', 'webcare-pro-security')],
-              ['custom', __('Custom scan', 'webcare-pro-security'), __('Pick individual checks in Configure Engines.', 'webcare-pro-security')],
+              ['plugins_themes', __('Quick Scan (Plugins & Themes)', 'webcare-pro-security'), __('Check installed extensions for suspicious files.', 'webcare-pro-security')],
+              ['full', __('Complete Website Scan', 'webcare-pro-security'), __('Include WordPress core, uploads and database checks. Larger sites may take longer.', 'webcare-pro-security')],
+              ['custom', __('Custom Scan', 'webcare-pro-security'), __('Pick individual checks in Configure Engines.', 'webcare-pro-security')],
             ] as const).map(([target, title, help]) =>
-              <label className={`webcare-firewall-rule-card ${target === scanTarget ? 'is-selected' : ''}`} key={target}>
-                <input type="radio" name="webcare-scope" checked={scanTarget === target}
-                  onChange={() => setScanTarget(target)} value={target}/>
-                <span><strong>{title}</strong><span>{help}</span></span>
+              <label className={`webcare-scan-option-pill ${target === scanTarget ? 'is-selected' : ''}`} key={target}>
+                <span className={`webcare-scan-option-badge ${target === scanTarget ? 'badge-selected' : 'badge-unselected'}`}>
+                  {target === 'plugins_themes' ? __('Quick check', 'webcare-pro-security') : target === 'full' ? __('Full site', 'webcare-pro-security') : __('Choose engines', 'webcare-pro-security')}
+                </span>
+                <span className="webcare-scan-option-title">
+                  <input type="radio" name="webcare-scope" checked={scanTarget === target}
+                    onChange={() => setScanTarget(target)} value={target}/>
+                  {title}
+                </span>
+                <span className="webcare-scan-option-desc">{help}</span>
               </label>)}
           </div>
         </fieldset>
-        <div className="webcare-report-actions">
-          {scanning ? <>
-            <span role="status"><RotateCw size={15} className="webcare-spin-icon" /> {activeScanTrigger === 'scheduled'
-              ? __('Scheduled scan running…', 'webcare-pro-security') : __('Scanning…', 'webcare-pro-security')}</span>
-            <button type="button" className="webcare-btn webcare-btn-secondary" onClick={onAbortScan}>
-              <XCircle size={15}/> {__('Stop Scan', 'webcare-pro-security')}
-            </button>
-          </> : (
-            <button type="button" className="webcare-btn webcare-btn-primary" onClick={() => onStartScan()}>
-              <Play size={15}/> {scanTarget === 'custom'
-                ? __('Start Custom Scan', 'webcare-pro-security')
-                : scanTarget === 'full' ? __('Start Full Site Scan', 'webcare-pro-security')
-                : __('Scan Plugins and Themes', 'webcare-pro-security')}
-            </button>
-          )}
-          <button type="button" disabled={scanning} className="webcare-btn webcare-btn-secondary" onClick={onOpenCustomScanModal}>
-            <Sliders size={14}/> {__('Configure Engines', 'webcare-pro-security')}
-          </button>
-          <button type="button" className="webcare-btn webcare-btn-secondary" onClick={() => setIsScanOptionsModalOpen(true)}>
-            <SlidersHorizontal size={14}/> {__('Scan Options', 'webcare-pro-security')}
-          </button>
-        </div>
         {/* If scanning: show live progress area */}
         {scanning && (
           <div
@@ -983,6 +980,33 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
         )}
       </div>
 
+      <section className="webcare-reports webcare-scanner-result" aria-label={__('Scan result', 'webcare-pro-security')}>
+        <div className="webcare-report-card">
+          <div className="webcare-report-bar">
+            <h2>{currentScan ? <>#{currentScan.id} · {scanScope(currentScan)}</> : __('Security scan', 'webcare-pro-security')}</h2>
+          </div>
+          {!detail && !loading && !report.error && <p>{__('Choose a scope above to run your first scan. You can review the results before making changes.', 'webcare-pro-security')}</p>}
+          {detail && <>
+            {timestamp && <p>{formatTelemetryDateFull(timestamp)}</p>}
+            <p>{__('Fully checked', 'webcare-pro-security')} {currentScan.coverage?.complete_files ?? '—'} · {__('Checks completed', 'webcare-pro-security')} {detail.diagnostics?.engines_completed ?? '—'} · {__('Open findings', 'webcare-pro-security')} {detail.status_counts.open ?? '—'}</p>
+            {!outcome.complete && outcome.state !== 'running' && <p className="webcare-report-notice">
+              {__('Some checks could not be confirmed. Open the report to see what needs another scan.', 'webcare-pro-security')}
+            </p>}
+            <div className="webcare-report-actions">
+              <a className="webcare-btn webcare-btn-secondary" href={reportLink(currentScan.id)}>{__('Open full report', 'webcare-pro-security')}</a>
+              {availableScans.length > 1 && <label>{__('Saved scan', 'webcare-pro-security')}{' '}
+                <select className="webcare-input" value={currentScan.id}
+                  onChange={event => report.select(Number(event.target.value))}>
+                  {availableScans.map(scan => <option key={scan.id} value={scan.id}>#{scan.id} · {scanScope(scan)} · {scan.created_at}</option>)}
+                </select>
+              </label>}
+              <button type="button" className="webcare-btn webcare-btn-secondary" disabled={loading}
+                onClick={() => void report.reload()}><RefreshCw size={14}/> {__('Refresh', 'webcare-pro-security')}</button>
+            </div>
+          </>}
+          {report.checked && <p>{__('Last confirmed', 'webcare-pro-security')} {report.checked.toLocaleString()}</p>}
+        </div>
+      </section>
       {/* =========================================================
           FINDINGS, QUARANTINE VAULT & AUDITED FILES HUB
           ========================================================= */}
