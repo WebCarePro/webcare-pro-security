@@ -1,4 +1,5 @@
 v:0.0.1 - 2026-12-21
+- Give site owners a calmer overview, clearer protection settings and shortcuts for backups, scans and recovery. Put everyday tools first in Simple view.
 - Rotate local vault data keys with a preview, resumable verification, recovery and undo. Preserve access to older records.
 - Restore eligible deleted profiles only when the account is free. Require a new password. Review file and content changes before restoring them.
 - Limit finding exceptions to the reviewed file and show the age and scope of advisory data. Open WordPress Updates for software changes.

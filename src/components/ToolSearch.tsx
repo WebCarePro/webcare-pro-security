@@ -4,9 +4,31 @@ import { ArrowUpRight, Search, X } from 'lucide-react';
 import { useDialogFocus } from '../hooks/useDialogFocus';
 import { getRecentNavItems, recordRecentNav, searchNavigation, type NavigationItem } from '../utils/navigationCatalog';
 import { navigateToRoute, PILLARS } from '../utils/routeRegistry';
+import { useWorkspaceMode } from '../hooks/useWorkspaceMode';
 import { routeLabel } from '../utils/routeLabels';
 
-export function ToolSearch({ browse, close }: { browse: boolean; close: () => void }) {
+// Keep direct links and exact search matches intact in either view.
+const everyday = [
+  'webcare-pro-scanner/malware/issues',
+  'webcare-pro-logs/scans',
+  'webcare-pro-backups/database',
+  'webcare-pro-login/2fa',
+  'webcare-pro-settings/doctor/health',
+  'webcare-pro-backups/rollback',
+];
+
+function ownerOrder(item: NavigationItem) {
+  const priority = everyday.indexOf(item.id);
+  if (priority >= 0) return priority;
+  return everyday.length + Number(item.isAdvanced);
+}
+
+export function ToolSearch({ browse, close, PageIcon }: {
+  browse: boolean;
+  close: () => void;
+  PageIcon: React.ComponentType<{page: string}>;
+}) {
+  const {isSimpleMode} = useWorkspaceMode();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('');
   const [recent] = useState(getRecentNavItems);
@@ -16,10 +38,12 @@ export function ToolSearch({ browse, close }: { browse: boolean; close: () => vo
   const id = useId();
   const items = useMemo(() => {
     const found = searchNavigation(query,filter);
-    if (query.trim() || filter || browse) return found;
+    if (query.trim()) return found;
+    if (isSimpleMode) found.sort((a,b) => ownerOrder(a) - ownerOrder(b));
+    if (filter || browse) return found;
     const recentIds = new Set(recent.map(item => item.id));
     return [...recent,...found.filter(item => !recentIds.has(item.id))];
-  }, [query,filter,browse,recent]);
+  }, [query,filter,browse,recent,isSimpleMode]);
 
   const show = (item: NavigationItem) => {
     recordRecentNav(item.id);
@@ -76,7 +100,8 @@ export function ToolSearch({ browse, close }: { browse: boolean; close: () => vo
         aria-label={__('Matching tools', 'webcare-pro-security')} tabIndex={browse ? undefined : 0} onKeyDown={browse ? undefined : keys}>
         {items.map((item,i) => {
           const content = <>
-            <span><strong>{item.title}</strong><small>{item.path}</small></span>
+            <PageIcon page={item.page} />
+            <span className="webcare-tool-title"><strong>{item.title}</strong><small>{item.path}</small></span>
             {item.isAdvanced && <span className="webcare-badge-pill">{__('Developer', 'webcare-pro-security')}</span>}
             {!browse && !query && recent.includes(item) && <small>{__('Recent', 'webcare-pro-security')}</small>}
             <ArrowUpRight size={16} aria-hidden="true" />

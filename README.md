@@ -18,7 +18,8 @@ WebCare Pro helps WordPress owners investigate suspicious changes, protect sign-
 
 | What happened | Where to start |
 | --- | --- |
-| I need the next step | **Overview** shows current status and the most useful next action. |
+| I need the next step | **Overview** shows what needs attention and suggests an action. **Your protections** explains your current settings. |
+| I want to schedule a scan, back up my database or undo a change | Open **Quick actions** on Overview. Each shortcut opens the relevant tool for review. |
 | A scan stopped or missed files | Open **Activity → Scan History**. Review the scope, checked files, incomplete checks and reason. Copy the report link to return to that run. |
 | A real visitor was blocked | In **Activity**, match the time and reference. Check the local decision, application response and any confirmed edge action separately. |
 | I need to change a rule | Use **Firewall**. Record the original setting and test the specific task after you change it. |
@@ -26,7 +27,7 @@ WebCare Pro helps WordPress owners investigate suspicious changes, protect sign-
 | I need to undo a repair | Open **Recovery**. Preview the saved copy and compare the current target before confirming. |
 | I need a service connection | Use **Settings → Privacy**, then configure the individual service. |
 
-Use **Ctrl+K** or **⌘K** to search for a tool. The developer view includes Deep Diagnostics and Encryption Keys. An advanced link can be opened without permanently changing your preferred view.
+Use **Search tools** or press **Ctrl+K** or **⌘K** to find a tool. In Simple view, common tasks appear first. Choose **Browse all** to filter tools by page. On smaller screens, open **Menu** to see all seven pages and change views. The developer view includes Deep Diagnostics and Encryption Keys. An advanced link can be opened without permanently changing your preferred view.
 
 ## Data and recovery
 

@@ -33,7 +33,7 @@ export function overviewAction(data: SiteStatus | null): Next {
     label: __('Review and resume', 'webcare-pro-security'), action: 'rescue', warning: true,
   };
   if (scan.is_running) return {
-    title: __('Scan in progress', 'webcare-pro-security'), reason: scanScope(scan),
+    title: __('Scan in progress', 'webcare-pro-security'), reason: __('You can leave this page and check progress later.', 'webcare-pro-security'),
     label: __('View progress', 'webcare-pro-security'), url: scanLink(scan.scan_target, scan.scan_id),
   };
   if (backup?.is_running) return {
@@ -53,7 +53,7 @@ export function overviewAction(data: SiteStatus | null): Next {
   };
   if (last?.available === true && last.has_scan === false) return {
     title: __('Ready for your first scan?', 'webcare-pro-security'),
-    reason: __('Check installed plugins and themes locally. You can choose a different scope below.', 'webcare-pro-security'),
+    reason: __('A quick scan checks your plugins and themes without changing any files.', 'webcare-pro-security'),
     label: __('Review quick setup', 'webcare-pro-security'), url: setup, scan: true,
   };
   const outcome = scanOutcome(last);
@@ -67,7 +67,7 @@ export function overviewAction(data: SiteStatus | null): Next {
         : __('Scan stopped', 'webcare-pro-security'),
       reason: measured && outcome.unchecked
         /* translators: %d: number of files that the scan did not reach. */
-        ? sprintf(__('%d files remain unchecked. Review the interruption before starting again.', 'webcare-pro-security'), outcome.unchecked)
+        ? sprintf(__('%d files remain unchecked. Check what happened before you start again.', 'webcare-pro-security'), outcome.unchecked)
         : __('Some checks may be incomplete. Review the interruption before starting again.', 'webcare-pro-security'),
       label: __('See why it stopped', 'webcare-pro-security'), url, warning: true,
     };
@@ -79,7 +79,7 @@ export function overviewAction(data: SiteStatus | null): Next {
   };
   if (outcome.state === 'review' || (last.total_issues ?? 0) > 0) return {
     title: __('Review scan findings', 'webcare-pro-security'),
-    reason: __('Check the evidence and legitimate explanations before changing any files.', 'webcare-pro-security'),
+    reason: __('Open the report to see what was flagged. You can review each item before making changes.', 'webcare-pro-security'),
     label: __('Review report', 'webcare-pro-security'), url, warning: true,
   };
   if (data.account?.two_factor && data.account.recovery_codes_remaining === 0) return {
@@ -89,13 +89,13 @@ export function overviewAction(data: SiteStatus | null): Next {
   };
   if (data.advisory?.coverage_status !== 'verified' || !data.advisory.verified_signature ||
       data.advisory.stale !== false || !(Number(data.advisory.entry_count) > 0)) return {
-    title: __('Check local advisory data', 'webcare-pro-security'),
-    reason: __('Old or missing advisories can leave gaps when checking for known plugin and theme risks.', 'webcare-pro-security'),
-    label: __('Review advisory coverage', 'webcare-pro-security'), url: risks, warning: true,
+    title: __('Your risk list needs a check', 'webcare-pro-security'),
+    reason: __('The list of known plugin and theme issues may be missing recent updates.', 'webcare-pro-security'),
+    label: __('Check the risk list', 'webcare-pro-security'), url: risks, warning: true,
   };
   return {
     title: __('No open findings in the last scan', 'webcare-pro-security'),
-    reason: __('This result covers the selected scope at the time of the scan. Review exclusions in the report.', 'webcare-pro-security'),
+    reason: __('The report shows which files were checked and any that were skipped.', 'webcare-pro-security'),
     label: __('View report', 'webcare-pro-security'), url, scan: true,
   };
 }
