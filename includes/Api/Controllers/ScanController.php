@@ -244,6 +244,14 @@ final class ScanController extends AbstractApiController {
             return new \WP_Error('invalid_scan_scope', __('Choose a valid scan scope.', 'webcare-pro-security'), ['status' => 400]);
         }
 
+        if (!ScanWorkspace::canWriteAsOwner()) {
+            return new \WP_Error(
+                'scan_storage_owner_mismatch',
+                __('Scan storage is unavailable. Ask your host to check private folder permissions and run WordPress cron as the same account as WordPress.', 'webcare-pro-security'),
+                ['status' => 503]
+            );
+        }
+
         // Check for concurrent active scan lock
         $locked_id = ScanLock::get_locked_scan_id();
         if ($locked_id) {

@@ -14,6 +14,41 @@ if (!defined('ABSPATH')) {
 final class ScanWorkspace {
     private const string OPTION = 'webcareproscan_scan_workspace';
 
+    /** A privileged cron process must never replace private files with root-owned copies. */
+    public static function canWriteAsOwner(): bool {
+        try {
+            $vault = VaultLocator::resolveRoot();
+            $root = self::ownedRoot() ?? $vault;
+            $history = $vault . '/collections/scans.ndjson';
+            clearstatcache(true, $history);
+            if (is_link($history) || (is_file($history) && (!is_readable($history) || !wp_is_writable($history)))) {
+                return false;
+            }
+            $uid = self::writerUid();
+            return $uid !== null && @fileowner($root) === $uid && @fileowner($vault) === $uid
+                && (!is_file($history) || @fileowner($history) === $uid);
+        } catch (\RuntimeException) {
+            return false;
+        }
+    }
+
+    private static function writerUid(): ?int {
+        if (function_exists('posix_geteuid')) {
+            return posix_geteuid();
+        }
+        // An empty temporary file reveals the effective writer, unlike getmyuid() which reports the script owner.
+        $probe = @tmpfile();
+        if (!$probe) {
+            return null;
+        }
+        try {
+            return fstat($probe)['uid'] ?? null;
+        } finally {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Closing removes the temporary file.
+            fclose($probe);
+        }
+    }
+
     /** Provision only on a new scan, never during a status read or a worker retry. */
     public static function prepare(bool $needs_queue): bool {
         if (!defined('WEBCARE_WAF_STORAGE_DIR') && get_option(self::OPTION) === false

@@ -809,6 +809,15 @@ final class ScanBackgroundWorker {
             ];
         }
 
+        if (!ScanWorkspace::canWriteAsOwner()) {
+            return [
+                'success'            => false,
+                'status'             => 'scan_storage_owner_mismatch',
+                'needs_continuation' => false,
+                'summary'            => __('Run scheduled scans as the WordPress file owner. Open Scanner to continue this scan.', 'webcare-pro-security'),
+            ];
+        }
+
         $lease_token = ScanLock::get_active_lease_token($locked_id);
         if (empty($lease_token)) {
             self::unschedule_continuation();

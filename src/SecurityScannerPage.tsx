@@ -1,3 +1,4 @@
+import { ScanMeter } from './components/ScanMeter';
 import { AccountFindingActions } from './components/AccountFindingActions';
 import { ReportPager } from './components/ReportPager';
 import { useWebCareRoute } from './hooks/useWebCareRoute';
@@ -513,7 +514,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
         </div>
         <div className="webcare-hero-gauge-box">
           <strong>{scanning ? __('Scan in progress', 'webcare-pro-security') : __('Selected scan status', 'webcare-pro-security')}</strong>
-          {scanning ? <progress max="100" value={progress} aria-label={__('Scan progress', 'webcare-pro-security')}/>
+          {scanning ? <ScanMeter percent={progress}/>
             : detail ? <RunStatus scan={currentScan} detail={detail}/>
             : <span>{loading ? __('Loading report...', 'webcare-pro-security') : report.error ? __('Report unavailable', 'webcare-pro-security') : __('No saved scan', 'webcare-pro-security')}</span>}
           <a href={reportLink()}><History size={15}/> {__('Scan history', 'webcare-pro-security')}</a>
@@ -596,19 +597,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
               </span>
             </div>
 
-            {/* Sleek Progress Bar */}
-            <div className="webcare-progress-bar-bg" style={{ height: '6px', borderRadius: '999px', background: 'rgba(99, 102, 241, 0.15)', overflow: 'hidden' }}>
-              <div
-                className="webcare-progress-fill"
-                style={{
-                  width: `${progress}%`,
-                  height: '100%',
-                  background: 'linear-gradient(90deg, #4f46e5 0%, #7c3aed 100%)',
-                  borderRadius: '999px',
-                  transition: 'width 0.25s ease'
-                }}
-              />
-            </div>
+            <ScanMeter percent={progress}/>
 
             {/* Dynamic Governor / Turbo Headroom Status Strip */}
             <div

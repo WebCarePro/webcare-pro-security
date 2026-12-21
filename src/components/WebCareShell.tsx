@@ -1,3 +1,5 @@
+import { ScanMeter } from './ScanMeter';
+import { scanProgress } from '../scanProgress';
 import { __ } from '@wordpress/i18n';
 import { useState, useEffect } from '@wordpress/element';
 import type { ReactNode } from 'react';
@@ -84,6 +86,7 @@ export const WebCareShell = ({ activeTab, activePillarId, children }: WebCareShe
   }, []);
   const [abortingScan, setAbortingScan] = useState(false);
   const active = status.summary?.scan;
+  const progress = active?.is_running ? scanProgress(active).percent : 0;
   const backup = status.summary?.backup;
   const tables = backup?.session?.state;
   const backupProgress = backup?.session?.telemetry?.overall_percent;
@@ -168,11 +171,13 @@ export const WebCareShell = ({ activeTab, activePillarId, children }: WebCareShe
       </div>}
       {active?.is_running && active.scan_id && (
         <div className="webcare-active-scan-banner">
-          <div>
+          <div className="webcare-banner-progress">
             <strong>{status.failed ? __('Last seen running', 'webcare-pro-security') : __('Scan in progress', 'webcare-pro-security')}</strong>
             {' · '}{scanScope(active)}
             {typeof active.scanned_files === 'number' && !!active.total_files &&
               <span> · {active.scanned_files.toLocaleString()} / {active.total_files.toLocaleString()} {__('files', 'webcare-pro-security')}</span>}
+            <strong> &middot; {progress}%</strong>
+            <ScanMeter percent={progress} stale={status.failed}/>
           </div>
           <div className="webcare-active-scan-actions">
             <a className="webcare-owner-button" href={scanLink(active.scan_target, active.scan_id)}>

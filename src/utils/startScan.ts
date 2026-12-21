@@ -11,6 +11,8 @@ async function submit(request: Transport, intent: Intent) {
     const result = await request({path: '/scan/start', method: 'POST', data: intent, signal: submitController.signal});
     if (result?.success === true && matches(result)) return result;
   } catch (error: any) {
+    // Private storage preflight failed before any job was created. Keep the recovery instructions.
+    if (error?.code === 'scan_storage_owner_mismatch' || error?.code === 'scan_storage_unavailable') throw error;
     // A validation failure is definitive. A gateway timeout may arrive after the server accepted the job.
     if (error?.data?.status >= 400 && error.data.status < 500 && error.data.status !== 408) throw error;
   } finally {
