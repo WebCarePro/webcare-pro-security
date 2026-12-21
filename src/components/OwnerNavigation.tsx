@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from '@wordpress/element';
-import { __ } from '@wordpress/i18n';
+import { __, sprintf } from '@wordpress/i18n';
 import {
   Activity, Blocks, ChevronRight, Compass, FileClock, LayoutGrid, LifeBuoy, CircleHelp, LayoutDashboard, Menu, Moon, Radar, RotateCcw,
   Search, Settings, Shield, Sun, UserRound, X,
@@ -70,8 +70,16 @@ export function OwnerNavigation({ dark, toggleTheme, rescue, guide, locked, back
   return <>
     <header className="webcare-owner-navigation">
       <div className="webcare-owner-row">
-        <a aria-label={__('WebCare Pro overview', 'webcare-pro-security')} className="webcare-owner-brand" href={buildAdminUrl('webcare-pro-security')}
-          onClick={event => followLink(event,'webcare-pro-security')}><WebCareBrandLogo size={36} /><span>WebCare Pro</span></a>
+        <a className="webcare-owner-brand" href={buildAdminUrl('webcare-pro-security')}
+          onClick={event => followLink(event,'webcare-pro-security')}><span aria-hidden="true"><WebCareBrandLogo size={36} /></span>
+          <span className="webcare-owner-brand-copy">
+            <span>WebCare Pro</span>
+            <strong className="webcare-owner-brand-subtitle">
+              {/* translators: %s: installed plugin version. */}
+              {sprintf(__('Enterprise Protection | Activev %s', 'webcare-pro-security'), (window as Window & { webcareScannerSettings?: { version?: string } }).webcareScannerSettings?.version || '0.0.1')}
+            </strong>
+          </span>
+        </a>
         <button type="button" className="webcare-owner-button webcare-owner-search" aria-haspopup="dialog"
           aria-keyshortcuts="Control+k Meta+k" onClick={() => setSearch('search')}>
           <Search size={17} aria-hidden="true"/> <span>{__('Search tools', 'webcare-pro-security')}</span><kbd aria-hidden="true">Ctrl K</kbd>

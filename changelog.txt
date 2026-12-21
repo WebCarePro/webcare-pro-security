@@ -1,3 +1,6 @@
+v:0.0.1 - 2026-12-22
+- Restore Settings category cards and shortcuts, and show the installed version beside the WebCare Pro logo.
+
 v:0.0.1 - 2026-12-21
 - Give site owners a calmer overview, clearer protection settings and shortcuts for backups, scans and recovery. Put everyday tools first in Simple view.
 - Rotate local vault data keys with a preview, resumable verification, recovery and undo. Preserve access to older records.

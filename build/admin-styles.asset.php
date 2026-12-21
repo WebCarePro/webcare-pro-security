@@ -6,8 +6,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 return [
     'dashboard' => 'c4357f604f9be289',
     'base' => '4a1f68e3f793e298',
-    'overview' => '0524da15fa0f98d9',
-    'controls' => '11faaddad737a07f',
+    'overview' => '0ddef1f4732107e9',
+    'controls' => 'b1df0ea4d3f9b5e8',
     'forensics' => '67774aa605eba455',
     'protection' => 'd649416a326e52f4',
     'inspector' => '243a65d08525400a',

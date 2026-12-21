@@ -1342,17 +1342,40 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
 
   return (
     <div className="webcare-page-container webcare-settings-page" style={{ width: '100%', maxWidth: '100%', margin: '0' }}>
-      <div className="webcare-settings-tools">
-        <h1>Settings</h1>
-        <button type="button" className="webcare-btn webcare-btn-secondary" onClick={handleCopyDirectLink}>
-          <Copy size={14} aria-hidden="true" />{copiedQuery ? 'Link copied' : 'Copy direct link'}
-        </button>
+      <div className="webcare-settings-tools webcare-settings-banner">
+        <div className="webcare-settings-brand">
+          <span className="webcare-settings-brand-icon"><Settings size={24} aria-hidden="true" /></span>
+          <div>
+            <h1>{__('Scanner Settings & Automation', 'webcare-pro-security')}</h1>
+            <p>{__('Manage scheduled scans, notifications, privacy and site protection.', 'webcare-pro-security')}</p>
+            <span className={`webcare-badge-pill ${committed?.schedule_enabled ? 'webcare-badge-clean' : ''}`}>
+              {committed?.schedule_enabled ? __('Automated scans active', 'webcare-pro-security') : __('Manual scans', 'webcare-pro-security')}
+            </span>
+            <span className="webcare-badge-pill">
+              {committed?.delete_data_on_uninstall ? __('Remove data on uninstall', 'webcare-pro-security') : __('Retain data on uninstall', 'webcare-pro-security')}
+            </span>
+          </div>
+        </div>
+        <div className="webcare-settings-banner-actions">
+          <a className="webcare-btn webcare-btn-secondary" href="admin.php?page=webcare-pro-logs&tab=activity">
+            <Activity size={15} aria-hidden="true" />{__('Activity logs', 'webcare-pro-security')}
+          </a>
+          <button type="button" className="webcare-btn webcare-btn-secondary" onClick={() => navigateToRoute('webcare-pro-settings', 'alerts')}>
+            <MessageSquare size={15} aria-hidden="true" />{__('Notification Center', 'webcare-pro-security')}
+          </button>
+          <button type="button" className="webcare-btn webcare-btn-secondary" disabled={isTemporarySupport || isDirty || saving} onClick={handleResetDefaults}>
+            <RotateCcw size={15} aria-hidden="true" />{__('Reset Defaults', 'webcare-pro-security')}
+          </button>
+          <button type="button" className="webcare-btn webcare-btn-primary" disabled={!isDirty || saving || isTemporarySupport || reviewRequired || !!conflicts.length}
+            onClick={() => void handleSave()}>
+            <Save size={15} aria-hidden="true" />{__('Save Settings', 'webcare-pro-security')}
+          </button>
+        </div>
       </div>
-      <SettingsIndex tab={route.tab} section={route.section} simple={isSimpleMode} />
+      <SettingsIndex tab={route.tab} section={route.section} simple={isSimpleMode}
+        onCopy={handleCopyDirectLink} copied={copiedQuery} />
       <div className="webcare-settings-tools">
         <h2>{routeLabel(route.activeSection?.label || route.activeTab?.label || 'Settings')}</h2>
-        {activeSubTab === 'cleanup' && !isTemporarySupport &&
-          <button type="button" className="webcare-btn webcare-btn-secondary" onClick={handleResetDefaults}>Review reset options</button>}
       </div>
       {isDirty && <details className="webcare-card webcare-settings-review">
         <summary>Review {Object.keys(edits).length} unsaved changes</summary>

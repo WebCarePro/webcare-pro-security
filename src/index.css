@@ -5591,6 +5591,8 @@ input.webcare-modal-search-input,
 .webcare-owner-navigation .webcare-owner-brand {
   font-size: 19px; gap: 10px; padding: 0; letter-spacing: -.035em;
 }
+.webcare-owner-brand-copy { display:grid; gap:2px; min-width:0; }
+.webcare-owner-brand-subtitle { font-size:12px; line-height:1.35; letter-spacing:normal; color:var(--webcare-text-secondary); }
 .webcare-owner-navigation .webcare-owner-brand svg { max-inline-size: 36px; }
 .webcare-owner-navigation .webcare-owner-brand:hover { background: transparent; }
 .webcare-owner-navigation .webcare-owner-button:not(.webcare-owner-search) { border-color: transparent; background: transparent; }
@@ -16214,12 +16216,53 @@ button[style*="background: linear-gradient"] {
 .webcare-settings-tools :is(h1,h2,label) {color:var(--webcare-text-title); font-weight:700; margin:0;}
 .webcare-settings-tools h1,.webcare-settings-tools h2 {margin-inline-end:auto;}
 .webcare-settings-tools .webcare-input {min-width:0; min-height:42px; flex:1 1 230px; font-size:16px; max-width:100%;}
-.webcare-settings-index {background:var(--webcare-bg-panel); border:1px solid var(--webcare-border-std,var(--webcare-border)); border-radius:12px; padding:8px 16px 16px;}
-.webcare-settings-groups {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:16px 10px;}
-.webcare-settings-groups h2 {font-size:13px; margin:0 0 4px; color:var(--webcare-text-secondary);}
-.webcare-settings-groups a {padding:8px 10px; border-radius:7px; display:flex; align-items:center; min-height:38px; box-sizing:border-box; font-size:14px; gap:6px; text-decoration:none; color:var(--webcare-text-primary);}
-.webcare-settings-groups a:hover {background:var(--webcare-bg-deep);}
-.webcare-settings-groups a[aria-current] {background:rgba(99,102,241,.12); border-inline-start:3px solid var(--webcare-primary,#4f46e5);font-weight:700;}
+.webcare-settings-banner { justify-content:space-between; gap:16px; }
+.webcare-settings-brand, .webcare-settings-banner-actions, .webcare-settings-current {
+  display:flex; align-items:center; flex-wrap:wrap; gap:8px;
+}
+.webcare-settings-brand { flex-wrap:nowrap; min-width:0; align-items:flex-start; gap:12px; }
+.webcare-settings-brand h1 { font-size:clamp(20px,2vw,26px); }
+.webcare-settings-brand p { margin:4px 0; color:var(--webcare-text-secondary); }
+.webcare-settings-brand .webcare-badge-pill { margin:4px 6px 0 0; white-space:normal !important; }
+.webcare-settings-brand-icon {
+  display:grid; place-items:center; flex:0 0 44px; height:44px;
+  border-radius:12px; background:#0369a1; color:#fff;
+}
+.webcare-settings-banner-actions .webcare-btn { min-height:40px; white-space:normal; }
+.webcare-settings-index {
+  background:var(--webcare-bg-panel); border:1px solid var(--webcare-border);
+  border-radius:18px; padding:clamp(10px,1.2vw,22px); margin-block:14px;
+}
+.webcare-settings-groups {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,255px),1fr)); gap:14px;
+}
+.webcare-settings-groups section {
+  background:var(--webcare-bg-deep); border:1px solid var(--webcare-border);
+  border-radius:12px; padding:12px; min-width:0;
+}
+.webcare-settings-groups section.is-active { border-color:var(--webcare-primary); }
+.webcare-settings-groups h2 {
+  border-block-end:1px solid var(--webcare-border); padding:0 0 9px;
+  margin:0 0 8px; font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--webcare-text-title);
+}
+.webcare-settings-groups a {
+  display:flex; align-items:center; min-height:48px; padding:7px 8px; gap:9px;
+  border:1px solid transparent; border-radius:9px; color:var(--webcare-text-primary); text-decoration:none;
+}
+.webcare-settings-groups a:hover { background:var(--webcare-bg-panel); }
+.webcare-settings-groups a[aria-current] { background:var(--webcare-bg-panel); border-color:var(--webcare-primary); }
+.webcare-settings-tile-icon {
+  display:grid; place-items:center; flex:0 0 34px; height:34px; border-radius:8px;
+  background:var(--webcare-bg-panel); color:var(--webcare-text-secondary);
+}
+.webcare-settings-groups a[aria-current] .webcare-settings-tile-icon { background:#4338ca; color:#fff; }
+.webcare-settings-tile-copy { display:grid; min-width:0; flex:1; overflow-wrap:anywhere; }
+.webcare-settings-tile-copy small { color:var(--webcare-text-secondary); font-size:12px; }
+.webcare-settings-directory-footer {
+  display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;
+  margin-block-start:14px; padding:10px; border-radius:10px; background:var(--webcare-bg-deep);
+  color:var(--webcare-text-primary);
+}
 .webcare-settings-toggle-track:focus-visible,.webcare-settings-index a:focus-visible {outline:3px solid var(--webcare-text-primary);outline-offset:4px;}
 .webcare-settings-review { margin-block:12px; overflow-wrap:anywhere; padding:14px; }
 .webcare-settings-review summary {cursor:pointer; font-weight:650;}

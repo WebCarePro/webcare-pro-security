@@ -6,13 +6,13 @@
   "requires_php": "8.3",
   "download_url": "https://raw.githubusercontent.com/WebCarePro/webcare-pro-security/main/webcare-pro-security.zip",
   "manifest_url": "https://raw.githubusercontent.com/WebCarePro/webcare-pro-security/main/includes/System/plugin-manifest.json",
-  "released_at": "2026-12-21",
+  "released_at": "2026-12-22",
   "author": "Mir Alamin (WebCare Pro)",
   "author_homepage": "https://profiles.wordpress.org/miralamin/",
   "homepage": "https://github.com/WebCarePro/webcare-pro-security",
   "sections": {
     "description": "Enterprise-grade WordPress security scanner, Web Application Firewall, file integrity watchdog, and Cloudflare edge armor engineered by Mir Alamin.",
-    "changelog": "v:0.0.1 - 2026-12-21\n- Give site owners a calmer overview, clearer protection settings and shortcuts for backups, scans and recovery. Put everyday tools first in Simple view.\n- Rotate local vault data keys with a preview, resumable verification, recovery and undo. Preserve access to older records.\n- Restore eligible deleted profiles only when the account is free. Require a new password. Review file and content changes before restoring them.\n- Limit finding exceptions to the reviewed file and show the age and scope of advisory data. Open WordPress Updates for software changes.\n- Keep routine account checks separate from optional password checks. Reduce database reads on public requests.\n- Show actual local event counts and saved scan states in the dashboard and weekly summary. Keep connection choices separate from setup.\n- Show scan coverage, interruptions and incomplete checks across Overview, Scanner and Scan History. Page large reports and identify what each export includes.\n- Keep setup, scan launch and backup progress tied to confirmed results. Stop only the selected scan.\n- Protect unsaved settings and privacy choices across tabs. Review proposed changes, conflicts and temporary recovery actions before applying them.\n- Simplify navigation and tool search, add direct links to individual views and improve keyboard focus and mobile layouts."
+    "changelog": "v:0.0.1 - 2026-12-22\n- Restore Settings category cards and shortcuts, and show the installed version beside the WebCare Pro logo."
   },
   "previous_versions": []
 }
