@@ -4,6 +4,7 @@ import { observeVisible } from '../utils/observeVisible';
 import { parseCurrentRoute } from '../utils/routeRegistry';
 
 type Scan = {
+  background?: import('../components/ScanMeter').BackgroundState;
   scan_id: number; scan_target: string; scanned_files: number; total_files: number;
   id?: number; status?: string; trigger_type?: string; remaining?: number; phase?: string; elapsed?: number;
   created_at?: string; completed_at?: string; issues_found?: number; total_issues?: number | null;

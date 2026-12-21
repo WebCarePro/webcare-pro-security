@@ -27,13 +27,7 @@ final class ScanExecutionTrace {
      * @return array<int, array<string, mixed>>
      */
     private static function read_fresh_events(string $key): array {
-        if (function_exists('wp_cache_delete')) {
-            wp_cache_delete('_transient_' . $key, 'options');
-            wp_cache_delete('_transient_timeout_' . $key, 'options');
-            wp_cache_delete('alloptions', 'options');
-            wp_cache_delete($key, 'transient');
-        }
-        $events = get_transient($key);
+        $events = ScanBackgroundWorker::get_fresh_transient($key);
         return is_array($events) ? $events : [];
     }
 
@@ -125,7 +119,7 @@ final class ScanExecutionTrace {
         $user_login = '';
         if ($user_id > 0 && function_exists('wp_get_current_user')) {
             $user_obj = wp_get_current_user();
-            if ($user_obj && !empty($user_obj->user_login)) {
+            if (!empty($user_obj->user_login)) {
                 $user_login = (string) $user_obj->user_login;
             }
         }

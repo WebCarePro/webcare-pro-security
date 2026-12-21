@@ -140,10 +140,28 @@ final class ScanBackgroundWorker {
         return is_int($age) && $age < $ttl;
     }
 
+    public static function recover_missing_step(): void {
+        $id = ScanLock::get_locked_scan_id();
+        if (!$id || wp_next_scheduled(self::CRON_HOOK) || !CronControlCenter::is_task_enabled(self::CRON_HOOK)
+            || !ScanWorkspace::canWriteAsOwner() || self::is_background_worker_active($id)
+            || self::get_fresh_transient("webcareproscan_scan_cancelled_{$id}")) {
+            return;
+        }
+        // Keep the next wake-up in place before entering the ordinary monitored worker.
+        self::schedule_continuation(10);
+        if (ScanLock::get_locked_scan_id() === $id && wp_next_scheduled(self::CRON_HOOK)) {
+            ScanExecutionTrace::log($id, 'continuation_recovered', 'Restored the missing scheduled scan step.');
+            CronControlCenter::invoke_task_handler(self::CRON_HOOK, 'wp_cron');
+        }
+    }
+
     /**
      * Register WP-Cron action handlers and AJAX loopback handler for scan background continuation.
      */
     public static function register(): void {
+        // A single event can disappear if PHP stops after cron dequeues it. Use the existing
+        // minute maintenance tick to re-arm a missing event without polling visitor requests.
+        add_action(\WebCareProScanner\System\Scheduler::VAULT_COMPACT_HOOK, [self::class, 'recover_missing_step'], 5);
         if (class_exists(CronControlCenter::class)) {
             add_action(self::CRON_HOOK, static function (): void {
                 CronControlCenter::invoke_task_handler(self::CRON_HOOK, 'wp_cron');
@@ -393,7 +411,7 @@ final class ScanBackgroundWorker {
      * @param int  $scan_id           Target scan ID.
      * @param bool $bypass_idle_check Whether the loopback worker should bypass the 8s browser idle grace check.
      * @param bool $bypass_debounce   Whether to bypass the short anti-storm debounce (used for sequential worker chaining).
-     * @return bool True if the loopback request returned a 2xx/3xx status or test mode is active.
+     * @return bool True if the loopback request returned a 2xx status or test mode is active.
      */
     public static function trigger_loopback_tick(int $scan_id, bool $bypass_idle_check = false, bool $bypass_debounce = false): bool {
         if ($scan_id <= 0 || !function_exists('wp_safe_remote_post')
@@ -440,14 +458,14 @@ final class ScanBackgroundWorker {
             if (is_wp_error($resp)) {
                 $use_origin_resolve = true;
                 if (class_exists(ScanExecutionTrace::class)) {
-                    ScanExecutionTrace::log($scan_id, 'loopback_http_error', sprintf('Loopback POST attempt %d failed: %s', $attempt, $resp->get_error_message()), [
+                    ScanExecutionTrace::log($scan_id, 'loopback_http_error', sprintf('Loopback transport failed on attempt %d.', $attempt), [
                         'attempt'    => $attempt,
                         'error_code' => $resp->get_error_code(),
                     ]);
                 }
             } else {
                 $http_code = (int) wp_remote_retrieve_response_code($resp);
-                if ($http_code >= 400 || $http_code === 0) {
+                if ($http_code < 200 || $http_code >= 300) {
                     $use_origin_resolve = true;
                     $raw_body     = (string) wp_remote_retrieve_body($resp);
                     $cf_mitigated = strtolower((string) wp_remote_retrieve_header($resp, 'cf-mitigated'));
@@ -660,6 +678,9 @@ final class ScanBackgroundWorker {
             }
             $use_bypass = !empty($opts['bypass']);
             $allow_fallback = !empty($opts['fallback']);
+            if (!CronControlCenter::is_task_enabled(self::CRON_HOOK)) {
+                return;
+            }
 
             // Detach client response before triggering outbound loopback / inline fallback
             if ($allow_fallback && (function_exists('litespeed_finish_request') || function_exists('fastcgi_finish_request'))) {
@@ -671,7 +692,9 @@ final class ScanBackgroundWorker {
                     @session_write_close();
                 }
                 while (ob_get_level() > 0) {
-                    @ob_end_flush();
+                    if (!@ob_end_flush()) {
+                        break;
+                    }
                 }
                 @flush();
                 if (function_exists('litespeed_finish_request')) {
@@ -695,9 +718,12 @@ final class ScanBackgroundWorker {
                     || ($recent_bg_tick >= $dispatch_started);
                 if (!$worker_already_running) {
                     if (class_exists(ScanExecutionTrace::class)) {
-                        ScanExecutionTrace::log($scan_id, 'loopback_inline_fallback', 'Loopback HTTP failed/blocked during handoff; running detached inline slice fallback.');
+                        $local = \WebCareProScanner\Kernel\PrivacyGateway::isStrictLocalMode();
+                        ScanExecutionTrace::log($scan_id, $local ? 'local_worker' : 'loopback_inline_fallback',
+                            $local ? 'Strict Local Mode skipped HTTP. Trying a local worker after the response.'
+                                : 'Loopback unavailable. Trying a local worker after the response.');
                     }
-                    self::run_background_step(true, $scan_id, true, false);
+                    self::run_background_step($use_bypass, $scan_id, true, false);
                 }
             }
         });
@@ -732,7 +758,8 @@ final class ScanBackgroundWorker {
         set_transient($cooldown_key, 1, self::SELF_HEAL_COOLDOWN_SECONDS);
 
         self::schedule_continuation(5);
-        self::dispatch_deferred_tick($scan_id);
+        // An idle scanner can also resume after a status response on LiteSpeed or FPM.
+        self::dispatch_deferred_tick($scan_id, false, true);
         return true;
     }
 
@@ -743,7 +770,9 @@ final class ScanBackgroundWorker {
         self::run_internal_db(static function (): void {
             $ts = wp_next_scheduled(self::CRON_HOOK);
             while ($ts) {
-                wp_unschedule_event($ts, self::CRON_HOOK);
+                if (!wp_unschedule_event($ts, self::CRON_HOOK)) {
+                    break;
+                }
                 $ts = wp_next_scheduled(self::CRON_HOOK);
             }
             if (function_exists('wp_clear_scheduled_hook')) {
@@ -892,9 +921,12 @@ final class ScanBackgroundWorker {
         if ($php_max_exec > 0) {
             $slice_budget = min($slice_budget, max(1.0, (float) ($php_max_exec - 5)));
         }
-        $max_slices = $allow_inline_loop ? 5 : 10;
+        // Fast sites can finish more checkpoints per wake-up. The time and memory
+        // guards below still run before every slice, including detached requests.
+        $max_slices = $allow_inline_loop ? 20 : 40;
 
         $total_processed_in_tick = 0;
+        $audit_saved = false;
         $configured_batch = (int) \WebCareProScanner\System\SettingsManager::get('scan_batch_size', 50);
         $batch_size = max(25, min(100, $configured_batch));
 
@@ -953,12 +985,12 @@ final class ScanBackgroundWorker {
                     if (ScanLock::get_locked_scan_id() !== $locked_id || self::get_fresh_transient("webcareproscan_scan_cancelled_{$locked_id}")) {
                         break;
                     }
-                    if ($allow_inline_loop) {
+                    if ($allow_inline_loop || !$bypass_idle_check) {
                         $fresh_touch   = (float) self::get_fresh_transient("webcareproscan_active_scan_last_browser_touch_{$locked_id}");
                         $fresh_handoff = (float) self::get_fresh_transient("webcareproscan_bg_handoff_at_{$locked_id}");
                         if ($fresh_touch > $start_time && ($fresh_handoff <= 0.0 || $fresh_touch > $fresh_handoff)) {
                             if (class_exists(ScanExecutionTrace::class)) {
-                                ScanExecutionTrace::log($locked_id, 'bg_yielded_to_browser', 'Detached inline worker yielded because browser reattached.');
+                                ScanExecutionTrace::log($locked_id, 'bg_yielded_to_browser', 'Background worker yielded because the browser reattached.');
                             }
                             self::schedule_continuation(10);
                             return [
@@ -1081,10 +1113,10 @@ final class ScanBackgroundWorker {
                     $audit_data = $audit_res instanceof \WP_REST_Response
                         ? $audit_res->get_data()
                         : (is_array($audit_res) ? $audit_res : []);
+                    $audit_saved = ($audit_data['success'] ?? false) === true && ($audit_data['status'] ?? '') === 'running';
                     // A saved audit checkpoint is one slice, not a reason to wait a full cron interval.
                     // Re-enter through the normal memory, deadline, cancellation and lease checks.
-                    if (($audit_data['success'] ?? false) === true && ($audit_data['status'] ?? '') === 'running'
-                        && $slices < $max_slices && ($slice_budget - (microtime(true) - $start_time)) >= 4.0) {
+                    if ($audit_saved && $slices < $max_slices && ($slice_budget - (microtime(true) - $start_time)) >= 4.0) {
                         continue;
                     }
                     if (($audit_data['status'] ?? '') !== 'completed') {
@@ -1141,7 +1173,7 @@ final class ScanBackgroundWorker {
             if ($is_still_running) {
                 set_transient("webcareproscan_bg_last_tick_{$locked_id}", microtime(true), 600);
 
-                if ($total_processed_in_tick === 0) {
+                if ($total_processed_in_tick === 0 && !$audit_saved) {
                     // Back off via WP-Cron instead of tight loopback chaining when no forward progress was made.
                     self::schedule_continuation(15);
                     return [
@@ -1192,6 +1224,11 @@ final class ScanBackgroundWorker {
             $held_worker = self::get_fresh_transient($worker_active_key);
             if (is_array($held_worker) && hash_equals((string) ($held_worker['token'] ?? ''), $worker_uid)) {
                 delete_transient($worker_active_key);
+            }
+            if (($total_processed_in_tick > 0 || $audit_saved) && ScanLock::get_locked_scan_id() === $locked_id) {
+                ScanExecutionTrace::log($locked_id, 'background_progress',
+                    $audit_saved ? 'Background worker saved a final check.' : 'Background worker saved file progress.',
+                    ['files' => $total_processed_in_tick]);
             }
         }
     }

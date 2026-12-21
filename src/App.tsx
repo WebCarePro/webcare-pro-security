@@ -1837,6 +1837,7 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
   const [scanElapsed, setScanElapsed] = useState<number>(0);
   const [scanTelemetry, setScanTelemetry] = useState<LiveScanTelemetry | null>(null);
   const [scanExecutionTrace, setScanExecutionTrace] = useState<any[]>([]);
+  const [background, setBackground] = useState<import('./components/ScanMeter').BackgroundState | null>(null);
   const [workerEnv, setWorkerEnv] = useState<any | null>(null);
   const [dbProgress, setDbProgress] = useState<{
     current_table: string;
@@ -2764,6 +2765,7 @@ Source Code,${escapeCsv(code)}
           });
           conflictPollCount = 0;
 
+          if (batchRes?.background) setBackground(batchRes.background);
           if (batchRes?.telemetry) {
             setScanTelemetry(batchRes.telemetry);
           }
@@ -3243,6 +3245,7 @@ Source Code,${escapeCsv(code)}
     if (!active) return;
     if (active.telemetry) setScanTelemetry(active.telemetry);
     if (Array.isArray(active.execution_trace)) setScanExecutionTrace(active.execution_trace);
+    setBackground(active.background ?? null);
     if (active.worker_env) setWorkerEnv(active.worker_env);
 
     if (active.trigger_type === 'scheduled') {
@@ -3318,6 +3321,7 @@ Source Code,${escapeCsv(code)}
       handleNavTabChange('scan');
     }
     setScanStartError('');
+    setBackground(null);
     const targetToUse = explicitTarget || scanTarget;
     const optionsToUse = explicitOptions || customScanOptions;
 
@@ -3337,6 +3341,7 @@ Source Code,${escapeCsv(code)}
 
       const startRes = await startScan(apiRequest, targetToUse, targetToUse === 'custom' ? optionsToUse : undefined);
 
+      setBackground(startRes?.background ?? null);
       if (startRes?.telemetry) {
         setScanTelemetry(startRes.telemetry);
       }
@@ -3867,6 +3872,7 @@ Source Code,${escapeCsv(code)}
         <SafeErrorBoundary fallbackTitle="Security Scanner Error">
           <SecurityScannerPage
             scanStartError={scanStartError}
+            background={background}
             apiRequest={apiRequest}
             report={report}
             scanning={scanning}

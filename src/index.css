@@ -2671,6 +2671,18 @@ body.webcare-theme-light #wpfooter a,
 }
 
 /* Persistent Global Active Scan Top Banner */
+.webcare-background-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-block-start: 10px;
+  color: var(--webcare-text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.webcare-background-status strong { color: var(--webcare-text-main); }
+.webcare-background-status small { flex-basis: 100%; font-size: inherit; }
 .webcare-banner-progress { flex: 1 1 260px; min-width: 0; }
 .webcare-banner-progress .webcare-scan-meter { margin-top: 9px; }
 .webcare-scan-meter {

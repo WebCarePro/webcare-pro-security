@@ -218,6 +218,28 @@ final class ScanController extends AbstractApiController {
         ]);
     }
 
+    /** @return array<string, mixed> */
+    private static function background_status(int $scan_id): array {
+        $trace = \WebCareProScanner\Scan\ScanExecutionTrace::get($scan_id);
+        $last_progress = null;
+        foreach (array_reverse($trace) as $event) {
+            if (($event['event'] ?? '') === 'background_progress') {
+                $last_progress = (int) ($event['unix'] ?? 0);
+                break;
+            }
+        }
+        $next = wp_next_scheduled(\WebCareProScanner\Scan\ScanBackgroundWorker::CRON_HOOK);
+
+        return [
+            'enabled' => \WebCareProScanner\System\Cron\CronControlCenter::is_task_enabled(\WebCareProScanner\Scan\ScanBackgroundWorker::CRON_HOOK),
+            'last_progress' => $last_progress,
+            'next_step' => $next ?: null,
+            'overdue' => $next && $next < time() - 60,
+            'external_cron' => defined('DISABLE_WP_CRON') && DISABLE_WP_CRON,
+            'local_only' => \WebCareProScanner\Kernel\PrivacyGateway::isStrictLocalMode(),
+        ];
+    }
+
     public static function start_scan(\WP_REST_Request $request) {
         return self::queue_scan($request, false);
     }
@@ -492,6 +514,7 @@ final class ScanController extends AbstractApiController {
             'total_files'     => $total_files,
             'status'          => 'running',
             'started_at'      => $now_exact,
+            'background'      => self::background_status($scan_id),
             'telemetry'       => $init_telemetry,
             'execution_trace' => class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')
                 ? \WebCareProScanner\Scan\ScanExecutionTrace::get($scan_id)
@@ -1097,6 +1120,7 @@ final class ScanController extends AbstractApiController {
                 'is_finished'    => $is_finished,
                 'remaining'      => $remaining,
                 'processed'      => $progress->processed_count,
+                'background'     => $is_from_browser ? self::background_status($scan_id) : null,
                 'scanned_files'  => $scanned_so_far,
                 'total_files'    => $scan_total,
                 'issues_found'   => $current_issues_total,
@@ -2291,9 +2315,11 @@ final class ScanController extends AbstractApiController {
             $live_telemetry = self::get_realtime_resource_stats(null, null, $scanned, $total, (int) $running_scan['issues_found'], 0.0);
         }
 
+        $trace = \WebCareProScanner\Scan\ScanExecutionTrace::get((int) $locked_id);
         return rest_ensure_response([
             'is_running'     => true,
             'scan_id'        => $locked_id,
+            'background'     => self::background_status((int) $locked_id),
             'lease_token'    => ScanLock::get_active_lease_token($locked_id),
             'scan_target'    => $running_scan['scan_target'],
             'operation_id'   => $running_scan['operation_id'] ?? null,
@@ -2306,9 +2332,7 @@ final class ScanController extends AbstractApiController {
             'db_progress'    => is_array($db_progress) ? $db_progress : null,
             'issues_found'   => (int) $running_scan['issues_found'],
             'telemetry'      => $live_telemetry,
-            'execution_trace' => class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')
-                ? \WebCareProScanner\Scan\ScanExecutionTrace::get((int) $locked_id)
-                : [],
+            'execution_trace' => $trace,
             'audit_stage'    => $audit_stage,
             'continuation'   => \WebCareProScanner\Scan\ScanBackgroundWorker::continuation_status((int) $locked_id),
             'worker_env'     => [

@@ -1,4 +1,4 @@
-import { ScanMeter } from './components/ScanMeter';
+import { BackgroundStatus, type BackgroundState, ScanMeter } from './components/ScanMeter';
 import { AccountFindingActions } from './components/AccountFindingActions';
 import { ReportPager } from './components/ReportPager';
 import { useWebCareRoute } from './hooks/useWebCareRoute';
@@ -98,6 +98,7 @@ export interface SecurityScannerPageProps {
   apiRequest: import('./hooks/useScanRecords').ReportRequest;
   report: ReturnType<typeof useScannerReport>;
   scanStartError: string;
+  background?: BackgroundState | null;
   scanning: boolean;
   progress: number;
   scanStage: string;
@@ -183,6 +184,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
   apiRequest,
   report,
   scanStartError,
+  background,
   scanning,
   progress,
   scanStage,
@@ -598,6 +600,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
             </div>
 
             <ScanMeter percent={progress}/>
+            <BackgroundStatus state={background}/>
 
             {/* Dynamic Governor / Turbo Headroom Status Strip */}
             <div

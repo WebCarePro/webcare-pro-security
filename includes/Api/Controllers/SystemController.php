@@ -2555,7 +2555,7 @@ final class SystemController extends AbstractApiController {
                 // Background observers need progress, never a worker lease, execution trace or file path.
                 $scan_payload = array_intersect_key($active_scan_data, array_flip([
                     'is_running', 'scan_id', 'scan_target', 'trigger_type', 'status',
-                    'total_files', 'scanned_files', 'remaining', 'elapsed', 'phase',
+                    'total_files', 'scanned_files', 'remaining', 'elapsed', 'phase', 'background', 'continuation',
                 ]));
             }
         }

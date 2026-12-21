@@ -1,4 +1,4 @@
-import { ScanMeter } from './ScanMeter';
+import { BackgroundStatus, ScanMeter } from './ScanMeter';
 import { scanProgress } from '../scanProgress';
 import { __ } from '@wordpress/i18n';
 import { useState, useEffect } from '@wordpress/element';
@@ -178,6 +178,7 @@ export const WebCareShell = ({ activeTab, activePillarId, children }: WebCareShe
               <span> · {active.scanned_files.toLocaleString()} / {active.total_files.toLocaleString()} {__('files', 'webcare-pro-security')}</span>}
             <strong> &middot; {progress}%</strong>
             <ScanMeter percent={progress} stale={status.failed}/>
+            {!status.failed && <BackgroundStatus state={active.background}/>}
           </div>
           <div className="webcare-active-scan-actions">
             <a className="webcare-owner-button" href={scanLink(active.scan_target, active.scan_id)}>

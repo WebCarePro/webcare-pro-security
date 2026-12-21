@@ -39,6 +39,11 @@ Optional features include reference file downloads, threat and advisory feeds, A
 
 == Frequently Asked Questions ==
 
+= Can I close the scanner tab? =
+Yes. Leave the scan continuation task enabled. WebCare Pro saves progress and schedules work through WordPress cron. Its minute maintenance task can restore a missing scan event while the scan is still active. Strict Local Mode skips HTTP loopbacks. A scheduled time is the earliest time a step can run.
+
+On quiet or fully cached sites, ask your host to run due WordPress cron events every minute as the same account that runs WordPress. Without visits or a server schedule, the scan may pause or time out. Reopen Scanner to check saved progress. Review coverage before relying on the report.
+
 = Does scanning slow down my website? =
 Scans run in batches. Resource use depends on site size, available memory and enabled modules. Review skipped and incomplete work in the report.
 

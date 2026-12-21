@@ -3,6 +3,7 @@ import { apiRequest } from '../utils/api';
 import { observeVisible } from '../utils/observeVisible';
 
 type Running = {
+  background?: import('../components/ScanMeter').BackgroundState;
   is_running: boolean; scan_id: number; scan_target: string; trigger_type?: string;
   total_files?: number; scanned_files?: number; remaining?: number; elapsed?: number;
   lease_token?: string; phase?: string; last_file?: string; telemetry?: any;
