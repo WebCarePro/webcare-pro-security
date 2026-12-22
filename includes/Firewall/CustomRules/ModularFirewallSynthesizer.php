@@ -20,6 +20,8 @@
  * @package WebCareProScanner\Firewall\CustomRules
  */
 
+declare(strict_types=1);
+
 namespace WebCareProScanner\Firewall\CustomRules;
 
 if (!defined('ABSPATH')) {
@@ -1573,19 +1575,21 @@ class ModularFirewallSynthesizer {
         $rest_query = isset($_GET['rest_route']) ? strtolower(sanitize_text_field(wp_unslash($_GET['rest_route']))) : '';
         $payload_rx = '/(?:\bunion\s+all\s+select\b|\bselect\b.{1,40}\bfrom\b.{1,40}\bwp_users\b|sleep\s*\(\s*\d+\s*\)|benchmark\s*\(|<script\b|javascript:|wp_capabilities|(?:(?:"|\'|\b)(?:role|default_role|user_role|capabilities)\b[^a-z0-9_]{0,20}\badministrator\b)|s:13:"administrator")/i';
 
-        // Read raw body once via RequestBodyReader bounded stream up to 64KB
+        // Complete a partial preload with the runtime reader's bounded window.
         $raw_body = '';
+        $partial_body = false;
         if (in_array($method, ['POST', 'PUT', 'PATCH', 'DELETE'], true) || in_array($effective_method, ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
             if (class_exists(\WebCareProScanner\Firewall\Core\RequestBodyReader::class)) {
-                $raw_body = \WebCareProScanner\Firewall\Core\RequestBodyReader::get_bounded_body(65536);
+                $raw_body = \WebCareProScanner\Firewall\Core\RequestBodyReader::get_bounded_body();
+                $partial_body = \WebCareProScanner\Firewall\Core\RequestBodyReader::is_truncated();
             } else {
                 $raw_body = (string) @file_get_contents('php://input', false, null, 0, 65536);
             }
         }
         $raw_json_data = null;
         $content_type  = isset($_SERVER['CONTENT_TYPE']) ? sanitize_text_field(wp_unslash($_SERVER['CONTENT_TYPE'])) : '';
-        if ($raw_body !== '' && ($raw_body[0] === '{' || $raw_body[0] === '[' || str_contains($content_type, 'application/json'))) {
-            $raw_json_data = json_decode($raw_body, true);
+        if (!$partial_body && $raw_body !== '' && ($raw_body[0] === '{' || $raw_body[0] === '[' || str_contains($content_type, 'json'))) {
+            $raw_json_data = json_decode($raw_body, true, 32);
         }
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.NonceVerification.Missing -- Pre-dispatch runtime WAF payload inspection
         $raw_payload = wp_json_encode($_REQUEST) ?: '';
@@ -1671,11 +1675,16 @@ class ModularFirewallSynthesizer {
                     $param_match  = true;
 
                     if ($tp !== '') {
-                        // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-                        $pv = isset($_REQUEST[$tp]) && is_string($_REQUEST[$tp]) ? strtolower(trim(sanitize_text_field(wp_unslash($_REQUEST[$tp])))) : '';
-                        if ($pv === '' && is_array($raw_json_data) && isset($raw_json_data[$tp])) {
-                            $pv = strtolower(trim(sanitize_text_field((string) $raw_json_data[$tp])));
+                        // phpcs:disable WordPress.Security.NonceVerification -- Read-only request inspection before WordPress dispatch.
+                        if (isset($raw_json_data[$tp])) {
+                            $field = is_scalar($raw_json_data[$tp]) ? sanitize_text_field((string) $raw_json_data[$tp]) : '';
+                        } elseif (isset($_POST[$tp])) {
+                            $field = is_string($_POST[$tp]) ? sanitize_text_field(wp_unslash($_POST[$tp])) : '';
+                        } else {
+                            $field = isset($_GET[$tp]) && is_string($_GET[$tp]) ? sanitize_text_field(wp_unslash($_GET[$tp])) : '';
                         }
+                        // phpcs:enable WordPress.Security.NonceVerification
+                        $pv = strtolower(trim($field));
                         $param_match = !empty($r['target_value'])
                             ? ($pv === strtolower(trim((string) $r['target_value'])))
                             : ($pv !== '');

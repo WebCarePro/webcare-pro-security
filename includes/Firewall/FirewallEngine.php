@@ -35,9 +35,7 @@ class FirewallEngine {
      */
     public static function init() {
         // Record raw connecting peer IP before any normalization occurs
-        if (!empty($_SERVER['REMOTE_ADDR']) && self::$connecting_peer_ip === null) {
-            self::$connecting_peer_ip = sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR']));
-        }
+        self::$connecting_peer_ip ??= ClientIpResolver::get_connecting_peer_ip();
 
         // Normalize $_SERVER['REMOTE_ADDR'] if incoming request connects via a verified trusted reverse proxy (e.g. Cloudflare)
         self::normalize_server_remote_addr();
@@ -65,13 +63,9 @@ class FirewallEngine {
         add_filter('xmlrpc_methods', [Core\ExploitSignatureEngine::class, 'filter_xmlrpc_methods'], 20);
         add_action('xmlrpc_call', [Core\ExploitSignatureEngine::class, 'enforce_xmlrpc_call_limits'], 1);
 
-        // Flush Preload Micro-WAF custom rule ban intents queued prior to WordPress boot
-
-        // Synchronize and rotate Preload Auth HMAC Cookie for Pre-Boot WAF
-        add_action('init', [__CLASS__, 'sync_preload_auth_cookie'], 1);
-        add_action('wp_login', [__CLASS__, 'on_user_login_preload_auth'], 10, 2);
-        add_action('wp_logout', [__CLASS__, 'clear_preload_auth_cookie']);
-        add_action('clear_auth_cookie', [__CLASS__, 'clear_preload_auth_cookie']);
+        self::register_preload_hooks();
+        add_action('wp_logout', [__CLASS__, 'invalidate_woocommerce_session_cache'], 10, 0);
+        add_action('clear_auth_cookie', [__CLASS__, 'invalidate_woocommerce_session_cache'], 10, 0);
         add_action('woocommerce_cleanup_sessions', [__CLASS__, 'invalidate_woocommerce_session_cache']);
 
         // Smart 404 Scanner Rate Limiter & Reconnaissance Shield (Priority 999: Allow redirection plugins & template logic to process first)
@@ -1335,7 +1329,7 @@ class FirewallEngine {
      * Check if an IP is in the user-defined whitelist
      */
     /**
-     * Check if an IP address belongs to the server itself (Loopback or Host Origin IPv4/IPv6)
+     * Check whether this request came directly from the local loopback interface.
      */
     public static function is_server_origin_or_loopback(string $ip): bool {
         return ClientIpResolver::is_server_origin_or_loopback($ip);
@@ -2827,7 +2821,7 @@ class FirewallEngine {
 
     /**
      * Resolve Client Autonomous System Number (ASN).
-     * Checks Cloudflare CF-Connecting-ASN header, proxy headers, or Team Cymru DNS lookup.
+     * Use a server-bound visitor ASN or a consented Team Cymru DNS lookup.
      */
     public static function get_client_asn(string $ip): string {
         return Core\AllowlistManager::get_client_asn($ip);
@@ -2882,11 +2876,9 @@ class FirewallEngine {
         $cached_ptr = class_exists(Core\FastLocalStore::class) ? Core\FastLocalStore::get('ptr_cache', md5($ip)) : null;
         $hostname   = (is_string($cached_ptr) && $cached_ptr !== '' && $cached_ptr !== $ip) ? $cached_ptr : null;
 
-        // Read Cloudflare ASN header when available without triggering live Team Cymru DNS
-        $cf_asn = isset($_SERVER['HTTP_CF_CONNECTING_ASN'])
-            ? sanitize_text_field(wp_unslash((string) $_SERVER['HTTP_CF_CONNECTING_ASN']))
-            : '';
-        $client_asn = $cf_asn !== '' ? ('AS' . ltrim($cf_asn, 'ASas')) : null;
+        // Only host-confirmed ASN metadata belongs in the log. Logging never starts a DNS lookup.
+        $asn = ClientIpResolver::verified_asn($ip);
+        $client_asn = $asn !== '' ? 'AS' . $asn : null;
         $query_str  = (string) (wp_parse_url($uri, PHP_URL_QUERY) ?? '');
 
         $forensic_summary = [
@@ -4283,9 +4275,7 @@ class FirewallEngine {
             return;
         }
 
-        // Server Origin & Host Loopback Immunity:
-        // Internal loopback requests originating from the server itself (e.g. Wordfence scan forks,
-        // Gravity Forms background tasks, local wp-cron) are trusted internal operations.
+        // Only direct loopback requests qualify for the local exception.
         if (self::is_server_origin_or_loopback($client_ip)) {
             return;
         }
@@ -4781,8 +4771,7 @@ class FirewallEngine {
             return $result;
         }
 
-        // Server Origin & Host Loopback Immunity:
-        // Internal loopback requests originating from the server itself are trusted internal operations.
+        // Only direct loopback requests qualify for the local exception.
         $client_ip = self::get_client_ip();
         if (self::is_server_origin_or_loopback($client_ip)) {
             return $result;
@@ -5992,151 +5981,39 @@ class FirewallEngine {
     }
 
     /**
-     * Synchronize and rotate the cryptographic preload auth cookie used by the pre-boot Micro-WAF.
-     *
-     * Ensures an authentic, tamper-proof cookie is present for logged-in sessions without relying
-     * on unverified cookie name substrings (wordpress_logged_in_*) prior to WordPress core bootstrap.
-     *
-     * @return void
+     * Resolve the optional grant store only during sign-in, refresh or revocation.
+     * Session changes must also take effect under WP-CLI and while preload is paused.
      */
-    public static function sync_preload_auth_cookie(): void {
-        if (!function_exists('is_user_logged_in')) {
-            return;
-        }
-
-        if (!is_user_logged_in()) {
-            if (isset($_COOKIE['webcare_preload_auth'])) {
-                self::clear_preload_auth_cookie();
-            }
-            return;
-        }
-
-        $raw_c = isset($_COOKIE['webcare_preload_auth']) && is_string($_COOKIE['webcare_preload_auth'])
-            ? trim(sanitize_text_field(wp_unslash($_COOKIE['webcare_preload_auth'])))
-            : '';
-        $needs_refresh = true;
-
-        if ($raw_c !== '') {
-            if (strpos($raw_c, '|') === false) {
-                $raw_c = (string) @base64_decode($raw_c, true);
-            }
-            $parts = explode('|', $raw_c);
-            if (count($parts) === 4) {
-                list($c_uid, $c_is_admin, $c_exp, $c_sig) = $parts;
-                $current_uid = (int) get_current_user_id();
-                $current_is_admin = current_user_can('manage_options') ? 1 : 0;
-                $salt = class_exists(MicroWafCompiler::class) ? MicroWafCompiler::get_preload_auth_key() : (function_exists('wp_salt') ? wp_salt('auth') : 'webcare-preload-auth-salt');
-                $ip_bind = self::get_client_ip();
-                $expected_sig = hash_hmac('sha256', "{$c_uid}|{$c_is_admin}|{$c_exp}|{$ip_bind}", $salt);
-
-                // If valid, matches current user/role, and has at least 15m remaining, no refresh needed
-                if ((int) $c_uid === $current_uid && (int) $c_is_admin === $current_is_admin &&
-                    (int) $c_exp > (time() + 900) && hash_equals($expected_sig, $c_sig)) {
-                    $needs_refresh = false;
-                }
+    public static function register_preload_hooks(): void {
+        if (defined('WEBCAREPRO_PRELOAD_WAF_ACTIVE') && WEBCAREPRO_PRELOAD_WAF_ACTIVE) {
+            add_action('set_logged_in_cookie', [PreloadAdminGrants::class, 'issue'], 20, 4);
+            if (defined('LOGGED_IN_COOKIE') && isset($_COOKIE[LOGGED_IN_COOKIE])) {
+                add_action('init', [PreloadAdminGrants::class, 'refresh'], 1);
             }
         }
-
-        if ($needs_refresh) {
-            self::issue_preload_auth_cookie();
+        add_action('clear_auth_cookie', [PreloadAdminGrants::class, 'logout'], 1, 0);
+        add_action('updated_user_meta', [PreloadAdminGrants::class, 'metadata'], 1, 4);
+        add_action('deleted_user_meta', [PreloadAdminGrants::class, 'deleted_metadata'], 1, 3);
+        foreach (['set_user_role', 'remove_user_role', 'delete_user', 'profile_update'] as $hook) {
+            add_action($hook, [PreloadAdminGrants::class, 'revoke_user'], 1);
         }
-    }
-
-    /**
-     * Handle user login hook to issue the preload auth cookie immediately upon sign-in.
-     *
-     * @param string   $user_login Username.
-     * @param mixed $user User passed by the login hook, validated before use.
-     * @return void
-     */
-    public static function on_user_login_preload_auth($user_login, $user): void {
-        if ($user instanceof \WP_User && $user->ID > 0) {
-            self::issue_preload_auth_cookie($user);
+        add_action('wp_set_password', [PreloadAdminGrants::class, 'password_changed'], 1, 2);
+        global $wpdb;
+        if (isset($wpdb->prefix)) {
+            add_action('update_option_' . $wpdb->prefix . 'user_roles', [PreloadAdminGrants::class, 'discard'], 1, 0);
         }
-    }
-
-    /**
-     * Issue or refresh the cryptographic preload auth cookie for an authenticated user.
-     *
-     * @param mixed $user User supplied by the caller, or null for the current user.
-     * @return void
-     */
-    public static function issue_preload_auth_cookie($user = null): void {
-        if (headers_sent()) {
-            return;
-        }
-
-        if ($user === null && function_exists('wp_get_current_user')) {
-            $user = wp_get_current_user();
-        }
-
-        if (!($user instanceof \WP_User) || $user->ID <= 0) {
-            return;
-        }
-
-        $uid      = (int) $user->ID;
-        $is_admin = user_can($user, 'manage_options') ? 1 : 0;
-        $exp      = time() + 3600; // 1-hour rolling validity
-        $ip_bind  = self::get_client_ip();
-        $salt     = class_exists(MicroWafCompiler::class) ? MicroWafCompiler::get_preload_auth_key() : (function_exists('wp_salt') ? wp_salt('auth') : 'webcare-preload-auth-salt');
-        $payload  = "{$uid}|{$is_admin}|{$exp}";
-        $sig      = hash_hmac('sha256', $payload . '|' . $ip_bind, $salt);
-        $val      = base64_encode("{$payload}|{$sig}");
-
-        $cookie_path   = defined('COOKIEPATH') && COOKIEPATH ? COOKIEPATH : '/';
-        $cookie_domain = defined('COOKIE_DOMAIN') ? COOKIE_DOMAIN : '';
-        $secure        = function_exists('is_ssl') && is_ssl();
-
-        // Issue HttpOnly, Secure, SameSite=Lax cookie
-        setcookie('webcare_preload_auth', $val, [
-            'expires'  => $exp,
-            'path'     => $cookie_path,
-            'domain'   => $cookie_domain,
-            'secure'   => $secure,
-            'httponly' => true,
-            'samesite' => 'Lax',
-        ]);
-
-        $_COOKIE['webcare_preload_auth'] = $val;
-    }
-
-    /**
-     * Clear the cryptographic preload auth cookie on user logout or session revocation.
-     *
-     * @return void
-     */
-    public static function clear_preload_auth_cookie(): void {
-        if (!headers_sent()) {
-            $cookie_path   = defined('COOKIEPATH') && COOKIEPATH ? COOKIEPATH : '/';
-            $cookie_domain = defined('COOKIE_DOMAIN') ? COOKIE_DOMAIN : '';
-            $secure        = function_exists('is_ssl') && is_ssl();
-
-            setcookie('webcare_preload_auth', '', [
-                'expires'  => time() - 3600,
-                'path'     => $cookie_path,
-                'domain'   => $cookie_domain,
-                'secure'   => $secure,
-                'httponly' => true,
-                'samesite' => 'Lax',
-            ]);
-        }
-
-        if (isset($_COOKIE['webcare_preload_auth'])) {
-            unset($_COOKIE['webcare_preload_auth']);
-        }
-
-        self::invalidate_woocommerce_session_cache();
     }
 
     /**
      * Generate a signed, time-bounded emergency WAF bypass token for administrative access.
      *
-     * @param string|null $ip  Target client IP to bind (defaults to current client IP).
+     * @param string|null $ip  Optional expected visitor IP.
      * @param int         $ttl Time to live in seconds (default 900s / 15m).
-     * @return string Formatted as "<timestamp>.<hmac>".
+     * @return string Signed recovery token, or an empty string if issuance is unavailable.
      */
     public static function generate_waf_bypass_token(?string $ip = null, int $ttl = 900): string {
-        if (!class_exists(MicroWafCompiler::class)) {
+        $target_ip = MicroWafCompiler::verified_visitor($ip);
+        if ($target_ip === '') {
             return '';
         }
 
@@ -6151,14 +6028,6 @@ class FirewallEngine {
         $kid       = (string) $kp['kid'];
         $nonce     = bin2hex(random_bytes(12));
         $site_host = strtolower(trim(function_exists('home_url') ? (string) wp_parse_url((string) home_url(), PHP_URL_HOST) : ''));
-
-        $target_ip = $ip !== null ? trim($ip) : self::get_client_ip();
-        if (stripos($target_ip, '::ffff:') === 0) {
-            $mapped_v4 = substr($target_ip, 7);
-            if (filter_var($mapped_v4, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-                $target_ip = $mapped_v4;
-            }
-        }
 
         $msg = "wcp_bypass_v2|{$kid}|{$ts}|{$exp}|{$nonce}|{$site_host}|{$target_ip}";
         if ($kp['mode'] === 'ed25519' && function_exists('sodium_crypto_sign_detached')) {
@@ -6235,12 +6104,9 @@ class FirewallEngine {
             return false;
         }
 
-        $target_ip = $ip !== null ? trim($ip) : self::get_client_ip();
-        if (stripos($target_ip, '::ffff:') === 0) {
-            $mapped_v4 = substr($target_ip, 7);
-            if (filter_var($mapped_v4, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-                $target_ip = $mapped_v4;
-            }
+        $target_ip = MicroWafCompiler::verified_visitor($ip);
+        if ($target_ip === '') {
+            return false;
         }
 
         $site_host = strtolower(trim(function_exists('home_url') ? (string) wp_parse_url((string) home_url(), PHP_URL_HOST) : ''));

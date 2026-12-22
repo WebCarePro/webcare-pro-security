@@ -56,12 +56,6 @@ final class ViolationResponder {
             return null;
         }
 
-        // Server Origin IP Safety: Never log server's own outbound IP as an offending attacker
-        $server_ip = class_exists('\\WebCareProScanner\\System\\ServerInfo') ? \WebCareProScanner\System\ServerInfo::get_server_ip() : (isset($_SERVER['SERVER_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['SERVER_ADDR'])) : '');
-        if (!empty($server_ip) && $ip === $server_ip) {
-            return null;
-        }
-
         $raw_referer = isset($_SERVER['HTTP_REFERER']) ? esc_url_raw(wp_unslash($_SERVER['HTTP_REFERER'])) : '';
         $referer = substr($raw_referer, 0, 500);
 

@@ -1,7 +1,9 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Contracts;
 
-use WebCareProScanner\Firewall\FirewallEngine;
+use WebCareProScanner\Firewall\Core\ClientIpResolver;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -13,7 +15,7 @@ if (!defined('ABSPATH')) {
 class RequestContext {
 
     /** @var string */
-    public string $ip = '127.0.0.1';
+    public string $ip = '';
 
     /** @var string Immutable raw TCP connecting peer IP before any reverse-proxy normalization */
     public string $connectingPeerIp = '';
@@ -122,7 +124,7 @@ class RequestContext {
      * @param array<string, mixed> $server
      */
     public function __construct(
-        string $ip = '127.0.0.1',
+        string $ip = '',
         string $method = 'GET',
         string $uri = '',
         string $userAgent = '',
@@ -225,9 +227,8 @@ class RequestContext {
     public static function from_globals(): self {
         $ctx = new self();
 
-        $ctx->ip = class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')
-            ? FirewallEngine::get_client_ip()
-            : (isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '127.0.0.1');
+        $has_resolver = class_exists(ClientIpResolver::class);
+        $ctx->ip = $has_resolver ? ClientIpResolver::get_client_ip() : '';
 
         $ctx->method = isset($_SERVER['REQUEST_METHOD'])
             ? strtoupper(sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'])))
@@ -273,21 +274,10 @@ class RequestContext {
         $ctx->cookieHeader = isset($_SERVER['HTTP_COOKIE']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_COOKIE'])) : '';
 
         // Resolve immutable raw connecting peer IP before checking Cloudflare headers
-        $remote_peer = '';
-        if (class_exists('\\WebCareProScanner\\Firewall\\Core\\ClientIpResolver')) {
-            $remote_peer = \WebCareProScanner\Firewall\Core\ClientIpResolver::get_connecting_peer_ip();
-        } elseif (class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine') && FirewallEngine::$connecting_peer_ip !== null) {
-            $remote_peer = FirewallEngine::$connecting_peer_ip;
-        } else {
-            $remote_peer = isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '';
-        }
-        $ctx->connectingPeerIp = $remote_peer;
-
-        $is_cf_peer = class_exists(\WebCareProScanner\Firewall\Core\ClientIpResolver::class)
-            && \WebCareProScanner\Firewall\Core\ClientIpResolver::is_trusted_cloudflare_request();
+        $ctx->connectingPeerIp = $has_resolver ? ClientIpResolver::get_connecting_peer_ip() : '';
+        $is_cf_peer = $has_resolver && ClientIpResolver::is_trusted_cloudflare_request();
         $ctx->country    = $is_cf_peer && isset($_SERVER['HTTP_CF_IPCOUNTRY']) ? strtoupper(sanitize_text_field(wp_unslash($_SERVER['HTTP_CF_IPCOUNTRY']))) : '';
-        $raw_asn         = $is_cf_peer && isset($_SERVER['HTTP_CF_IPASN']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_CF_IPASN'])) : '';
-        $ctx->asn        = $raw_asn !== '' ? ltrim(strtoupper($raw_asn), 'AS') : '';
+        $ctx->asn        = $has_resolver ? ClientIpResolver::verified_asn($ctx->ip) : '';
         $ctx->cf_proxied = $is_cf_peer && !empty($_SERVER['HTTP_CF_RAY']);
 
         foreach ($_SERVER as $k => $v) {

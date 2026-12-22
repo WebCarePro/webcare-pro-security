@@ -6,6 +6,7 @@ namespace WebCareProScanner\Firewall\Core;
 use WebCareProScanner\System\SettingsManager;
 use WebCareProScanner\System\ServerInfo;
 use WebCareProScanner\Firewall\ClientIpTrust;
+use WebCareProScanner\Firewall\FirewallEngine;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -90,19 +91,16 @@ class ClientIpResolver {
         if (self::$connecting_peer_ip !== null) {
             return self::$connecting_peer_ip;
         }
-        if (class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine') && \WebCareProScanner\Firewall\FirewallEngine::$connecting_peer_ip !== null) {
-            self::$connecting_peer_ip = \WebCareProScanner\Firewall\FirewallEngine::$connecting_peer_ip;
-            return self::$connecting_peer_ip;
+        $raw = class_exists(FirewallEngine::class, false) ? FirewallEngine::$connecting_peer_ip : null;
+        $raw ??= self::server_literal('REMOTE_ADDR', 64);
+        if (!is_string($raw) || !filter_var($raw, FILTER_VALIDATE_IP)) {
+            return self::$connecting_peer_ip = '';
         }
-        $raw = isset($_SERVER['REMOTE_ADDR']) ? trim(sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR']))) : '';
-        if (str_starts_with(strtolower($raw), '::ffff:')) {
-            $mapped = substr($raw, 7);
-            if (filter_var($mapped, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-                $raw = $mapped;
-            }
+        $ip = (string) inet_ntop((string) inet_pton($raw));
+        if (str_starts_with($ip, '::ffff:') && filter_var(substr($ip, 7), FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+            $ip = substr($ip, 7);
         }
-        self::$connecting_peer_ip = filter_var($raw, FILTER_VALIDATE_IP) ? $raw : '127.0.0.1';
-        return self::$connecting_peer_ip;
+        return self::$connecting_peer_ip = in_array($ip, ['0.0.0.0', '::'], true) ? '' : $ip;
     }
 
     /**
@@ -246,18 +244,13 @@ class ClientIpResolver {
             return self::$real_ip;
         }
 
-        $remote_addr = isset($_SERVER['REMOTE_ADDR']) ? trim(sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR']))) : '';
-        if (stripos($remote_addr, '::ffff:') === 0) {
-            $mapped_v4 = substr($remote_addr, 7);
-            if (filter_var($mapped_v4, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-                $remote_addr = $mapped_v4;
-            }
-        }
-        if (!filter_var($remote_addr, FILTER_VALIDATE_IP)) {
-            $remote_addr = '127.0.0.1';
-        }
-
+        $remote_addr = self::get_connecting_peer_ip();
         self::$remote_peer_ip = $remote_addr;
+        if ($remote_addr === '') {
+            self::$proxy_trust_state = 'unconfigured_proxy';
+            self::$verified_client_ip = '';
+            return self::$real_ip = '';
+        }
 
         // DEFENSE: If REMOTE_ADDR is NOT a trusted proxy, forwarding headers MUST NOT be trusted.
         // Return REMOTE_ADDR directly to prevent spoofing of allowlists, rate limiters, and logs.
@@ -280,7 +273,7 @@ class ClientIpResolver {
         $settings = class_exists(SettingsManager::class) ? SettingsManager::get_settings() : [];
         if (self::is_cloudflare_ip($remote_addr)) {
             $mode = $settings['waf_cloudflare_proxy_trust_mode'] ?? 'disabled';
-            $visitor = self::forwarded_address(self::proxy_header('HTTP_CF_CONNECTING_IP', 64));
+            $visitor = self::forwarded_address(self::server_literal('HTTP_CF_CONNECTING_IP', 64));
             if ($visitor !== '' && in_array($mode, ['enabled', 'auto_detected'], true)
                 && ClientIpTrust::hasOriginProof($settings)
             ) {
@@ -296,9 +289,9 @@ class ClientIpResolver {
         // A configured peer is insufficient without an explicit forwarding contract.
         $source = $settings['trusted_proxy_header'] ?? 'disabled';
         if ($source === 'x_real_ip') {
-            $resolved_ip = self::forwarded_address(self::proxy_header('HTTP_X_REAL_IP', 64));
+            $resolved_ip = self::forwarded_address(self::server_literal('HTTP_X_REAL_IP', 64));
         } elseif ($source === 'x_forwarded_for') {
-            $chain = self::proxy_header('HTTP_X_FORWARDED_FOR', 2048);
+            $chain = self::server_literal('HTTP_X_FORWARDED_FOR', 2048);
             if ($chain !== '' && substr_count($chain, ',') < 32) {
                 foreach (array_reverse(explode(',', $chain)) as $value) {
                     $candidate = self::forwarded_address($value);
@@ -324,9 +317,9 @@ class ClientIpResolver {
     }
 
     /** Accept only the literal address grammar. Lossy text sanitization could change a boundary. */
-    private static function proxy_header(string $key, int $limit): string {
+    private static function server_literal(string $key, int $limit): string {
         // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Bound raw bytes before copying or unslashing.
-        if (!isset($_SERVER[$key]) || !is_string($_SERVER[$key]) || strlen($_SERVER[$key]) > $limit) {
+        if (!isset($_SERVER[$key]) || !is_string($_SERVER[$key]) || strlen($_SERVER[$key]) > $limit || str_contains($_SERVER[$key], '\\')) {
             return '';
         }
         // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Restrict bytes before validating each selected address with FILTER_VALIDATE_IP.
@@ -350,10 +343,27 @@ class ClientIpResolver {
     }
 
     public static function reset_client_ip_cache(): void {
-        self::$real_ip = null;
-        self::$remote_peer_ip = '';
-        self::$verified_client_ip = '';
-        self::$proxy_trust_state = 'direct';
+        self::reset_cache();
+    }
+
+    /**
+     * Only host-provided lookup results bound to this visitor may describe their network.
+     * HTTP headers are never a source of ASN authority, even behind a verified proxy.
+     */
+    public static function verified_asn(string $ip): string {
+        $asn = self::server_literal('WEBCAREPROSCAN_VERIFIED_ASN', 10);
+        if ($asn === '' || !self::is_valid_asn($asn)
+            || $ip === '' || self::server_literal('WEBCAREPROSCAN_VERIFIED_ASN_IP', 64) !== $ip
+            || !self::is_client_identity_verified() || $ip !== self::$verified_client_ip || self::is_shared_proxy_peer($ip)
+        ) {
+            return '';
+        }
+        return $asn;
+    }
+
+    /** Canonical decimal ASN, with no prefix or leading zeroes. */
+    public static function is_valid_asn(string $digits): bool {
+        return preg_match('/^[1-9][0-9]{0,9}$/D', $digits) === 1 && (int) $digits <= 4294967295;
     }
 
     /**
@@ -715,43 +725,18 @@ class ClientIpResolver {
     }
 
     /**
-     * Check if a request IP qualifies as a genuine local server-origin / loopback call.
-     * Fails closed whenever the request traversed a proxy or carries forwarding headers,
-     * and never trusts attacker-supplied HTTP_HOST strings or unverified container subnets.
+     * Only an actual, direct loopback peer qualifies for a local request exception.
+     * Shared host interfaces are protected from bans but cannot authenticate a request.
      *
      * @param string $ip
      * @return bool
      */
     public static function is_server_origin_or_loopback(string $ip): bool {
-        if (!self::is_local_or_host_interface_ip($ip)) {
-            return false;
-        }
-
-        // Resolve proxy trust state if connecting peer context hasn't run yet during this lifecycle
-        if (self::$real_ip === null && !empty($_SERVER['REMOTE_ADDR'])) {
-            self::get_client_ip();
-        }
-
-        // Trusted Cloudflare / configured reverse proxy: allow verified public host-interface IPs
-        // (e.g., server's own public IPv4/IPv6 hairpinning through Cloudflare for wp-cron.php),
-        // while never allowing loopback/private IPs (127.0.0.1, ::1) or untrusted proxy headers.
-        if (in_array(self::$proxy_trust_state, ['trusted_cf', 'trusted_proxy'], true)) {
-            $normalized_ip = $ip;
-            if (stripos($normalized_ip, '::ffff:') === 0) {
-                $mapped_v4 = substr($normalized_ip, 7);
-                if (filter_var($mapped_v4, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-                    $normalized_ip = $mapped_v4;
-                }
-            }
-            return filter_var($normalized_ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
-        }
-
-        // Unconfigured proxies or untrusted proxied traffic must never inherit loopback WAF exemptions
-        if (self::has_proxy_forwarding_headers() || in_array(self::$proxy_trust_state, ['unconfigured_proxy', 'unverified_cf'], true)) {
-            return false;
-        }
-
-        return true;
+        return in_array($ip, ['127.0.0.1', '::1'], true)
+            && self::get_client_ip() === $ip
+            && self::$proxy_trust_state === 'direct'
+            && self::$remote_peer_ip === $ip
+            && !self::has_proxy_forwarding_headers();
     }
 
     /**

@@ -31,4 +31,10 @@ Remove the policy from WordPress or deactivate the plugin to stop early filterin
 
 ## Visitor verification
 
+For this revision, install the matching launcher and prepare a new signed policy together. Keep independent hosting access and the previous host configuration until sign-in and scheduled work have been checked. If the web server cannot supply a verified visitor address, use hosting access for recovery. A public server address alone no longer identifies a local request.
+
+The launcher recognizes a temporary administrator exemption only for a verified address and a matching WordPress session. A signed private registry beside the policy holds at most 128 grants. Each lasts at most 15 minutes and can be renewed while the user remains authorized. Logout, session removal, password changes and changes to administrator permissions invalidate affected grants. If the registry cannot be read or verified, normal filtering applies. For ASN rules, see the [host lookup requirements](../../features.md).
+
+Early body inspection is bounded to 64 KiB and 256 entries including keys and values. Custom rules check JSON fields and text within that budget. When early inspection is incomplete, direct script targets remain restricted and normal WordPress routes receive a separate bounded runtime check.
+
 Install the launcher from the same revision as the plugin and recompile the signed policy after changing proxy settings or the site certificate pin. For Cloudflare, the server must supply the expected origin secret or verify a dedicated client certificate and export the validated leaf certificate and verification status to PHP. The signed policy carries the configured certificate fingerprint. For other trusted proxies, confirm the header contract under Firewall → Rules & Presets. The optional preload pause remains separate from the runtime firewall configuration.

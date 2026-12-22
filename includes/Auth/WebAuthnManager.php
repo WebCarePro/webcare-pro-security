@@ -9,6 +9,7 @@
  * @package WebCareProScanner\Auth
  * @author  Mir Alamin (WebCare Pro)
  */
+declare(strict_types=1);
 
 namespace WebCareProScanner\Auth;
 
@@ -534,18 +535,7 @@ class WebAuthnManager {
      * @return array
      */
     public static function verify_login(string $session_id, array $payload): array {
-        // 1. Check LoginHardening IP lockout gate (pass 3 args and check for WP_Error)
-        if (class_exists('\\WebCareProScanner\\Auth\\LoginHardening')) {
-            $lockout_check = \WebCareProScanner\Auth\LoginHardening::check_ip_lockout(null, '', '');
-            if (is_wp_error($lockout_check)) {
-                return [
-                    'success' => false,
-                    'message' => wp_strip_all_tags($lockout_check->get_error_message()),
-                ];
-            }
-        }
-
-        // 2. Check Emergency Containment Mode gate (correct namespace: Security, not Emergency)
+        // Containment applies before processing any assertion.
         if (
             class_exists('\\WebCareProScanner\\Security\\EmergencyContainmentManager')
             && \WebCareProScanner\Security\EmergencyContainmentManager::is_active()
@@ -742,6 +732,16 @@ class WebAuthnManager {
             return [
                 'success' => false,
                 'message' => __('Passkey authentication failed. Invalid credential or signature.', 'webcare-pro-security'),
+            ];
+        }
+
+        // A discoverable credential can belong to a different account than the optional hint.
+        // Honor both WordPress login identifiers only after the signed assertion establishes ownership.
+        if (is_wp_error(LoginHardening::check_ip_lockout(null, $user->user_login, ''))
+            || ($user->user_email !== '' && is_wp_error(LoginHardening::check_ip_lockout(null, $user->user_email, '')))) {
+            return [
+                'success' => false,
+                'message' => __('Sign-in is temporarily unavailable. Please try again later.', 'webcare-pro-security'),
             ];
         }
 

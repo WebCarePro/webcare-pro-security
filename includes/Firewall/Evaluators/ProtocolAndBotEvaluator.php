@@ -371,9 +371,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
             if ($raw_ua === '') {
                 // Never break CORS preflight OPTIONS requests
                 if (!$is_options && !$is_webhook_exempt && !$is_mcp_oauth_surface) {
-                    $is_loopback = in_array($client_ip, ['127.0.0.1', '::1'], true)
-                        || ($client_ip === ($ctx->server['SERVER_ADDR'] ?? ''))
-                        || FirewallEngine::is_server_origin_or_loopback($client_ip);
+                    $is_loopback = FirewallEngine::is_server_origin_or_loopback($client_ip);
                     $is_cli_or_cron = ((php_sapi_name() === 'cli' && !\WebCareProScanner\Firewall\DeclarativePatchVerifier::is_test_context())
                         || (defined('DOING_CRON') && DOING_CRON && $is_loopback));
                     $is_commerce_safe = self::is_commerce_empty_ua_exempt($ctx, $settings, $request_uri);

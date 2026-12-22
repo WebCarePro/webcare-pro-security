@@ -33,6 +33,8 @@ Use **Search tools** or press **Ctrl+K** or **⌘K** to find a tool. In Simple v
 
 Under **Firewall → Rules & Presets**, leave proxy trust off if the host already restores visitor addresses. For Cloudflare, configure an origin secret or pin a dedicated client certificate. For another proxy, enter its address and select the header only after confirming how the proxy writes it. Refresh the page and check **Settings → Site Doctor**. See the [setup and recovery notes](features.md).
 
+Public server addresses no longer grant local firewall exceptions. If you use scheduled HTTP requests, check that WordPress cron still runs with your firewall settings. Test sign-in and scheduled tasks before relying on a network exception. Hosts using the optional early firewall should [update the launcher and prepare a matching policy](scripts/host/README.md).
+
 ## Data and recovery
 
 Strict Local Mode is on by default. The `WEBCAREPROSCAN_STRICT_LOCAL_ONLY` lock keeps it on. Optional services require separate permissions. Review the [service disclosures](readme.txt) before enabling one. Revoking a permission stops future permitted use of that channel. Providers control copies they already received.

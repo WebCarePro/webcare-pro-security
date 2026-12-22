@@ -213,20 +213,12 @@ class WafFileLogger {
     public static function log_incident(array $rule, string $action, ?string $incident_id = null): ?string {
         $ip = class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')
             ? \WebCareProScanner\Firewall\FirewallEngine::get_client_ip()
-            : (isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '127.0.0.1');
+            : '';
 
         // Red Team Synthetic Attack Drill probe suppression
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended
         $drill_token = isset($_GET['webcare_drill_token']) ? sanitize_text_field(wp_unslash($_GET['webcare_drill_token'])) : (isset($_SERVER['HTTP_X_WEBCARE_DRILL_TOKEN']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_X_WEBCARE_DRILL_TOKEN'])) : '');
         if (!empty($drill_token) && class_exists('\\WebCareProScanner\\Security\\AttackSimulationEngine') && \WebCareProScanner\Security\AttackSimulationEngine::verify_drill_token($drill_token)) {
-            return null;
-        }
-
-        // Server Origin IP Safety: Never log server's own outbound IP
-        $server_ip = class_exists('\\WebCareProScanner\\System\\ServerInfo')
-            ? \WebCareProScanner\System\ServerInfo::get_server_ip()
-            : (isset($_SERVER['SERVER_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['SERVER_ADDR'])) : '');
-        if (!empty($server_ip) && $ip === $server_ip) {
             return null;
         }
 

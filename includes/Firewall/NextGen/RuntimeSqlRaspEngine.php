@@ -495,7 +495,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             return false;
         }
 
-        // Loopback interfaces and host server outbound IP addresses (never unconfigured proxy peers) are internal surfaces
+        // Only direct loopback and explicit allowlist entries qualify here.
         $client_ip = class_exists(FirewallEngine::class) ? FirewallEngine::get_client_ip() : (isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '');
         if ($client_ip !== '' && class_exists(FirewallEngine::class)) {
             if (FirewallEngine::is_server_origin_or_loopback($client_ip) || FirewallEngine::is_ip_whitelisted($client_ip, $whitelist)) {
@@ -4144,7 +4144,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                     : [];
                 $shared_peer = class_exists('\\WebCareProScanner\\Firewall\\Core\\ClientIpResolver')
                     && \WebCareProScanner\Firewall\Core\ClientIpResolver::is_shared_proxy_peer($ip);
-                if (!empty($settings['waf_nextgen_sql_rasp_auto_ban']) && !$shared_peer && !FirewallEngine::is_server_origin_or_loopback($ip)) {
+                if (!empty($settings['waf_nextgen_sql_rasp_auto_ban']) && !$shared_peer && !\WebCareProScanner\Firewall\Core\ClientIpResolver::is_local_or_host_interface_ip($ip)) {
                     $confirmed_anomalies = [
                         'TIME_BLIND_SQL_FUNCTION',
                         'STACKED_QUERY_ATTEMPT',

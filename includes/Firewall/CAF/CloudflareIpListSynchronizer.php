@@ -249,7 +249,7 @@ class CloudflareIpListSynchronizer {
             return ['cf_sync_state' => 'disabled', 'operation_id' => null];
         }
         if (\WebCareProScanner\Firewall\Core\ClientIpResolver::is_cloudflare_ip($ip)
-            || \WebCareProScanner\Firewall\FirewallEngine::is_server_origin_or_loopback($ip)) {
+            || \WebCareProScanner\Firewall\Core\ClientIpResolver::is_local_or_host_interface_ip($ip)) {
             return ['cf_sync_state' => 'disabled', 'operation_id' => null];
         }
 
@@ -1154,7 +1154,7 @@ class CloudflareIpListSynchronizer {
                 $candidate_ip = (string) $entry['ip'];
                 if (!filter_var($candidate_ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)
                     || \WebCareProScanner\Firewall\Core\ClientIpResolver::is_cloudflare_ip($candidate_ip)
-                    || \WebCareProScanner\Firewall\FirewallEngine::is_server_origin_or_loopback($candidate_ip)) {
+                    || \WebCareProScanner\Firewall\Core\ClientIpResolver::is_local_or_host_interface_ip($candidate_ip)) {
                     $stale_ips_to_evict[] = $ip;
                     self::log_sync_event([
                         'operation_id' => $entry['operation_id'] ?? '',

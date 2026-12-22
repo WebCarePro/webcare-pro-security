@@ -6,6 +6,7 @@ namespace WebCareProScanner\Firewall;
 use WebCareProScanner\System\SettingsManager;
 use WebCareProScanner\System\AuditLogger;
 use WebCareProScanner\Security\SecretVault;
+use WebCareProScanner\Firewall\Core\ClientIpResolver;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -32,13 +33,23 @@ class MicroWafCompiler {
     }
 
     /**
-     * Get dedicated preload authentication HMAC key decoupled from core WordPress auth salts.
+     * Key the origin proof and session bindings independently of WordPress authentication.
      */
     public static function get_preload_auth_key(): string {
         $master_key = SecretVault::get_key();
         $preload_salt = function_exists('get_option') ? (string) get_option('webcareproscan_preload_auth_salt', '') : '';
         $ctx_label    = $preload_salt !== '' ? 'webcare_preload_auth_token_v3|' . $preload_salt : 'webcare_preload_auth_token_v3';
         return hash_hmac('sha256', $ctx_label, $master_key);
+    }
+
+    /** An explicit address can constrain recovery, never override the observed visitor. */
+    public static function verified_visitor(?string $expected = null): string {
+        $ip = ClientIpResolver::get_client_ip();
+        if (!ClientIpResolver::is_client_identity_verified() || ClientIpResolver::is_trusted_proxy($ip)
+            || !filter_var($ip, FILTER_VALIDATE_IP) || ($expected !== null && trim($expected) !== $ip)) {
+            return '';
+        }
+        return $ip;
     }
 
     /**
@@ -406,6 +417,8 @@ class MicroWafCompiler {
             'cf_cidrs' => ClientIpTrust::getCloudflareCidrs(),
             'signatures' => $compiled_signatures,
             'auth_key' => $auth_salt,
+            'session_cookie' => defined('LOGGED_IN_COOKIE') ? LOGGED_IN_COOKIE : '',
+            'grant_public_key' => PreloadAdminGrants::public_key(),
             'bypass_kid' => $bypass_kid,
             'bypass_pk' => $bypass_pk_hex,
             'bypass_host' => $bypass_site_host,
@@ -468,6 +481,7 @@ class MicroWafCompiler {
             return ['success' => false, 'message' => __('Cannot verify the policy path. Ask your host to disable the launcher.', 'webcare-pro-security')];
         }
         if (is_file($path)) {
+            PreloadAdminGrants::discard();
             wp_delete_file($path);
             clearstatcache(true, $path);
         }
@@ -857,11 +871,18 @@ class MicroWafCompiler {
      * Explicitly mint a short-lived, IP-bound emergency WAF bypass token and URL for administrators.
      * Never called automatically on read-only status checks.
      *
-     * @param string|null $ip  Optional client IP override.
+     * @param string|null $ip  Optional expected visitor IP.
      * @param int         $ttl Token lifetime in seconds (clamped 60..3600, default 900).
      * @return array<string, mixed>
      */
     public static function generate_ephemeral_bypass_url(?string $ip = null, int $ttl = 900): array {
+        $target_ip = self::verified_visitor($ip);
+        if ($target_ip === '') {
+            return [
+                'success' => false,
+                'message' => __('Your visitor address could not be verified. Check proxy settings or use the host recovery controls.', 'webcare-pro-security'),
+            ];
+        }
         $ttl = max(60, min(3600, $ttl));
         $before_pub = (string) get_option('webcareproscan_micro_waf_bypass_token', '');
         $kp = self::get_or_create_bypass_keypair(false);
@@ -882,12 +903,6 @@ class MicroWafCompiler {
                 }
             }
         }
-
-        $target_ip = ($ip !== null && $ip !== '')
-            ? trim($ip)
-            : (class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')
-                ? \WebCareProScanner\Firewall\FirewallEngine::get_client_ip()
-                : '127.0.0.1');
 
         $signed_token = class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')
             ? \WebCareProScanner\Firewall\FirewallEngine::generate_waf_bypass_token($target_ip, $ttl)
@@ -926,8 +941,7 @@ class MicroWafCompiler {
     }
 
     /**
-     * Rotate emergency WAF bypass secret and preload cookie signing salt, then recompile disk artifacts.
-     * Immediately invalidates all previously issued bypass tokens, preload auth cookies, and leaked compiled secrets.
+     * Rotate recovery credentials and the binding key for administrator exemptions.
      *
      * @return array<string, mixed>
      */
@@ -954,9 +968,7 @@ class MicroWafCompiler {
             }
         }
 
-        if (class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine') && method_exists('\\WebCareProScanner\\Firewall\\FirewallEngine', 'clear_preload_auth_cookie')) {
-            \WebCareProScanner\Firewall\FirewallEngine::clear_preload_auth_cookie();
-        }
+        PreloadAdminGrants::discard();
 
         if (class_exists('\\WebCareProScanner\\System\\AuditLogger')) {
             \WebCareProScanner\System\AuditLogger::log_operational('micro_waf_secrets_rotated', [

@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace WebCareProScanner\Firewall\Core;
 
+use WebCareProScanner\Core\PrivacyGate;
 use WebCareProScanner\System\SettingsManager;
 use WebCareProScanner\Firewall\FirewallEngine;
 
@@ -79,7 +80,7 @@ final class AllowlistManager {
             $whitelist_str = $settings['waf_whitelisted_ips'] ?? '';
         }
 
-        // 0. Auto-accept server's own origin IP (IPv4 and IPv6) and loopback addresses across all sites
+        // Only a verified direct loopback request has an implicit local exception.
         if (FirewallEngine::is_server_origin_or_loopback($ip)) {
             return true;
         }
@@ -531,43 +532,41 @@ final class AllowlistManager {
 
     /**
      * Resolve Client Autonomous System Number (ASN).
-     * Checks Cloudflare CF-Connecting-ASN header (only if connecting peer is verified Cloudflare IP), or Team Cymru DNS lookup.
+     * A server-side mapping must be bound to the current visitor. DNS is opt-in.
      */
     public static function get_client_asn(string $ip): string {
-        // 1. Direct Cloudflare Edge ASN Header - ONLY trust if connecting peer is a verified Cloudflare proxy IP
-        if (!empty($_SERVER['HTTP_CF_CONNECTING_ASN'])) {
-            $connecting_peer = ClientIpResolver::get_connecting_peer_ip();
-            if (ClientIpResolver::is_cloudflare_ip($connecting_peer)) {
-                return strtoupper(sanitize_text_field(wp_unslash($_SERVER['HTTP_CF_CONNECTING_ASN'])));
-            }
+        if (!ClientIpResolver::is_client_identity_verified() || $ip !== ClientIpResolver::$verified_client_ip
+            || ClientIpResolver::is_shared_proxy_peer($ip)
+        ) {
+            return '';
+        }
+        $asn = ClientIpResolver::verified_asn($ip);
+        if ($asn !== '') {
+            return 'AS' . $asn;
+        }
+        if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_GLOBAL_RANGE)
+            || !PrivacyGate::is_channel_allowed(PrivacyGate::CHANNEL_VISITOR_DNS)
+        ) {
+            return '';
         }
 
-        // 2. Check transient cache
         $transient_key = 'webcareproscan_asn_' . md5($ip);
         $cached = get_transient($transient_key);
         if ($cached !== false) {
-            return (string) $cached;
+            return is_string($cached) && str_starts_with($cached, 'AS') && ClientIpResolver::is_valid_asn(substr($cached, 2)) ? $cached : '';
         }
 
-        // 3. Reverse DNS check against Team Cymru ASN mapping DNS service (origin.asn.cymru.com)
-        // Suppressed under Strict Local Mode so visitor IPv4 addresses never leave the server via DNS (PR1)
-        if (!\WebCareProScanner\Core\PrivacyGate::is_channel_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_VISITOR_DNS)) {
+        // Recheck immediately before transport and keep the visitor address out of the DNS audit entry.
+        if (!function_exists('dns_get_record') || !PrivacyGate::is_transport_allowed(PrivacyGate::CHANNEL_VISITOR_DNS, 'dns:origin.asn.cymru.com')) {
             return '';
         }
-        $asn = '';
-        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-            $octets = explode('.', $ip);
-            $rev_ip = implode('.', array_reverse($octets));
-            $query_host = $rev_ip . '.origin.asn.cymru.com';
-            $txt_records = @dns_get_record($query_host, DNS_TXT);
-            if (!empty($txt_records[0]['txt'])) {
-                // Format: "15169 | 8.8.8.0/24 | US | arin | 1992-12-01"
-                $parts = explode('|', $txt_records[0]['txt']);
-                $raw_asn = trim($parts[0] ?? '');
-                if (!empty($raw_asn) && is_numeric($raw_asn)) {
-                    $asn = 'AS' . $raw_asn;
-                }
-            }
+        $query_host = implode('.', array_reverse(explode('.', $ip))) . '.origin.asn.cymru.com';
+        $txt_records = @dns_get_record($query_host, DNS_TXT);
+        $parts = explode('|', $txt_records[0]['txt'] ?? '', 3);
+        $raw_asn = trim($parts[0]);
+        $network = trim($parts[1] ?? '');
+        if (ClientIpResolver::is_valid_asn($raw_asn) && ClientIpResolver::ip_in_range($ip, $network)) {
+            $asn = 'AS' . $raw_asn;
         }
 
         set_transient($transient_key, $asn, !empty($asn) ? WEEK_IN_SECONDS : DAY_IN_SECONDS);

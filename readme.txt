@@ -308,6 +308,13 @@ For services 8 through 12, disable the webhook channel, destination or event to 
 * **Terms** · https://docs.github.com/en/site-policy/github-terms/github-terms-of-service
 * **Privacy** · https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement
 
+24. Visitor DNS Verification (optional)
+
+* **Purpose** · Check a visitor's hostname or the network number (ASN) used by a targeted allowlist. A local host-provided ASN match needs no external lookup.
+* **Data sent** · The system DNS resolver and Team Cymru's origin.asn.cymru.com service may receive a public IPv4 address in a DNS query during an allowlist check. Resolvers and services may retain query records and timestamps.
+* **When** · During a request that needs verification, only with Visitor DNS Verification enabled and Strict Local Mode off. Disable the channel or restore Strict Local Mode to stop future queries. This does not delete provider records.
+* **Service** · https://www.team-cymru.com/ip-asn-mapping
+
 == Source Code & Build ==
 
 The repository at https://github.com/WebCarePro/webcare-pro-security contains TypeScript, React, CSS and the build scripts. Run `npm ci` and `npm run build` with the locked dependencies. Run `npm run verify-manifests` to check version consistency. The release package is created by `npm run package` after verification.

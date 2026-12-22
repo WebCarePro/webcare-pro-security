@@ -13,6 +13,7 @@ use WebCareProScanner\Contracts\RouteClass;
 use WebCareProScanner\Contracts\WafAction;
 use WebCareProScanner\Contracts\WafEvaluatorInterface;
 use WebCareProScanner\Contracts\WafVerdict;
+use WebCareProScanner\Core\CanonicalRouteParser;
 use WebCareProScanner\Firewall\AdaptiveRateLimiter;
 use WebCareProScanner\Firewall\BotReconDefense;
 use WebCareProScanner\Firewall\FirewallEngine;
@@ -67,6 +68,20 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
             'category'  => 'Core Perimeter Defense',
             'evaluator' => self::class,
         ];
+    }
+
+    /** Return only a script directly inside this site's actual admin directory. */
+    private static function admin_script(string $path): string {
+        if (!str_contains($path, '/wp-admin/') || !function_exists('admin_url')) {
+            return '';
+        }
+        $base = (string) wp_parse_url(admin_url('/'), PHP_URL_PATH);
+        $prefix = rtrim(strtolower(CanonicalRouteParser::normalize_path($base)), '/') . '/';
+        if ($prefix === '/' || !str_starts_with($path, $prefix)) {
+            return '';
+        }
+        $script = substr($path, strlen($prefix));
+        return preg_match('/^[a-z0-9_-]+\.php$/D', $script) === 1 ? $script : '';
     }
 
     public function evaluate_runtime_request(RequestContext $ctx): ?WafVerdict {
@@ -227,11 +242,11 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
             || !empty($ctx->headers['x-webcare-drill-token'])
             || !empty($ctx->server['HTTP_X_WEBCARE_DRILL_TOKEN']);
 
+        $admin_script = self::admin_script($ctx->cleanUri);
         if (!$is_drill_request) {
             if (FirewallEngine::is_authenticated_administrator()) {
-                $is_admin_operation = (function_exists('is_admin') && is_admin())
-                    || str_contains($request_uri, '/wp-admin/')
-                    || str_contains($request_uri, '/wp-json/webcare-pro-security/');
+                $is_admin_operation = $admin_script !== ''
+                    || str_starts_with($ctx->restRoute, '/webcare-pro-security/');
             } elseif (FirewallEngine::is_verified_editor_builder_request($request_uri) || FirewallEngine::is_authenticated_editor_or_builder()) {
                 $is_builder_operation = true;
             }
@@ -321,7 +336,9 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
                     );
                 }
 
-                if (str_contains($request_uri, 'xmlrpc.php') || str_contains($request_uri, '/wp/v2/users')) {
+                $route = strtolower(CanonicalRouteParser::resolve_rest_route(['REQUEST_URI' => $request_uri]));
+                if (preg_match('#/xmlrpc\.php(?:/|$)#D', $ctx->cleanUri)
+                    || $route === '/wp/v2/users' || str_starts_with($route, '/wp/v2/users/')) {
                     return new WafVerdict(
                         'block',
                         'WAF-CONTAINMENT-SURFACE-LOCK',
@@ -362,14 +379,16 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
 
         // Rule #34: Oversized Request Buffer & DoS Guard
         if (!empty($settings['waf_block_oversized_requests'])) {
-            $is_upload_endpoint = (
-                str_contains($request_uri, 'async-upload.php') ||
-                str_contains($request_uri, 'update.php') ||
-                str_contains($request_uri, 'plugin-install.php') ||
-                str_contains($request_uri, 'theme-install.php') ||
-                str_contains($request_uri, '/wp-json/wp/v2/media')
-            );
-            $is_admin_area = (function_exists('is_admin') && is_admin()) || str_contains($request_uri, '/wp-admin/');
+            // Endpoint names in query values never establish the destination or the user's authority.
+            $is_admin_area = $is_admin_operation && $admin_script !== '';
+            $is_upload_endpoint = false;
+            if (in_array($method, ['POST', 'PUT', 'PATCH'], true)) {
+                $route = $admin_script === '' ? CanonicalRouteParser::resolve_rest_route(['REQUEST_URI' => $request_uri]) : '';
+                $media = $admin_script === 'async-upload.php'
+                    || preg_match('#^/wp/v2/media(?:/\d+/(?:sideload|finalize|edit|post-process))?/?$#iD', $route) === 1;
+                $is_upload_endpoint = ($media && function_exists('current_user_can') && current_user_can('upload_files'))
+                    || ($is_admin_area && in_array($admin_script, ['update.php', 'plugin-install.php', 'theme-install.php'], true));
+            }
             $is_commerce_safe = !empty($settings['waf_ecommerce_safe_mode']) && CommerceSessionGuard::is_commerce_or_membership_request($request_uri);
             $is_exempt_endpoint = $is_upload_endpoint || $is_admin_area || $is_builder_session;
 
@@ -378,7 +397,7 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
             $query_length = strlen($raw_query);
             $post_count = !empty($ctx->formParams) ? count($ctx->formParams, COUNT_RECURSIVE) : 0;
 
-            $max_uri_limit = ($is_commerce_safe || $is_admin_area) ? 8192 : 4096;
+            $max_uri_limit = $is_commerce_safe ? 8192 : 4096;
             if ($uri_length > $max_uri_limit && !$is_exempt_endpoint) {
                 return new WafVerdict(
                     'block',
@@ -391,7 +410,7 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
                 );
             }
 
-            $max_query_limit = ($is_commerce_safe || $is_admin_area) ? 4096 : 2048;
+            $max_query_limit = $is_commerce_safe ? 4096 : 2048;
             if ($query_length > $max_query_limit && !$is_exempt_endpoint) {
                 return new WafVerdict(
                     'block',

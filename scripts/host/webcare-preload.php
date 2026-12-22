@@ -293,18 +293,23 @@ if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
                 }
                 return false;
             };
-            $raw_peer = isset($_SERVER['REMOTE_ADDR']) ? trim($_SERVER['REMOTE_ADDR']) : '127.0.0.1';
+            $raw_peer = $_SERVER['REMOTE_ADDR'] ?? '';
+            $raw_peer = is_string($raw_peer) && strlen($raw_peer) <= 64 && filter_var($raw_peer, FILTER_VALIDATE_IP)
+                ? (string) inet_ntop((string) inet_pton($raw_peer)) : '';
             if (stripos($raw_peer, '::ffff:') === 0) {
                 $mapped_v4 = substr($raw_peer, 7);
                 if (filter_var($mapped_v4, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
                     $raw_peer = $mapped_v4;
                 }
             }
+            if ($raw_peer === '0.0.0.0' || $raw_peer === '::') {
+                $raw_peer = '';
+            }
             $ip = $raw_peer;
             $cf_cidrs = $policy['cf_cidrs'];
             $is_cf_ip = $webcare_match_ip_list($raw_peer, $cf_cidrs);
             $is_custom_proxy = !$is_cf_ip && $webcare_match_ip_list($raw_peer, $trusted_proxies);
-            $is_local_proxy = !$is_cf_ip && !$is_custom_proxy && (defined('WEBCARE_TRUST_LOCAL_PROXY') && WEBCARE_TRUST_LOCAL_PROXY && ($raw_peer === '127.0.0.1' || $raw_peer === '::1' || filter_var($raw_peer, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false));
+            $is_local_proxy = $raw_peer !== '' && !$is_cf_ip && !$is_custom_proxy && (defined('WEBCARE_TRUST_LOCAL_PROXY') && WEBCARE_TRUST_LOCAL_PROXY && ($raw_peer === '127.0.0.1' || $raw_peer === '::1' || filter_var($raw_peer, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false));
             $pre_cf_trusted = false;
             $cf_selected = $is_cf_ip && in_array($cf_trust_mode, ['enabled', 'auto_detected'], true);
             if ($cf_selected && $cf_secret_hmac !== '') {
@@ -372,7 +377,8 @@ if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
             }
             $pre_has_fwd = !empty($_SERVER['HTTP_CF_CONNECTING_IP']) || !empty($_SERVER['HTTP_X_FORWARDED_FOR']) || !empty($_SERVER['HTTP_X_REAL_IP']) || !empty($_SERVER['HTTP_FORWARDED']) || !empty($_SERVER['HTTP_X_FORWARDED']) || !empty($_SERVER['HTTP_VIA']);
             $pre_is_local_or_priv = ($raw_peer === '127.0.0.1' || $raw_peer === '::1' || filter_var($raw_peer, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false);
-            $unverified_peer = ($is_cf_ip && !$pre_cf_verified)
+            $ip_is_trusted_proxy = $webcare_match_ip_list($ip, $cf_cidrs) || $webcare_match_ip_list($ip, $trusted_proxies);
+            $unverified_peer = $raw_peer === '' || $ip_is_trusted_proxy || ($is_cf_ip && !$pre_cf_verified)
                 || (($is_custom_proxy || $is_local_proxy) && $resolved_proxy_client === '')
                 || (!$is_cf_ip && !$is_custom_proxy && !$is_local_proxy && $pre_is_local_or_priv && $pre_has_fwd);
 
@@ -388,7 +394,7 @@ if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
             $b_comp_host   = $policy['bypass_host'];
             $b_nonce_dir   = $policy['nonce_dir'];
             $b_commit_dir  = $policy['commit_dir'];
-            if ($bypass_candidate !== '' && $b_comp_kid !== '') {
+            if (!$unverified_peer && $bypass_candidate !== '' && $b_comp_kid !== '') {
                 $b_parts = explode('.', $bypass_candidate);
                 if (count($b_parts) === 5) {
                     list($b_ts, $b_exp, $b_kid, $b_nonce, $b_sig_hex) = $b_parts;
@@ -409,10 +415,6 @@ if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
                             if (is_string($b_pk_bin) && strlen($b_pk_bin) === SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES && is_string($b_sig_bin) && strlen($b_sig_bin) === SODIUM_CRYPTO_SIGN_BYTES) {
                                 $b_msg_ip = "wcp_bypass_v2|{$b_kid}|{$b_ts}|{$b_exp}|{$b_nonce}|{$b_comp_host}|{$ip}";
                                 $b_valid = @sodium_crypto_sign_verify_detached($b_sig_bin, $b_msg_ip, $b_pk_bin);
-                                if (!$b_valid && $raw_peer !== '' && $raw_peer !== $ip) {
-                                    $b_msg_peer = "wcp_bypass_v2|{$b_kid}|{$b_ts}|{$b_exp}|{$b_nonce}|{$b_comp_host}|{$raw_peer}";
-                                    $b_valid = @sodium_crypto_sign_verify_detached($b_sig_bin, $b_msg_peer, $b_pk_bin);
-                                }
                                 if ($b_valid) {
                                     if (!is_dir($b_nonce_dir)) { @mkdir($b_nonce_dir, 0700, true); }
                                     $b_nonce_file = $b_nonce_dir . '/' . $b_kid . '_' . $b_nonce . '.used';
@@ -435,9 +437,6 @@ if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
                                     if (count($b_cdata) === 2 && ctype_digit($b_cdata[1]) && $b_now <= (int) $b_cdata[1]) {
                                         $b_expected_c = hash('sha256', 'wcp_bypass_commit|' . $bypass_candidate . '|' . $ip);
                                         $b_ok = hash_equals($b_expected_c, $b_cdata[0]);
-                                        if (!$b_ok && $raw_peer !== '' && $raw_peer !== $ip) {
-                                            $b_ok = hash_equals(hash('sha256', 'wcp_bypass_commit|' . $bypass_candidate . '|' . $raw_peer), $b_cdata[0]);
-                                        }
                                         if ($b_ok) { return; }
                                     }
                                 }
@@ -451,27 +450,47 @@ if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
                 return;
             }
 
-            $mod_has_login_cookie = false;
-            $mod_is_admin_user    = false;
-            if (!$unverified_peer && !empty($_COOKIE['webcare_preload_auth']) && is_string($_COOKIE['webcare_preload_auth'])) {
-                $raw_preload_auth = trim((string) $_COOKIE['webcare_preload_auth']);
-                if (strpos($raw_preload_auth, '|') === false) {
-                    $raw_preload_auth = (string) @base64_decode($raw_preload_auth, true);
-                }
-                $auth_parts = explode('|', $raw_preload_auth);
-                if (count($auth_parts) === 4) {
-                    list($c_uid, $c_is_admin, $c_exp, $c_sig) = $auth_parts;
-                    if (ctype_digit((string) $c_exp) && (int) $c_exp > time()) {
-                        $expected_sig = hash_hmac('sha256', "{$c_uid}|{$c_is_admin}|{$c_exp}|{$ip}", $policy['auth_key']);
-                        $sig_valid = hash_equals($expected_sig, $c_sig);
-                        if (!$sig_valid && $raw_peer !== '' && $raw_peer !== $ip) {
-                            $sig_valid = hash_equals(hash_hmac('sha256', "{$c_uid}|{$c_is_admin}|{$c_exp}|{$raw_peer}", $policy['auth_key']), $c_sig);
-                        }
-                        if ($sig_valid) {
-                            $mod_has_login_cookie = true;
-                            $mod_is_admin_user    = ((int) $c_is_admin === 1);
-                        }
+            // WordPress signs a short-lived record only after verifying a live administrator session.
+            // No independent bearer cookie or shared proxy address can grant an exemption.
+            $mod_is_admin_user = false;
+            $cookie_name = $policy['session_cookie'] ?? '';
+            $cookie = $cookie_name !== '' ? ($_COOKIE[$cookie_name] ?? '') : '';
+            if (!$unverified_peer && is_string($cookie) && $cookie !== '' && strlen($cookie) <= 4096) {
+                $grant_until = (static function () use ($policy, $cookie, $ip): int {
+                    $file = $policy['path'] . '.grants';
+                    $public = $policy['grant_public_key'] ?? '';
+                    if (!preg_match('/^[0-9a-f]{64}$/D', $public) || !is_file($file) || realpath($file) !== $file) {
+                        return 0;
                     }
+                    $stream = @fopen($file, 'rb');
+                    if (!$stream) {
+                        return 0;
+                    }
+                    try {
+                        if (!flock($stream, LOCK_SH | LOCK_NB)) {
+                            return 0;
+                        }
+                        $stat = fstat($stream);
+                        if (!$stat || ($stat['mode'] & 0170777) !== 0100600 || $stat['nlink'] !== 1
+                            || $stat['size'] <= 64 || $stat['size'] > 32768) {
+                            return 0;
+                        }
+                        $bytes = stream_get_contents($stream, 32768);
+                        if (!is_string($bytes) || strlen($bytes) !== $stat['size']
+                            || !sodium_crypto_sign_verify_detached(substr($bytes, 0, 64), substr($bytes, 64), hex2bin($public))) {
+                            return 0;
+                        }
+                        $rows = json_decode(substr($bytes, 64), true, 4);
+                        $binding = hash_hmac('sha256', 'cookie|' . $ip . '|' . $cookie, $policy['auth_key']);
+                        $until = $rows[$binding][2] ?? 0;
+                        return is_int($until) && $until <= time() + 900 ? $until : 0;
+                    } finally {
+                        fclose($stream);
+                    }
+                })();
+                if ($grant_until > time()) {
+                    $mod_is_admin_user = true;
+                    define('WEBCAREPRO_PRELOAD_ADMIN_UNTIL', $grant_until);
                 }
             }
             if (!$unverified_peer && !empty($whitelisted_ips) && $webcare_match_ip_list($ip, $whitelisted_ips) && (!$wl_require_admin || $mod_is_admin_user)) {
@@ -479,8 +498,7 @@ if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
             }
 
             // 2. Fast IP & CIDR match (exempt authenticated preload admins and unverified Cloudflare/trusted proxies)
-            $ip_is_trusted_proxy = $webcare_match_ip_list($ip, $cf_cidrs) || $webcare_match_ip_list($ip, $trusted_proxies);
-            $ip_blocked = !$mod_is_admin_user && !$unverified_peer && !$ip_is_trusted_proxy && $webcare_match_ip_list($ip, $blocked_ips);
+            $ip_blocked = !$mod_is_admin_user && !$unverified_peer && $webcare_match_ip_list($ip, $blocked_ips);
 
             if ($ip_blocked) {
                 webcare_micro_waf_block($ip, 'IP-BLOCKLIST', 'Connecting IP is present in WebCare Blacklist / Threat Intel', $fail2ban_log);
@@ -534,6 +552,7 @@ if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
             $preload_body_text = '';
             $preload_body_budget = 65536;
             $preload_body_truncated = false;
+            $preload_json_fields = [];
             // Direct-access PHP scripts (outside WordPress front controller / wp-admin) require admin auth to bypass preload inspection
             $is_direct_script_target = (bool) preg_match('/\.(?:php[3-8]?|phtml)$/i', $mod_clean_uri) && !preg_match('#(?:^/index\.php|/wp-admin/|wp-login\.php|wp-cron\.php|xmlrpc\.php)#i', $mod_clean_uri);
             $auth_bypass_body = $mod_is_admin_user;
@@ -559,19 +578,25 @@ if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
                         if ($raw_stream !== '' && $preload_body_budget > 0 && str_contains($preload_content_type, 'json') && !$preload_body_truncated) {
                             if (json_validate($raw_stream, 32)) {
                                 $structured = json_decode($raw_stream, true, 32);
+                                if (is_array($structured)) {
+                                    $preload_json_fields = $structured;
+                                }
                                 $collect_preload_post($structured);
                                 if ($preload_body_truncated) {
-                                    $preload_body_text .= ' ' . substr($raw_stream, 0, 65536);
+                                    // Keep one bounded representation. Runtime will check the body independently.
+                                    $preload_body_text = $raw_stream;
                                 }
                             } else {
                                 $preload_body_truncated = true;
-                                $preload_body_text .= ' ' . substr($raw_stream, 0, 65536);
+                                $preload_body_text = $raw_stream;
                             }
                         } elseif ($raw_stream !== '' && $preload_body_budget > 0) {
                             $stream_piece = substr($raw_stream, 0, $preload_body_budget);
                             $preload_body_text .= ' ' . $stream_piece;
                             $preload_body_budget -= strlen($stream_piece);
                         }
+                    } else {
+                        $preload_body_truncated = true;
                     }
                 }
                 if ($preload_body_truncated && !defined('WEBCAREPROSCAN_PRELOAD_BODY_INCOMPLETE')) { define('WEBCAREPROSCAN_PRELOAD_BODY_INCOMPLETE', true); }
@@ -624,7 +649,10 @@ if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
                 $vis_ref   = (string) ($_SERVER['HTTP_REFERER'] ?? '');
                 $vis_ck    = (string) ($_SERVER['HTTP_COOKIE'] ?? '');
                 $vis_cc    = $pre_cf_verified ? strtoupper((string) ($_SERVER['HTTP_CF_IPCOUNTRY'] ?? '')) : '';
-                $vis_asn   = $pre_cf_verified ? ltrim(strtoupper((string) ($_SERVER['HTTP_CF_IPASN'] ?? '')), 'AS') : '';
+                // Only host-provided metadata bound to the verified visitor may select an ASN rule.
+                $asn = $_SERVER['WEBCAREPROSCAN_VERIFIED_ASN'] ?? null;
+                $vis_asn = !$unverified_peer && ($_SERVER['WEBCAREPROSCAN_VERIFIED_ASN_IP'] ?? '') === $ip
+                    && is_string($asn) && preg_match('/^[1-9][0-9]{0,9}$/D', $asn) === 1 && (int) $asn <= 4294967295 ? $asn : '';
                 $vis_exts  = [];
                 if (!empty($_FILES) && is_array($_FILES)) {
                     foreach ($_FILES as $vf) {
@@ -894,7 +922,8 @@ if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
                         $c_method_match = empty($c_methods) || in_array($mod_req_method, $c_methods, true) || in_array($mod_raw_method, $c_methods, true);
                         $c_param_match = true;
                         if ($c_param !== '') {
-                            $c_pv = isset($_REQUEST[$c_param]) && is_string($_REQUEST[$c_param]) ? strtolower(trim((string) $_REQUEST[$c_param])) : '';
+                            $c_value = $preload_json_fields[$c_param] ?? $_POST[$c_param] ?? $_GET[$c_param] ?? null;
+                            $c_pv = is_scalar($c_value) ? strtolower(trim((string) $c_value)) : '';
                             $c_param_match = ($c_val !== '') ? ($c_pv === $c_val) : ($c_pv !== '');
                         }
                         if ($c_uri_match && $c_method_match && $c_param_match) {
@@ -903,7 +932,8 @@ if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
                                 $c_hit_reason = 'File upload blocked on protected custom endpoint (' . $c_id . ')';
                             } elseif (!empty($c_rule['immediate_block']) || ((int) ($c_rule['rate_limit'] ?? 0) <= 0)) {
                                 $c_hit_reason = 'Blocked on first match by Custom Modular Rule (' . $c_id . ')';
-                            } elseif (preg_match($mod_payload_rx, (string) json_encode($_REQUEST))) {
+                            } elseif (preg_match($mod_payload_rx, $preload_body_text)
+                                || preg_match($mod_payload_rx, urldecode(substr($query, 0, 65536)))) {
                                 $c_hit_reason = 'Suspicious payload blocked by Custom Modular Rule (' . $c_id . ')';
                             }
                             if ($c_hit_reason !== '') {

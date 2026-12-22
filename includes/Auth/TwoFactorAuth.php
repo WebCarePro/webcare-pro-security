@@ -256,11 +256,18 @@ class TwoFactorAuth {
             return;
         }
 
-        // Allow access ONLY to the 2FA configuration page
-        // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-        $current_page = isset($_GET['page']) ? sanitize_text_field(wp_unslash($_GET['page'])) : '';
-        $is_auth_page = ($current_page === 'webcare-pro-login') || ($current_page === 'webcare-pro-auth');
-        if (!$is_auth_page) {
+        // Only render the enrollment screen. Setup mutations use the separate REST/AJAX gates.
+        // phpcs:disable WordPress.Security.NonceVerification.Recommended -- Read-only route selection with exact matches.
+        $is_setup_screen = ($GLOBALS['pagenow'] ?? '') === 'admin.php'
+            && in_array($_SERVER['REQUEST_METHOD'] ?? '', ['GET', 'HEAD'], true)
+            && isset($_GET['page'], $_GET['tab']) && is_string($_GET['page']) && is_string($_GET['tab'])
+            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Exact allowlist, never convert a different route to the accepted slug.
+            && wp_unslash($_GET['page']) === 'webcare-pro-login'
+            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Same exact routing check for the enrollment tab.
+            && wp_unslash($_GET['tab']) === '2fa'
+            && !isset($_REQUEST['action']);
+        // phpcs:enable WordPress.Security.NonceVerification.Recommended
+        if (!$is_setup_screen) {
             wp_safe_redirect(\WebCareProScanner\Admin\RouteRegistry::url('webcare-pro-login', '2fa', '', ['forced' => '1']));
             exit;
         }

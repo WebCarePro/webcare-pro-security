@@ -1,4 +1,8 @@
 v:0.0.1 - 2026-12-22
+- Limit mandatory two-factor setup to the enrollment screen, apply sign-in lockouts to passkeys and count simultaneous application password approvals safely.
+- Require verified network information for firewall exceptions and keep missing or shared server addresses from receiving local privileges.
+- Bind early firewall exemptions to active administrator sessions and verified visitor addresses. End exemptions when sessions or administrator permissions are revoked.
+- Check request limits and emergency restrictions against the intended route. Inspect JSON in custom rules and continue partial early inspections in WordPress.
 - Verify Cloudflare visitor addresses with site-specific proof and require an explicit header choice for other trusted proxies.
 - Keep shared proxy addresses out of visitor privileges and shared lockouts. Check MCP network restrictions against verified addresses.
 - Move emergency firewall recovery to server configuration and show owners when a check could not finish.

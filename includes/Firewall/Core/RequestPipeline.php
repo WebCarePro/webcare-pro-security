@@ -467,6 +467,12 @@ final class RequestPipeline {
             }
         }
 
+        // A partial early inspection must reach the independent bounded runtime stream
+        // before any route, challenge or allowlist decision can finish the request.
+        if (defined('WEBCAREPROSCAN_PRELOAD_BODY_INCOMPLETE') && WEBCAREPROSCAN_PRELOAD_BODY_INCOMPLETE) {
+            $route_evaluators = array_diff($route_evaluators, [ExploitSignatureEngine::class]);
+            array_unshift($route_evaluators, ExploitSignatureEngine::class);
+        }
         $ecosystems = is_array($manifest['ecosystems'] ?? null) ? $manifest['ecosystems'] : [];
 
         foreach ($route_evaluators as $evaluator_class) {

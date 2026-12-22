@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace WebCareProScanner\Auth;
 
+use WebCareProScanner\Firewall\AdaptiveRateLimiter;
 use WebCareProScanner\Firewall\FirewallEngine;
 use WebCareProScanner\Notifications\NotificationDispatcher;
 use WebCareProScanner\System\WebCareActivityLogger;
@@ -33,6 +34,8 @@ class ApplicationPasswordSentinel {
     const OPTION_ALLOWED_DOMAINS  = 'webcareproscan_app_pass_allowed_callback_domains';
     const OPTION_STRICT_CALLBACK  = 'webcareproscan_app_pass_strict_callback';
     const OPTION_REQUIRE_STEP_UP  = 'webcareproscan_app_pass_require_step_up_2fa';
+    private const STEP_UP_BUCKET  = 'app_stepup_rl';
+    private const STEP_UP_LIMIT   = 5;
 
     /**
      * Initialize sentinel hooks
@@ -42,8 +45,8 @@ class ApplicationPasswordSentinel {
         add_filter('wp_is_application_passwords_available', [__CLASS__, 'filter_is_available'], 10, 1);
         add_filter('wp_is_application_passwords_available_for_user', [__CLASS__, 'filter_is_available_for_user'], 10, 2);
 
-        // 2. Intercept /wp-admin/authorize-application.php requests for callback phishing traps & step-up 2FA
-        add_filter('wp_authorize_application_password_request_errors', [__CLASS__, 'inspect_authorization_request'], 10, 3);
+        // 2. Validate the application and callback policy whenever WordPress checks a request.
+        add_action('wp_authorize_application_password_request_errors', [__CLASS__, 'inspect_authorization_request'], 10, 3);
 
         // 3. Early screen on authorize-application page load
         add_action('load-authorize-application.php', [__CLASS__, 'on_load_authorize_screen']);
@@ -162,7 +165,7 @@ class ApplicationPasswordSentinel {
 
     /**
      * Inspect incoming /wp-admin/authorize-application.php requests for external callback traps.
-     * WordPress fires this filter on both initial GET page render and POST approval.
+     * This action can run more than once. Only the screen load hook consumes a step-up proof.
      *
      * @param \WP_Error $error Current error bag
      * @param array     $request Request payload (app_name, success_url, reject_url)
@@ -282,139 +285,137 @@ class ApplicationPasswordSentinel {
             }
         }
 
-        // 5. Enforce Step-Up 2FA / Identity Verification before approving credentials
-        $require_step_up = !empty(get_option(self::OPTION_REQUIRE_STEP_UP, 1));
-        $req_method = isset($_SERVER['REQUEST_METHOD']) ? strtoupper(sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD']))) : '';
-
-        // phpcs:disable WordPress.Security.NonceVerification.Missing -- Nonce verified upstream by WordPress core authorize-application flow
-        $is_approval_attempt = ($req_method === 'POST') && (
-            isset($_POST['approve']) ||
-            (isset($_POST['action']) && $_POST['action'] === 'authorize_application_password')
-        );
-
-        if ($require_step_up && $is_approval_attempt && $user instanceof \WP_User) {
-            $user_id   = (int) $user->ID;
-            $has_2fa   = class_exists(TwoFactorAuth::class) && TwoFactorAuth::is_user_enabled($user_id);
-            $client_ip = class_exists(FirewallEngine::class)
-                ? FirewallEngine::get_client_ip()
-                : (isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '127.0.0.1');
-            $stepup_rl_key      = 'webcareproscan_app_stepup_rl_' . md5($user_id . '|' . $client_ip);
-            $stepup_failed_cnt  = (int) get_transient($stepup_rl_key);
-
-            if ($stepup_failed_cnt >= 5) {
-                $error->add(
-                    'webcareproscan_step_up_rate_limited',
-                    __('WebCare Pro Security Sentinel: Too many failed step-up verification attempts. Please wait 5 minutes and try again.', 'webcare-pro-security')
-                );
-                return $error;
-            }
-
-            if ($has_2fa) {
-                $step_up_code = isset($_POST['webcareproscan_step_up_totp']) ? sanitize_text_field(wp_unslash($_POST['webcareproscan_step_up_totp'])) : '';
-                if ($step_up_code === '') {
-                    $error->add(
-                        'webcareproscan_step_up_totp_required',
-                        __('WebCare Pro Security Sentinel: Re-authentication required. Please enter your 6 or 8-digit Two-Factor Authentication (TOTP) code to authorize minting this Application Password.', 'webcare-pro-security')
-                    );
-                    return $error;
-                }
-
-                $totp_res   = TwoFactorAuth::verify_totp_attempt($user_id, $step_up_code);
-                $totp_valid = !empty($totp_res['valid']);
-
-                if (!$totp_valid && empty($totp_res['error']) && method_exists(TwoFactorAuth::class, 'verify_and_consume_backup_code')) {
-                    $totp_valid = TwoFactorAuth::verify_and_consume_backup_code($user_id, $step_up_code);
-                } elseif (!$totp_valid && str_contains((string) ($totp_res['error'] ?? ''), 'Invalid') && method_exists(TwoFactorAuth::class, 'verify_and_consume_backup_code')) {
-                    $totp_valid = TwoFactorAuth::verify_and_consume_backup_code($user_id, $step_up_code);
-                }
-
-                if (!$totp_valid) {
-                    set_transient($stepup_rl_key, $stepup_failed_cnt + 1, 300);
-                    $err_detail = !empty($totp_res['error']) && str_contains((string) $totp_res['error'], 'already been used')
-                        ? (string) $totp_res['error']
-                        : __('WebCare Pro Security Sentinel: Invalid Two-Factor Authentication code. Please verify the code in your authenticator app and try again.', 'webcare-pro-security');
-                    $error->add('webcareproscan_step_up_totp_invalid', $err_detail);
-                    return $error;
-                }
-
-                delete_transient($stepup_rl_key);
-
-                if (class_exists(WebCareActivityLogger::class)) {
-                    WebCareActivityLogger::log(
-                        'app_password_step_up_verified',
-                        'auth',
-                        'info',
-                        [
-                            'user_id'     => $user_id,
-                            'username'    => $user->user_login,
-                            'method'      => 'totp',
-                            'description' => sprintf(
-                                /* translators: %s: username */
-                                __('User %s verified 2FA TOTP step-up for Application Password authorization.', 'webcare-pro-security'),
-                                $user->user_login
-                            ),
-                        ]
-                    );
-                }
-            } else {
-                // Fallback step-up: Account password verification for accounts without TOTP
-                // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Passwords must retain raw special characters for hash checking
-                $step_up_pass = isset($_POST['webcareproscan_step_up_password']) ? (string) wp_unslash($_POST['webcareproscan_step_up_password']) : '';
-                if ($step_up_pass === '') {
-                    $error->add(
-                        'webcareproscan_step_up_password_required',
-                        __('WebCare Pro Security Sentinel: Re-authentication required. Please enter your WordPress account password to approve minting this Application Password.', 'webcare-pro-security')
-                    );
-                    return $error;
-                }
-
-                if (!wp_check_password($step_up_pass, $user->user_pass, $user_id)) {
-                    set_transient($stepup_rl_key, $stepup_failed_cnt + 1, 300);
-                    $error->add(
-                        'webcareproscan_step_up_password_invalid',
-                        __('WebCare Pro Security Sentinel: Incorrect account password entered for step-up identity verification.', 'webcare-pro-security')
-                    );
-                    return $error;
-                }
-
-                delete_transient($stepup_rl_key);
-
-                if (class_exists(WebCareActivityLogger::class)) {
-                    WebCareActivityLogger::log(
-                        'app_password_step_up_verified',
-                        'auth',
-                        'info',
-                        [
-                            'user_id'     => $user_id,
-                            'username'    => $user->user_login,
-                            'method'      => 'password',
-                            'description' => sprintf(
-                                /* translators: %s: username */
-                                __('User %s verified account password step-up for Application Password authorization.', 'webcare-pro-security'),
-                                $user->user_login
-                            ),
-                        ]
-                    );
-                }
-            }
-        }
-        // phpcs:enable WordPress.Security.NonceVerification.Missing
-
         return $error;
     }
 
     /**
-     * Early screening hook when loading /wp-admin/authorize-application.php
+     * The native form creates a credential before the screen's ordinary validation pass.
+     * Verify the posted callbacks and the current user's approval on the load hook.
      */
     public static function on_load_authorize_screen(): void {
         if (!empty(get_option(self::OPTION_DISABLED, 0))) {
             wp_die(
-                '<h1>' . esc_html__('Application Passwords Disabled', 'webcare-pro-security') . '</h1>' .
-                '<p>' . esc_html__('WebCare Pro Security Sentinel: REST Application Passwords have been disabled on this site to prevent unauthorized API access.', 'webcare-pro-security') . '</p>',
-                esc_html__('Authorization Blocked', 'webcare-pro-security'),
+                esc_html__('Application passwords are disabled on this site.', 'webcare-pro-security'),
+                esc_html__('Authorization unavailable', 'webcare-pro-security'),
                 ['response' => 403]
             );
         }
+
+        $require_step_up = !empty(get_option(self::OPTION_REQUIRE_STEP_UP, 1));
+        if ($require_step_up) {
+            // Only on this screen, use the native form. Core's REST client omits the verification field.
+            add_action('admin_enqueue_scripts', static function (): void {
+                wp_dequeue_script('auth-app');
+            });
+        }
+
+        if (!isset($_POST['action']) || !is_string($_POST['action'])
+            || sanitize_key(wp_unslash($_POST['action'])) !== 'authorize_application_password') {
+            return;
+        }
+
+        $user = wp_get_current_user();
+        if (!isset($_SERVER['REQUEST_METHOD']) || !is_string($_SERVER['REQUEST_METHOD'])
+            || sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'])) !== 'POST'
+            || !isset($_POST['_wpnonce']) || !is_string($_POST['_wpnonce'])
+            || !wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['_wpnonce'])), 'authorize_application_password')
+            || !$user->exists() || !wp_is_application_passwords_available_for_user($user)
+            || !current_user_can('create_app_password', $user->ID)) {
+            wp_die(esc_html__('Please reopen the application request and try again.', 'webcare-pro-security'), '', ['response' => 403]);
+        }
+
+        $request = [];
+        foreach (['app_name', 'app_id', 'success_url', 'reject_url'] as $field) {
+            if (!isset($_POST[$field]) || !is_string($_POST[$field])) {
+                wp_die(esc_html__('The application request is incomplete.', 'webcare-pro-security'), '', ['response' => 400]);
+            }
+            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Validate exact form values with core and the callback policy below.
+            $request[$field] = wp_unslash($_POST[$field]);
+        }
+        $valid = wp_is_authorize_application_password_request_valid($request, $user);
+        if (is_wp_error($valid)) {
+            wp_die(esc_html($valid->get_error_message()), '', ['response' => 403]);
+        }
+
+        // Declining the request must never consume a code or an attempt.
+        if (!$require_step_up || isset($_POST['reject']) || !isset($_POST['approve'])) {
+            return;
+        }
+
+        $has_2fa = TwoFactorAuth::is_user_enabled((int) $user->ID);
+        $proof = '';
+        if ($has_2fa && isset($_POST['webcareproscan_step_up_totp']) && is_string($_POST['webcareproscan_step_up_totp'])) {
+            $proof = sanitize_text_field(wp_unslash($_POST['webcareproscan_step_up_totp']));
+        } elseif (!$has_2fa && isset($_POST['webcareproscan_step_up_password']) && is_string($_POST['webcareproscan_step_up_password'])) {
+            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Compare the original password, including spaces and punctuation.
+            $proof = wp_unslash($_POST['webcareproscan_step_up_password']);
+        }
+
+        $result = self::verify_step_up($user, $has_2fa, $proof);
+        if (is_wp_error($result)) {
+            wp_die(esc_html($result->get_error_message()), '', ['response' => 403]);
+        }
+    }
+
+    /**
+     * Reserve an attempt before checking either form of proof. A full bucket stays
+     * untouched on retries so the five-minute cooldown can expire.
+     */
+    private static function verify_step_up(\WP_User $user, bool $has_2fa, string $proof): true|\WP_Error {
+        if ($proof === '') {
+            return new \WP_Error(
+                'webcareproscan_step_up_required',
+                $has_2fa
+                    ? __('Enter your authenticator code to approve this connection.', 'webcare-pro-security')
+                    : __('Enter your password to approve this connection.', 'webcare-pro-security')
+            );
+        }
+
+        $user_id = (int) $user->ID;
+        $scope = $user_id . '|' . FirewallEngine::get_client_ip();
+        $used = AdaptiveRateLimiter::get_counter_atomic(self::STEP_UP_BUCKET, $scope);
+        // The locked increment makes the final decision even when several requests read the same count.
+        $slot = $used !== null && $used < self::STEP_UP_LIMIT
+            ? AdaptiveRateLimiter::increment_counter_atomic(self::STEP_UP_BUCKET, $scope, 300)
+            : $used;
+        if ($slot === null) {
+            return new \WP_Error(
+                'webcareproscan_step_up_unavailable',
+                __('Verification is temporarily unavailable. Please try again later.', 'webcare-pro-security')
+            );
+        }
+        if ($used >= self::STEP_UP_LIMIT || $slot > self::STEP_UP_LIMIT) {
+            return new \WP_Error(
+                'webcareproscan_step_up_rate_limited',
+                __('Too many verification attempts. Please wait five minutes and try again.', 'webcare-pro-security')
+            );
+        }
+
+        $method = $has_2fa ? 'totp' : 'password';
+        if ($has_2fa && preg_match('/^[a-z0-9]{4}-[a-z0-9]{4}$/iD', trim($proof)) === 1) {
+            $method = 'backup_code';
+            $verified = TwoFactorAuth::verify_and_consume_backup_code($user_id, $proof);
+        } elseif ($has_2fa) {
+            $attempt = TwoFactorAuth::verify_totp_attempt($user_id, $proof);
+            $verified = !empty($attempt['valid']);
+        } else {
+            $verified = wp_check_password($proof, $user->user_pass, $user_id);
+        }
+        if (!$verified) {
+            return new \WP_Error(
+                $has_2fa ? 'webcareproscan_step_up_totp_invalid' : 'webcareproscan_step_up_password_invalid',
+                __('Verification failed. Please check your entry and try again.', 'webcare-pro-security')
+            );
+        }
+
+        AdaptiveRateLimiter::delete_counter_atomic(self::STEP_UP_BUCKET, $scope);
+        WebCareActivityLogger::log('app_password_step_up_verified', 'auth', 'info', [
+            'user_id'     => $user_id,
+            'username'    => $user->user_login,
+            'method'      => $method,
+            'description' => __('Identity verified for application password approval.', 'webcare-pro-security'),
+        ]);
+        return true;
     }
 
     /**
@@ -451,9 +452,9 @@ class ApplicationPasswordSentinel {
                 </p>
                 <div class="form-field" style="margin-bottom: 0;">
                     <label for="webcareproscan_step_up_totp" style="font-weight: 600; display: block; margin-bottom: 6px;">
-                        <?php esc_html_e('Authenticator Code (6 or 8 Digits):', 'webcare-pro-security'); ?>
+                        <?php esc_html_e('Authenticator code or one-time backup code', 'webcare-pro-security'); ?>
                     </label>
-                    <input type="text" name="webcareproscan_step_up_totp" id="webcareproscan_step_up_totp" class="regular-text" style="font-family: monospace; font-size: 16px; letter-spacing: 2px; width: 180px;" placeholder="123456" autocomplete="one-time-code" inputmode="numeric" required />
+                    <input type="text" name="webcareproscan_step_up_totp" id="webcareproscan_step_up_totp" class="regular-text" style="font-family: monospace; font-size: 16px; letter-spacing: 2px; width: 180px;" placeholder="123456" autocomplete="one-time-code" />
                 </div>
             </div>
             <?php
@@ -471,7 +472,7 @@ class ApplicationPasswordSentinel {
                     <label for="webcareproscan_step_up_password" style="font-weight: 600; display: block; margin-bottom: 6px;">
                         <?php esc_html_e('Your WordPress Password:', 'webcare-pro-security'); ?>
                     </label>
-                    <input type="password" name="webcareproscan_step_up_password" id="webcareproscan_step_up_password" class="regular-text" style="width: 260px;" placeholder="••••••••••••" autocomplete="current-password" required />
+                    <input type="password" name="webcareproscan_step_up_password" id="webcareproscan_step_up_password" class="regular-text" style="width: 260px;" placeholder="••••••••••••" autocomplete="current-password" />
                 </div>
             </div>
             <?php

@@ -592,7 +592,7 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
   const handleRotateMicroWafSecrets = async () => {
     const confirmed = await showConfirm({
       title: 'Rotate Preload & Bypass Secrets',
-      message: 'This immediately invalidates all previously issued emergency bypass URLs, preload auth cookies, and compiled secrets, then refreshes the signed policy. Continue?',
+      message: 'This invalidates existing emergency links and temporary administrator exemptions, then refreshes the signed policy. Keep your hosting login available. Continue?',
       confirmLabel: 'Rotate Secrets',
       variant: 'warning',
     });
@@ -852,7 +852,7 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
                   style={{ fontSize: '12px', padding: '6px 11px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
                   onClick={handleRotateMicroWafSecrets}
                   disabled={busy}
-                  title="Invalidate all old bypass tokens and preload cookies immediately"
+                  title="Invalidate emergency links and temporary administrator exemptions"
                 >
                   <RefreshCw size={13} className={microWafRotatingSecrets ? 'webcare-spin' : ''} />
                   <span>{microWafRotatingSecrets ? 'Rotating...' : 'Rotate Secrets'}</span>

@@ -858,9 +858,8 @@ class SessionSentinel {
 
             $now = time();
             $current_ua = isset($_SERVER['HTTP_USER_AGENT']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_USER_AGENT'])) : '';
-            $is_trusted_cf = class_exists('\\WebCareProScanner\\Firewall\\Core\\ClientIpResolver')
-                && \WebCareProScanner\Firewall\Core\ClientIpResolver::is_trusted_cloudflare_request();
-            $current_asn = ($is_trusted_cf && isset($_SERVER['HTTP_CF_IPASN'])) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_CF_IPASN'])) : '';
+            $is_trusted_cf = \WebCareProScanner\Firewall\Core\ClientIpResolver::is_trusted_cloudflare_request();
+            $current_asn = \WebCareProScanner\Firewall\Core\ClientIpResolver::verified_asn($ip);
             $recorded_asn = $decoded['asn'] ?? '';
 
             // Retrieve and maintain unlimited IP access history for this session
@@ -1139,7 +1138,7 @@ class SessionSentinel {
                 'ip_events'  => $existing_events,
                 'alt_ip'     => $existing_decoded['alt_ip'] ?? '',
                 'user_agent' => substr(!empty($_SERVER['HTTP_USER_AGENT']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_USER_AGENT'])) : ($existing_decoded['user_agent'] ?? 'Unknown'), 0, 255),
-                'asn'        => (class_exists('\\WebCareProScanner\\Firewall\\Core\\ClientIpResolver') && \WebCareProScanner\Firewall\Core\ClientIpResolver::is_trusted_cloudflare_request() && isset($_SERVER['HTTP_CF_IPASN'])) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_CF_IPASN'])) : ($existing_decoded['asn'] ?? ''),
+                'asn'        => \WebCareProScanner\Firewall\Core\ClientIpResolver::verified_asn($ip) ?: ($existing_decoded['asn'] ?? ''),
                 'tls_fp'     => !empty($_SERVER['SSL_CIPHER']) ? hash('sha256', (string) sanitize_text_field(wp_unslash($_SERVER['SSL_CIPHER']))) : ($existing_decoded['tls_fp'] ?? ''),
                 'auth_type'  => $existing_info['auth_type'] ?? ($existing_decoded['auth_type'] ?? 'password'),
                 'auth_label' => $existing_info['auth_label'] ?? ($existing_decoded['auth_label'] ?? 'Password'),

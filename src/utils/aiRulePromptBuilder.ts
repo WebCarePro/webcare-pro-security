@@ -57,11 +57,12 @@ export function buildAiRuleMarkdownPrompt(input: AiPromptContextInput): string {
     '',
     '## Site Environment & Safety Guardrails',
     `- WordPress Site: \`${origin || 'https://example.com'}\``,
-    `- Cloudflare Proxy Headers (\`CF-IPCountry\` / \`CF-IPASN\`): ${
+    `- Verified Cloudflare traffic is ${
       input.cfProxied
-        ? 'ACTIVE'
-        : 'NOT ACTIVE on current origin — do NOT rely on `ip.geoip.country` or `ip.geoip.asnum`'
+        ? 'active.'
+        : 'inactive. Avoid `ip.geoip.country`.'
     }`,
+    '- Use `ip.geoip.asnum` locally only when the host provides a verified ASN bound to the visitor address.',
     '- NEVER lock out site administrators: when restricting `/wp-admin/`, `/wp-login.php`, or admin endpoints, exclude logged-in users (`not wp.user.is_logged_in`).',
     '',
     '## Supported Fields & Operators (18 Fields)',

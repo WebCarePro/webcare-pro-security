@@ -6,6 +6,7 @@ namespace WebCareProScanner\Firewall\CustomRules;
 use WebCareProScanner\Cloudflare\CloudflareService;
 use WebCareProScanner\Cloudflare\OwnedRulesetWriter;
 use WebCareProScanner\Contracts\RequestContext;
+use WebCareProScanner\Firewall\Core\ClientIpResolver;
 use WebCareProScanner\Firewall\WafFileLogger;
 use WebCareProScanner\System\SettingsManager;
 
@@ -1342,10 +1343,7 @@ class VisualRuleExpressionEngine {
         $cf_configured = $cf_enabled
             && class_exists('\\WebCareProScanner\\Cloudflare\\CloudflareService')
             && CloudflareService::is_configured();
-        $remote_peer   = isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '';
-        $is_cf_peer    = class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')
-            && \WebCareProScanner\Firewall\FirewallEngine::is_cloudflare_ip($remote_peer);
-        $cf_proxied    = $is_cf_peer && (!empty($_SERVER['HTTP_CF_RAY']) || !empty($_SERVER['HTTP_CF_CONNECTING_IP']));
+        $cf_proxied    = ClientIpResolver::is_trusted_cloudflare_request();
         $cf_zone_id    = (string) ($cf_settings['cloudflare_zone_id'] ?? '');
         $cf_zone_name  = '';
         $cf_connected  = false;
@@ -1404,7 +1402,8 @@ class VisualRuleExpressionEngine {
             '',
             '## Site Environment & Guardrails',
             '- WordPress Home: `' . home_url('/') . '`',
-            '- Cloudflare Proxied Traffic (`CF-IPCountry` / `CF-IPASN` available): ' . (!empty($ctx['cloudflare_status']['proxied']) ? 'YES' : 'NO (Avoid `ip.geoip.country` / `ip.geoip.asnum` unless Cloudflare proxy is active)'),
+            '- Verified Cloudflare traffic is ' . (!empty($ctx['cloudflare_status']['proxied']) ? 'active.' : 'inactive. Avoid `ip.geoip.country`.'),
+            '- Use `ip.geoip.asnum` locally only when the host provides a verified ASN bound to the visitor address.',
             '- NEVER block `/wp-admin/` or `/wp-json/webcare-pro-security/` unless guarding with `not wp.user.is_logged_in`.',
             '',
             '## Allowed Fields & Operators',
@@ -1576,16 +1575,20 @@ class VisualRuleExpressionEngine {
     public static function lint_rule_safety(array $conditions, string $wirefilter, array $unparsed = []): array {
         $warnings         = [];
         $has_geo          = false;
+        $has_asn          = false;
         $has_admin_guard  = false;
         $touches_wp_admin = false;
-        $cf_proxied = \WebCareProScanner\Firewall\Core\ClientIpResolver::is_trusted_cloudflare_request();
+        $cf_proxied = ClientIpResolver::is_trusted_cloudflare_request();
 
         foreach ($conditions as $grp) {
             foreach (($grp['rules'] ?? []) as $r) {
                 $f = (string) ($r['field'] ?? '');
                 $v = strtolower((string) ($r['value'] ?? ''));
-                if ($f === 'ip.geoip.country' || $f === 'ip.geoip.asnum') {
+                if ($f === 'ip.geoip.country') {
                     $has_geo = true;
+                }
+                if ($f === 'ip.geoip.asnum') {
+                    $has_asn = true;
                 }
                 if (($f === 'wp.user.is_logged_in' && ($r['op'] ?? '') === 'is_false') || ($f === 'wp.user.role' && ($r['op'] ?? '') === 'not_has' && strpos($v, 'administrator') !== false)) {
                     $has_admin_guard = true;
@@ -1597,7 +1600,10 @@ class VisualRuleExpressionEngine {
         }
 
         if ($has_geo && !$cf_proxied) {
-            $warnings[] = __('Cloudflare GeoIP headers (CF-IPCountry / CF-IPASN) are not active on this server request; Country/ASN rules will stay inert until proxied through Cloudflare.', 'webcare-pro-security');
+            $warnings[] = __('Country rules need a verified Cloudflare request with country information.', 'webcare-pro-security');
+        }
+        if ($has_asn && ClientIpResolver::verified_asn(ClientIpResolver::get_client_ip()) === '') {
+            $warnings[] = __('This request has no verified network number (ASN). Local ASN conditions only match when your host provides a verified ASN for the visitor address.', 'webcare-pro-security');
         }
         if ($touches_wp_admin && !$has_admin_guard) {
             $warnings[] = __('Rule references /wp-admin or /wp-login without `not wp.user.is_logged_in` — consider excluding logged-in users to prevent self-lockout.', 'webcare-pro-security');
