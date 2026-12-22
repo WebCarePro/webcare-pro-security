@@ -1205,6 +1205,7 @@ class SettingsManager {
             'scan_excluded_extensions' => 'mp4, mov, avi, mkv, iso, tar, gz',
             'custom_extensions'        => 'php, phtml, phps, inc, tpl',
             'trusted_proxy_ips'        => '',
+            'trusted_proxy_header'     => 'disabled',
 
             // 6. Developer & Admin Security Tweaks & HTTP Headers
             'disable_file_editing'     => false,
@@ -2015,6 +2016,7 @@ class SettingsManager {
         $ui['has_openrouter_key']           = !empty($ui['openrouter_api_key']) || !empty($ui['has_openrouter_key']);
         $ui['has_cloudflare_key']           = !empty($ui['cloudflare_api_token']) || !empty($ui['has_cloudflare_key']);
         $ui['has_cloudflare_zone_id']       = !empty($ui['cloudflare_zone_id']) || !empty($ui['has_cloudflare_zone_id']);
+        $ui['proxy_identity_state'] = \WebCareProScanner\Firewall\Core\ClientIpResolver::get_trust_contract()['proxy_trust_state'];
         $ui['has_cloudflare_origin_secret'] = !empty($ui['waf_cloudflare_origin_secret']) || !empty($ui['has_cloudflare_origin_secret']);
         $ui['has_slack_webhook']            = !empty($ui['slack_webhook_url']) || !empty($ui['has_slack_webhook']);
         $ui['has_discord_webhook']          = !empty($ui['discord_webhook_url']) || !empty($ui['has_discord_webhook']);
@@ -2305,6 +2307,8 @@ class SettingsManager {
         $clean['excluded_paths']           = sanitize_textarea_field($merged['excluded_paths'] ?? $defaults['excluded_paths']);
         $clean['scan_excluded_extensions'] = sanitize_text_field($merged['scan_excluded_extensions'] ?? $defaults['scan_excluded_extensions']);
         $clean['custom_extensions']        = sanitize_text_field($merged['custom_extensions'] ?? $defaults['custom_extensions']);
+        $header = $merged['trusted_proxy_header'] ?? 'disabled';
+        $clean['trusted_proxy_header'] = in_array($header, ['x_real_ip', 'x_forwarded_for'], true) ? $header : 'disabled';
         $clean['trusted_proxy_ips']        = sanitize_textarea_field($merged['trusted_proxy_ips'] ?? ($defaults['trusted_proxy_ips'] ?? ''));
 
         // 6. Security Tweaks & HTTP Security Headers
@@ -2464,10 +2468,14 @@ class SettingsManager {
         $cf_mode_in = sanitize_key($merged['waf_cloudflare_proxy_trust_mode'] ?? 'disabled');
         $clean['waf_cloudflare_proxy_trust_mode'] = in_array($cf_mode_in, ['disabled', 'auto_detected', 'enabled'], true) ? $cf_mode_in : 'disabled';
         if (array_key_exists('waf_cloudflare_origin_secret', $input)) {
-            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Origin pull secrets preserve percent/special characters; control chars are stripped prior to Vault encryption
+            // Preserve the exact value here so that a malformed secret can never become a different secret.
             $raw_origin_secret = is_string($input['waf_cloudflare_origin_secret']) ? (string) wp_unslash($input['waf_cloudflare_origin_secret']) : '';
-            $raw_origin_secret = (string) preg_replace('/[\x00-\x1F\x7F]/', '', $raw_origin_secret);
-            $raw_origin_secret = substr($raw_origin_secret, 0, 512);
+            if (!is_string($input['waf_cloudflare_origin_secret']) || strlen($raw_origin_secret) > 512
+                || preg_match('/[\x00-\x1F\x7F]/', $raw_origin_secret) || ($raw_origin_secret !== '' && trim($raw_origin_secret) === '')
+            ) {
+                self::set_last_save_error('proxy_proof_required', __('Enter a valid origin secret of up to 512 bytes without control characters.', 'webcare-pro-security'));
+                return false;
+            }
             if ($raw_origin_secret === '') {
                 $clean['waf_cloudflare_origin_secret'] = '';
             } elseif (str_contains($raw_origin_secret, '••')) {
@@ -2480,6 +2488,16 @@ class SettingsManager {
             }
         } else {
             $clean['waf_cloudflare_origin_secret'] = (string) ($current['waf_cloudflare_origin_secret'] ?? '');
+        }
+        if ($clean['waf_cloudflare_proxy_trust_mode'] === 'enabled'
+            && $clean['waf_cloudflare_origin_secret'] === ''
+            && \WebCareProScanner\Firewall\ClientIpTrust::certificatePin() === ''
+        ) {
+            if (array_key_exists('waf_cloudflare_proxy_trust_mode', $input) || array_key_exists('waf_cloudflare_origin_secret', $input)) {
+                self::set_last_save_error('proxy_proof_required', __('Set an origin secret or configure a dedicated Cloudflare client certificate before enabling visitor addresses. You can also leave proxy trust off.', 'webcare-pro-security'));
+                return false;
+            }
+            $clean['waf_cloudflare_proxy_trust_mode'] = 'disabled';
         }
         $clean['waf_rewrite_server_remote_addr'] = !empty($merged['waf_rewrite_server_remote_addr']);
         $clean['waf_max_inspected_body_bytes']  = max(131072, min(2097152, (int) ($merged['waf_max_inspected_body_bytes'] ?? 524288)));
@@ -3010,6 +3028,7 @@ class SettingsManager {
                 'waf_block_threat_intel_ips',
                 'waf_trusted_proxies',
                 'trusted_proxy_ips',
+                'trusted_proxy_header',
                 'cloudflare_enabled',
                 'waf_cloudflare_proxy_trust_mode',
                 'waf_cloudflare_origin_secret',
@@ -3109,6 +3128,7 @@ class SettingsManager {
             'waf_cloudflare_proxy_trust_mode'  => 'Cloudflare Proxy Trust Mode',
             'waf_cloudflare_origin_secret'     => 'Cloudflare Origin Pull Secret',
             'trusted_proxy_ips'                => 'Trusted Reverse Proxy CIDRs',
+            'trusted_proxy_header'             => 'Verified Proxy Header',
         ];
 
         if (isset($map[$key])) {

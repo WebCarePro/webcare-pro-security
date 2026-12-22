@@ -1804,6 +1804,7 @@ export default function AccessControls({
               waf_cloudflare_proxy_trust_mode: wafSettings.waf_cloudflare_proxy_trust_mode,
               waf_cloudflare_origin_secret: wafSettings.waf_cloudflare_origin_secret,
               trusted_proxy_ips: wafSettings.trusted_proxy_ips,
+              trusted_proxy_header: wafSettings.trusted_proxy_header,
             }, 'waf_cloudflare_proxy_trust_mode', 'Reverse Proxy & Cloudflare IP Trust')}
             disabled={savingSingleRuleKey === 'waf_cloudflare_proxy_trust_mode' || savingSingleRuleKey === 'trusted_proxy_ips'}
           >
@@ -1813,7 +1814,12 @@ export default function AccessControls({
         </div>
 
         <p className="webcare-firewall-section-desc" style={{ marginBottom: '16px', fontSize: '12px', lineHeight: 1.5 }}>
-          Controls when forwarded client IP headers (<code>CF-Connecting-IP</code>, <code>X-Forwarded-For</code>, <code>X-Real-IP</code>) are trusted to restore each visitor&apos;s real IP address for firewall logs, crawler verification, and rate limiting.
+          <strong>Current connection · </strong>
+          {wafSettings.proxy_identity_state === 'trusted_cf' ? 'Cloudflare connection verified.'
+            : wafSettings.proxy_identity_state === 'trusted_proxy' ? 'Using the selected header from your configured proxy.'
+            : wafSettings.proxy_identity_state === 'direct' ? 'Using the server address. No verified proxy detected.'
+            : wafSettings.proxy_identity_state === 'recheck' ? 'Saved. Refresh this page to check the new connection.'
+            : 'Visitor address unverified. Keep access to your hosting account while you check the proxy settings.'}
         </p>
 
         <div style={{ marginBottom: '14px' }}>
@@ -1830,18 +1836,18 @@ export default function AccessControls({
             className="webcare-firewall-select"
             style={{ width: '100%', padding: '8px 12px', fontSize: '12.5px', borderRadius: '6px' }}
           >
-            <option value="disabled">Disabled — Fail-Closed (Use Raw Connection Peer IP)</option>
-            <option value="auto_detected">Auto-Detected (Restore When CF-Ray / CF-Connecting-IP Arrives From Cloudflare CIDRs)</option>
-            <option value="enabled">Enabled (Verified Cloudflare IPs)</option>
+            <option value="disabled">Off — ignore Cloudflare visitor addresses</option>
+            <option value="auto_detected">Automatic — use only verified connections</option>
+            <option value="enabled">On — require an origin secret or dedicated certificate</option>
           </select>
           <span style={{ fontSize: '11px', color: 'var(--webcare-text-muted, #64748b)', marginTop: '4px', display: 'block' }}>
-            Use <strong>Enabled (Verified Cloudflare IPs)</strong> when your site runs behind Cloudflare&apos;s proxy so legitimate search/AI crawlers and visitors resolve to their real IPs rather than Cloudflare edge Anycast IPs.
+            Only a verified Cloudflare connection can supply a visitor address. Keep this off if your host already restores visitor addresses.
           </span>
         </div>
 
         <div style={{ marginBottom: '14px' }}>
           <label htmlFor="waf_cloudflare_origin_secret" style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: 'var(--webcare-text-primary, #0f172a)', marginBottom: '6px' }}>
-            Cloudflare Origin Pull Secret (Optional)
+            Cloudflare origin secret
           </label>
           <input
             id="waf_cloudflare_origin_secret"
@@ -1849,12 +1855,12 @@ export default function AccessControls({
             autoComplete="new-password"
             value={wafSettings.waf_cloudflare_origin_secret}
             onChange={(e) => setWafSettings({ ...wafSettings, waf_cloudflare_origin_secret: e.target.value })}
-            placeholder={wafSettings.has_cloudflare_origin_secret ? 'Configured in SecretVault — leave unchanged or enter new secret' : 'Optional shared secret validated against X-Origin-Secret / CF-Origin-Secret'}
+            placeholder={wafSettings.has_cloudflare_origin_secret ? 'Configured in SecretVault — leave unchanged or enter new secret' : 'Enter the secret configured at Cloudflare'}
             className="webcare-firewall-input"
             style={{ width: '100%', padding: '8px 12px', fontSize: '12px', borderRadius: '6px' }}
           />
           <span style={{ fontSize: '11px', color: 'var(--webcare-text-muted, #64748b)', marginTop: '4px', display: 'block' }}>
-            If set, requests from Cloudflare CIDRs must also present a matching <code>X-Origin-Secret</code> or <code>CF-Origin-Secret</code> Transform Rule header before trusting <code>CF-Connecting-IP</code>.
+            Configure your proxy to overwrite <code>X-WebCare-Origin-Secret</code> with a private value. Enter the same value here. A host can instead pin a dedicated client certificate. If a secret is set, it must match.
           </span>
         </div>
 
@@ -1872,8 +1878,16 @@ export default function AccessControls({
             style={{ width: '100%', padding: '8px 12px', fontFamily: 'monospace', fontSize: '12px' }}
           />
           <span style={{ fontSize: '11px', color: 'var(--webcare-text-muted, #64748b)', marginTop: '4px', display: 'block' }}>
-            Only explicit upstream proxy CIDRs listed here are permitted to supply <code>X-Forwarded-For</code> / <code>X-Real-IP</code> headers.
+            Add only the addresses of proxies you control. Ask your host which header the proxy sets from the connection it observes.
           </span>
+          <label htmlFor="trusted_proxy_header">How does your proxy supply the visitor address?</label>
+          <select id="trusted_proxy_header" className="webcare-firewall-input"
+            value={wafSettings.trusted_proxy_header}
+            onChange={(e) => setWafSettings({ ...wafSettings, trusted_proxy_header: e.target.value as FirewallSettings['trusted_proxy_header'] })}>
+            <option value="disabled">Unconfirmed — ignore forwarded addresses</option>
+            <option value="x_forwarded_for">My proxy replaces or appends to X-Forwarded-For</option>
+            <option value="x_real_ip">My proxy overwrites X-Real-IP</option>
+          </select>
         </div>
       </div>
     </div>

@@ -69,7 +69,7 @@ final class AllowlistManager {
             return false;
         }
         if (class_exists(ClientIpResolver::class)
-            && (ClientIpResolver::is_unverified_cloudflare_peer($ip) || ClientIpResolver::is_unconfigured_proxy_peer($ip))
+            && (!ClientIpResolver::is_client_identity_verified() || ClientIpResolver::is_shared_proxy_peer($ip))
         ) {
             return false;
         }

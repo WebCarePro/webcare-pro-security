@@ -194,20 +194,17 @@ class AdaptiveRateLimiter {
      * @return array ['allowed' => bool, 'remaining' => int, 'retry_after' => int, 'current' => float, 'limit' => int, 'window' => int]
      */
     public static function check_bucket_velocity(string $bucket, string $ip, int $limit, int $window, string $identity_key = ''): array {
-        if (class_exists(ClientIpResolver::class) && ClientIpResolver::is_unverified_cloudflare_peer($ip)) {
-            if ($identity_key === '') {
-                return [
-                    'allowed'               => true,
-                    'remaining'             => 1,
-                    'retry_after'           => 0,
-                    'current'               => 0,
-                    'limit'                 => $limit,
-                    'window'                => $window,
-                    'unverified_cf_skipped' => true,
-                ];
-            }
-            // Isolate scoped visitor identities (username/WC session) without collapsing unrelated visitors onto a shared CF POP IP.
-            $ip = 'unverified_cf_scoped';
+        // Retain the peer in composite keys. A shared address by itself cannot identify a visitor.
+        if ($identity_key === '' && ClientIpResolver::is_shared_proxy_peer($ip)) {
+            return [
+                'allowed'               => true,
+                'remaining'             => $limit,
+                'retry_after'           => 0,
+                'current'               => 0,
+                'limit'                 => $limit,
+                'window'                => $window,
+                'unverified_cf_skipped' => true,
+            ];
         }
         $ip_hash = substr(md5($ip), 0, 16);
         $identity_suffix = $identity_key !== '' ? ('_' . substr(md5($identity_key), 0, 12)) : '';
@@ -495,6 +492,10 @@ class AdaptiveRateLimiter {
         }
 
         if ($bucket === self::BUCKET_SEARCH_PROBE) {
+            if (ClientIpResolver::is_shared_proxy_peer($ctx->ip)) {
+                $shopper = CommerceSessionGuard::get_verified_shopper_identity_key();
+                return $shopper === '' ? '' : 'wc:' . $shopper;
+            }
             $phpsessid = isset($ctx->cookies['PHPSESSID'])
                 ? sanitize_text_field((string) $ctx->cookies['PHPSESSID'])
                 : (isset($_COOKIE['PHPSESSID']) ? sanitize_text_field(wp_unslash((string) $_COOKIE['PHPSESSID'])) : '');
@@ -513,6 +514,9 @@ class AdaptiveRateLimiter {
 
         if ($bucket === self::BUCKET_REST_WRITE) {
             $user_id = function_exists('get_current_user_id') ? (int) get_current_user_id() : 0;
+            if ($user_id <= 0 && ClientIpResolver::is_shared_proxy_peer($ctx->ip)) {
+                return '';
+            }
             $rest_route = CanonicalRouteParser::resolve_rest_route(['REQUEST_URI' => $ctx->uri]);
             $route_path = $rest_route !== '' ? $rest_route : explode('?', self::normalize_rate_limit_uri($ctx->uri))[0];
             return 'rest:' . $user_id . ':' . substr($route_path, 0, 48);
@@ -549,7 +553,7 @@ class AdaptiveRateLimiter {
         }
 
         $client_ip = $ctx->ip;
-        if ($client_ip === '' || in_array($client_ip, ['127.0.0.1', '::1'], true)) {
+        if ($client_ip === '' || (in_array($client_ip, ['127.0.0.1', '::1'], true) && !ClientIpResolver::is_shared_proxy_peer($client_ip))) {
             return ['allowed' => true, 'bucket' => self::BUCKET_GLOBAL, 'limit' => 0, 'window' => 0, 'current' => 0, 'retry_after' => 0, 'identity_key' => '', 'exempt' => true];
         }
 
@@ -615,20 +619,20 @@ class AdaptiveRateLimiter {
             }
         }
 
-        $is_unverified_cf_peer = class_exists(ClientIpResolver::class) && ClientIpResolver::is_unverified_cloudflare_peer($client_ip);
+        $shared_peer = class_exists(ClientIpResolver::class) && ClientIpResolver::is_shared_proxy_peer($client_ip);
         $is_customer_bucket = \WebCareProScanner\Firewall\Core\AutomaticBanPolicy::is_customer_site()
             && in_array($bucket, [self::BUCKET_AUTH, self::BUCKET_CHECKOUT, self::BUCKET_CART_AJAX], true);
-        if (($is_unverified_cf_peer || $is_customer_bucket) && $identity_key === '') {
+        if (($shared_peer || $is_customer_bucket) && $identity_key === '') {
             return ['allowed' => true, 'bucket' => $bucket, 'limit' => $limit, 'window' => $window, 'current' => 0, 'retry_after' => 0, 'identity_key' => '', 'exempt' => true];
         }
 
         // Temporary 15-minute customer unblock exempts operational non-auth rate-limit buckets cleanly
-        if ($bucket !== self::BUCKET_AUTH && function_exists('get_transient') && get_transient('webcareproscan_temp_allow_' . md5($client_ip))) {
+        if (!$shared_peer && $bucket !== self::BUCKET_AUTH && function_exists('get_transient') && get_transient('webcareproscan_temp_allow_' . md5($client_ip))) {
             return ['allowed' => true, 'bucket' => $bucket, 'limit' => $limit, 'window' => $window, 'current' => 0, 'retry_after' => 0, 'identity_key' => $identity_key, 'exempt' => true];
         }
 
         $result = self::check_bucket_velocity($bucket, $client_ip, $limit, $window, $identity_key);
-        if ($result['allowed'] && $identity_key !== '' && !$is_unverified_cf_peer && !$is_customer_bucket) {
+        if ($result['allowed'] && $identity_key !== '' && !$shared_peer && !$is_customer_bucket) {
             $ip_multiplier = ($bucket === self::BUCKET_AUTH) ? 4 : 5;
             $ip_ceiling    = $limit * $ip_multiplier;
             $ip_result     = self::check_bucket_velocity($bucket, $client_ip, $ip_ceiling, $window, '');
@@ -639,7 +643,7 @@ class AdaptiveRateLimiter {
         }
 
         // Dual-Axis IPv6 Aggregate Protection (/128 individual + /64 prefix budget against SLAAC rotation)
-        if (!$is_unverified_cf_peer && !$is_customer_bucket && $result['allowed'] && str_contains($client_ip, ':') && class_exists(ClientIpResolver::class)) {
+        if (!$shared_peer && !$is_customer_bucket && $result['allowed'] && str_contains($client_ip, ':') && class_exists(ClientIpResolver::class)) {
             $v6_bucket = ClientIpResolver::get_bucket_ip($client_ip);
             if ($v6_bucket !== '' && $v6_bucket !== $client_ip) {
                 $v6_subnet_limit  = max($limit * 4, 24);

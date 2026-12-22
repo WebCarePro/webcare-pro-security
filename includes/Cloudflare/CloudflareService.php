@@ -2038,7 +2038,7 @@ class CloudflareService {
             'origin_secret_locked' => [
                 'passed' => $origin_secret_locked,
                 'points' => 25,
-                'label'  => __('Origin Secret Header Verified', 'webcare-pro-security'),
+                'label'  => __('Origin Secret Configured', 'webcare-pro-security'),
             ],
             'edge_rate_limit_enabled' => [
                 'passed' => $edge_rl_enabled,

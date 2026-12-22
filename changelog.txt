@@ -1,4 +1,8 @@
 v:0.0.1 - 2026-12-22
+- Verify Cloudflare visitor addresses with site-specific proof and require an explicit header choice for other trusted proxies.
+- Keep shared proxy addresses out of visitor privileges and shared lockouts. Check MCP network restrictions against verified addresses.
+- Move emergency firewall recovery to server configuration and show owners when a check could not finish.
+- Restrict MCP sign-in redirects to registered callbacks and let owners open and close a short pairing window.
 - Recover missing background scan steps, use more of each worker window and show saved progress and scheduling delays.
 - Prevent incompatible SQLite scan history from causing a fatal error when a scan starts.
 - Continue final scan checks within the background worker time limit after the browser closes.

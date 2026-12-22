@@ -231,7 +231,6 @@ if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
             $whitelisted_urls = $policy['whitelisted_urls'];
             $wl_require_admin = $policy['wl_require_admin'];
             $waf_preload_enforced = $policy['enforced'] || ($policy['learning_until'] > 0 && time() >= $policy['learning_until']);
-            $cf_enabled = $policy['cf_enabled'];
             $cf_trust_mode = $policy['cf_trust_mode'];
             $cf_secret_hmac = $policy['cf_secret_hmac'];
             $trusted_proxies = $policy['trusted_proxies'];
@@ -307,14 +306,8 @@ if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
             $is_custom_proxy = !$is_cf_ip && $webcare_match_ip_list($raw_peer, $trusted_proxies);
             $is_local_proxy = !$is_cf_ip && !$is_custom_proxy && (defined('WEBCARE_TRUST_LOCAL_PROXY') && WEBCARE_TRUST_LOCAL_PROXY && ($raw_peer === '127.0.0.1' || $raw_peer === '::1' || filter_var($raw_peer, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false));
             $pre_cf_trusted = false;
-            if ($cf_trust_mode === 'enabled') {
-                $pre_cf_trusted = true;
-            } elseif ($cf_trust_mode === 'auto_detected') {
-                $pre_has_cf_hdr = !empty($_SERVER['HTTP_CF_RAY']) || !empty($_SERVER['HTTP_CF_CONNECTING_IP']);
-                $pre_has_mtls = isset($_SERVER['SSL_CLIENT_VERIFY']) && is_string($_SERVER['SSL_CLIENT_VERIFY']) && strtoupper(trim($_SERVER['SSL_CLIENT_VERIFY'])) === 'SUCCESS';
-                $pre_cf_trusted = $pre_has_cf_hdr && ($cf_secret_hmac !== '' || $pre_has_mtls);
-            }
-            if ($pre_cf_trusted && $cf_secret_hmac !== '') {
+            $cf_selected = $is_cf_ip && in_array($cf_trust_mode, ['enabled', 'auto_detected'], true);
+            if ($cf_selected && $cf_secret_hmac !== '') {
                 $pre_in_secret = '';
                 foreach (['HTTP_X_WEBCARE_ORIGIN_SECRET', 'HTTP_X_ORIGIN_SECRET', 'HTTP_CF_ORIGIN_SECRET'] as $pre_sk) {
                     if (isset($_SERVER[$pre_sk]) && is_string($_SERVER[$pre_sk]) && $_SERVER[$pre_sk] !== '') {
@@ -323,59 +316,65 @@ if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
                     }
                 }
                 $pre_s_len = strlen($pre_in_secret);
-                if ($pre_s_len === 0 || $pre_s_len > 512 || preg_match('/[\x00-\x1F\x7F]/', $pre_in_secret) === 1 || !hash_equals($cf_secret_hmac, hash_hmac('sha256', $pre_in_secret, $policy['auth_key']))) {
-                    $pre_cf_trusted = false;
+                $pre_cf_trusted = $pre_s_len > 0 && $pre_s_len <= 512 && !preg_match('/[\x00-\x1F\x7F]/', $pre_in_secret)
+                    && hash_equals($cf_secret_hmac, hash_hmac('sha256', $pre_in_secret, $policy['auth_key']));
+            } elseif ($cf_selected && !empty($policy['cf_mtls_sha256']) && ($_SERVER['SSL_CLIENT_VERIFY'] ?? '') === 'SUCCESS') {
+                $cert = $_SERVER['SSL_CLIENT_CERT'] ?? '';
+                if (is_string($cert) && $cert !== '' && strlen($cert) <= 16384) {
+                    $fingerprint = openssl_x509_fingerprint($cert, 'sha256');
+                    $pre_cf_trusted = is_string($fingerprint) && hash_equals($policy['cf_mtls_sha256'], $fingerprint);
                 }
             }
+            $visitor_address = static function (mixed $raw): string {
+                if (!is_string($raw) || strlen($raw) > 64 || preg_match('/[\x00-\x1F\x7F]/', $raw)) {
+                    return '';
+                }
+                $value = trim($raw);
+                if (stripos($value, '::ffff:') === 0 && filter_var(substr($value, 7), FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+                    $value = substr($value, 7);
+                }
+                if (!filter_var($value, FILTER_VALIDATE_IP)) {
+                    return '';
+                }
+                $value = (string) inet_ntop((string) inet_pton($value));
+                return $value === '::1' || $value === '::' || $value === '0.0.0.0' || str_starts_with($value, '127.') ? '' : $value;
+            };
             $pre_cf_verified = false;
-            if ($cf_enabled && $is_cf_ip && isset($_SERVER['HTTP_CF_CONNECTING_IP']) && $pre_cf_trusted && filter_var($_SERVER['HTTP_CF_CONNECTING_IP'], FILTER_VALIDATE_IP)) {
-                $pre_cf_verified = true;
-                $ip = trim($_SERVER['HTTP_CF_CONNECTING_IP']);
-                if (stripos($ip, '::ffff:') === 0) {
-                    $mapped_cf = substr($ip, 7);
-                    if (filter_var($mapped_cf, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-                        $ip = $mapped_cf;
-                    }
+            $resolved_proxy_client = '';
+            if ($pre_cf_trusted) {
+                $visitor = $visitor_address($_SERVER['HTTP_CF_CONNECTING_IP'] ?? null);
+                if ($visitor !== '') {
+                    $pre_cf_verified = true;
+                    $ip = $visitor;
                 }
             } elseif (!$is_cf_ip && ($is_custom_proxy || $is_local_proxy)) {
-                $resolved_proxy_client = '';
-                if (!empty($_SERVER['HTTP_X_FORWARDED_FOR'])) {
-                    $xff_parts = array_reverse(array_map('trim', explode(',', (string) $_SERVER['HTTP_X_FORWARDED_FOR'])));
-                    foreach ($xff_parts as $cand) {
-                        if (stripos($cand, '::ffff:') === 0) {
-                            $mapped_c = substr($cand, 7);
-                            if (filter_var($mapped_c, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-                                $cand = $mapped_c;
-                            }
-                        }
-                        $is_cand_local = ($cand === '127.0.0.1' || $cand === '::1' || !filter_var($cand, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE));
-                        if ($is_local_proxy && $is_cand_local) {
-                            continue;
-                        }
-                        if (filter_var($cand, FILTER_VALIDATE_IP) && !in_array($cand, ['127.0.0.1', '::1'], true) && !$webcare_match_ip_list($cand, $cf_cidrs) && !$webcare_match_ip_list($cand, $trusted_proxies)) {
-                            $resolved_proxy_client = $cand;
-                            break;
-                        }
-                    }
+                $source = $policy['proxy_header'] ?? 'disabled';
+                $chain = $_SERVER['HTTP_X_FORWARDED_FOR'] ?? '';
+                $candidates = [];
+                if ($source === 'x_real_ip') {
+                    $candidates = [$_SERVER['HTTP_X_REAL_IP'] ?? ''];
+                } elseif ($source === 'x_forwarded_for' && is_string($chain) && strlen($chain) <= 2048 && preg_match('/^[0-9a-fA-F:., ]+$/D', $chain) === 1 && substr_count($chain, ',') < 32) {
+                    $candidates = array_reverse(explode(',', $chain));
                 }
-                if ($resolved_proxy_client === '' && !empty($_SERVER['HTTP_X_REAL_IP']) && is_string($_SERVER['HTTP_X_REAL_IP'])) {
-                    $xr_cand = trim((string) $_SERVER['HTTP_X_REAL_IP']);
-                    if (stripos($xr_cand, '::ffff:') === 0) {
-                        $mapped_xr = substr($xr_cand, 7);
-                        if (filter_var($mapped_xr, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) { $xr_cand = $mapped_xr; }
+                foreach ($candidates as $candidate) {
+                    $cand = $visitor_address($candidate);
+                    if ($cand === '' || $webcare_match_ip_list($cand, $cf_cidrs)) {
+                        break;
                     }
-                    if (filter_var($xr_cand, FILTER_VALIDATE_IP) && !in_array($xr_cand, ['127.0.0.1', '::1'], true) && !$webcare_match_ip_list($xr_cand, $cf_cidrs) && !$webcare_match_ip_list($xr_cand, $trusted_proxies)) {
-                        $resolved_proxy_client = $xr_cand;
+                    if ($webcare_match_ip_list($cand, $trusted_proxies)
+                        || (defined('WEBCARE_TRUST_LOCAL_PROXY') && WEBCARE_TRUST_LOCAL_PROXY
+                            && !filter_var($cand, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE))) {
+                        continue;
                     }
-                }
-                if ($resolved_proxy_client !== '') {
-                    $ip = $resolved_proxy_client;
+                    $ip = $resolved_proxy_client = $cand;
+                    break;
                 }
             }
-            $pre_cf_unverified = ($is_cf_ip && !$pre_cf_verified);
             $pre_has_fwd = !empty($_SERVER['HTTP_CF_CONNECTING_IP']) || !empty($_SERVER['HTTP_X_FORWARDED_FOR']) || !empty($_SERVER['HTTP_X_REAL_IP']) || !empty($_SERVER['HTTP_FORWARDED']) || !empty($_SERVER['HTTP_X_FORWARDED']) || !empty($_SERVER['HTTP_VIA']);
             $pre_is_local_or_priv = ($raw_peer === '127.0.0.1' || $raw_peer === '::1' || filter_var($raw_peer, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false);
-            $pre_proxy_trust_state = $is_cf_ip ? ($pre_cf_verified ? 'trusted_cf' : 'unverified_cf') : ($is_custom_proxy || $is_local_proxy ? 'trusted_proxy' : ($pre_is_local_or_priv && $pre_has_fwd ? 'unconfigured_proxy' : 'direct'));
+            $unverified_peer = ($is_cf_ip && !$pre_cf_verified)
+                || (($is_custom_proxy || $is_local_proxy) && $resolved_proxy_client === '')
+                || (!$is_cf_ip && !$is_custom_proxy && !$is_local_proxy && $pre_is_local_or_priv && $pre_has_fwd);
 
             // Emergency Ed25519 asymmetric / SHA-256 single-use bypass verification (NO signing secret ever compiled here)
             $bypass_candidate = '';
@@ -454,7 +453,7 @@ if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
 
             $mod_has_login_cookie = false;
             $mod_is_admin_user    = false;
-            if (!$pre_cf_unverified && !empty($_COOKIE['webcare_preload_auth']) && is_string($_COOKIE['webcare_preload_auth'])) {
+            if (!$unverified_peer && !empty($_COOKIE['webcare_preload_auth']) && is_string($_COOKIE['webcare_preload_auth'])) {
                 $raw_preload_auth = trim((string) $_COOKIE['webcare_preload_auth']);
                 if (strpos($raw_preload_auth, '|') === false) {
                     $raw_preload_auth = (string) @base64_decode($raw_preload_auth, true);
@@ -475,13 +474,13 @@ if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
                     }
                 }
             }
-            if (!$pre_cf_unverified && !empty($whitelisted_ips) && $webcare_match_ip_list($ip, $whitelisted_ips) && (!$wl_require_admin || $mod_is_admin_user)) {
+            if (!$unverified_peer && !empty($whitelisted_ips) && $webcare_match_ip_list($ip, $whitelisted_ips) && (!$wl_require_admin || $mod_is_admin_user)) {
                 return;
             }
 
             // 2. Fast IP & CIDR match (exempt authenticated preload admins and unverified Cloudflare/trusted proxies)
             $ip_is_trusted_proxy = $webcare_match_ip_list($ip, $cf_cidrs) || $webcare_match_ip_list($ip, $trusted_proxies);
-            $ip_blocked = !$mod_is_admin_user && !$pre_cf_unverified && !$ip_is_trusted_proxy && $webcare_match_ip_list($ip, $blocked_ips);
+            $ip_blocked = !$mod_is_admin_user && !$unverified_peer && !$ip_is_trusted_proxy && $webcare_match_ip_list($ip, $blocked_ips);
 
             if ($ip_blocked) {
                 webcare_micro_waf_block($ip, 'IP-BLOCKLIST', 'Connecting IP is present in WebCare Blacklist / Threat Intel', $fail2ban_log);

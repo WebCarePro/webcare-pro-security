@@ -515,22 +515,32 @@ final class McpController extends AbstractApiController {
     }
 
     public static function manage_oauth_dcr_pairing(\WP_REST_Request $request): \WP_REST_Response {
-        $params   = $request->get_json_params() ?: [];
-        $action   = sanitize_key((string) ($params['action'] ?? $request->get_param('action') ?? 'open'));
-        $duration = (int) ($params['duration_seconds'] ?? $request->get_param('duration_seconds') ?? \WebCareProScanner\Api\McpGateway::DEFAULT_PAIRING_SECONDS);
-
-        if ($action === 'close') {
-            \WebCareProScanner\Api\McpGateway::closePairingWindow();
-            $status = \WebCareProScanner\Api\McpGateway::getPairingStatus();
-            return new \WP_REST_Response(array_merge(['success' => true, 'message' => __('Dynamic Client Registration pairing window closed.', 'webcare-pro-security')], $status), 200);
+        $params = $request->get_json_params() ?: [];
+        $action = $params['action'] ?? $request->get_param('action');
+        if (!in_array($action, ['open', 'close'], true)) {
+            return new \WP_REST_Response(['success' => false, 'message' => __('Choose whether to open or close pairing.', 'webcare-pro-security')], 400);
         }
-
-        $until  = \WebCareProScanner\Api\McpGateway::openPairingWindow($duration > 0 ? $duration : \WebCareProScanner\Api\McpGateway::DEFAULT_PAIRING_SECONDS);
+        if ($action === 'open') {
+            if (!\WebCareProScanner\Api\McpGateway::isEnabled()) {
+                return new \WP_REST_Response(['success' => false, 'message' => __('Enable MCP connections and save your settings before pairing.', 'webcare-pro-security')], 403);
+            }
+            $duration = $params['duration_seconds'] ?? $request->get_param('duration_seconds') ?? \WebCareProScanner\Api\McpGateway::DEFAULT_PAIRING_SECONDS;
+            if ((!is_int($duration) && !is_string($duration)) || filter_var($duration, FILTER_VALIDATE_INT, ['options' => ['min_range' => 60, 'max_range' => 3600]]) === false) {
+                return new \WP_REST_Response(['success' => false, 'message' => __('Pairing can stay open for 1 to 60 minutes.', 'webcare-pro-security')], 400);
+            }
+            \WebCareProScanner\Api\McpGateway::openPairingWindow((int) $duration);
+        } else {
+            \WebCareProScanner\Api\McpGateway::closePairingWindow();
+        }
         $status = \WebCareProScanner\Api\McpGateway::getPairingStatus();
+        if (($action === 'open') !== ($status['remaining_seconds'] > 0) || $status['dcr_open'] !== ($action === 'open')) {
+            return new \WP_REST_Response(array_merge(['success' => false, 'message' => __('Could not confirm app registration status. Review MCP settings.', 'webcare-pro-security')], $status), 409);
+        }
         return new \WP_REST_Response(array_merge([
-            'success'       => true,
-            'pairing_until' => $until,
-            'message'       => __('Dynamic Client Registration pairing window opened.', 'webcare-pro-security'),
+            'success' => true,
+            'message' => $action === 'open'
+                ? __('App pairing is open.', 'webcare-pro-security')
+                : __('App pairing is closed.', 'webcare-pro-security'),
         ], $status), 200);
     }
 

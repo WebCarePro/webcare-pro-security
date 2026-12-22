@@ -4170,6 +4170,9 @@ class FirewallEngine {
         $client_ip = self::get_client_ip();
 
         // Allow max 10 view requests per 15 minutes per IP
+        if (ClientIpResolver::is_shared_proxy_peer($client_ip)) {
+            return;
+        }
         $rate_check = self::check_rate_limit('lostpw_view:' . md5($client_ip), 10, 900);
         if (!$rate_check['allowed']) {
             $rule_triggered = [
@@ -4206,7 +4209,9 @@ class FirewallEngine {
         $client_ip = self::get_client_ip();
 
         // 1. IP-based limit: max 3 reset submissions per 15 minutes
-        $ip_check = self::check_rate_limit('lostpw_post_ip:' . md5($client_ip), 3, 900);
+        $ip_check = ClientIpResolver::is_shared_proxy_peer($client_ip)
+            ? ['allowed' => true]
+            : self::check_rate_limit('lostpw_post_ip:' . md5($client_ip), 3, 900);
         if (!$ip_check['allowed']) {
             $rule_triggered = [
                 'id'          => 'WAF-LOSTPW-FLOOD-IP',

@@ -119,7 +119,7 @@ class WebAuthnManager {
 
     /**
      * Multi-layered rate limiting for public WebAuthn endpoints:
-     * 1. Verified client IP bucket (or high-headroom peer bucket + conservative CF PoP fallback when proxy trust is unconfigured).
+     * 1. Verified client IP bucket, or a higher aggregate budget for a shared peer.
      * 2. Composite username + IP bucket (never username alone, preventing remote admin lockout DoS).
      * 3. Independent buckets per action ('options' challenge issuance vs 'verify' assertion verification).
      *
@@ -151,31 +151,13 @@ class WebAuthnManager {
             }
         }
 
-        // Layer B: When proxy trust is unconfigured under Cloudflare edge traffic, enforce a conservative
-        // PoP fallback bucket alongside higher-headroom peer throttling to avoid locking out shared origin peers
-        if (!$identity_verified && !empty($_SERVER['HTTP_CF_RAY'])) {
-            $cf_ray = sanitize_text_field(wp_unslash((string) $_SERVER['HTTP_CF_RAY']));
-            $cf_pop = str_contains($cf_ray, '-') ? strtolower(substr($cf_ray, (int) strrpos($cf_ray, '-') + 1)) : 'edge';
-            $pop_limit = max(60, $max_attempts * 6);
-            $pop_key   = md5($action . '|' . $cf_pop);
-            $pop_state = \WebCareProScanner\Firewall\Core\FastLocalStore::increment('webauthn_cfpop', $pop_key, $window_seconds);
-            if ($pop_state['count'] > $pop_limit) {
-                return false;
-            }
-
-            $effective_ip_limit = max($max_attempts * 4, 60);
-        } else {
-            $effective_ip_limit = $max_attempts;
-        }
-
-        // Layer C: Authoritative IP-scoped bucket (zero-SQL FastLocalStore)
+        // Keep a bounded aggregate even for missing or changing account hints.
+        // A shared transport has a separate budget and no header-derived identity.
+        $bucket = $identity_verified ? 'webauthn_rl' : 'webauthn_shared';
+        $limit = $identity_verified ? $max_attempts : max($max_attempts * 4, 60);
         $ip_key   = md5($action . '_' . $ip);
-        $ip_state = \WebCareProScanner\Firewall\Core\FastLocalStore::increment('webauthn_rl', $ip_key, $window_seconds);
-        if ($ip_state['count'] > $effective_ip_limit) {
-            return false;
-        }
-
-        return true;
+        $ip_state = \WebCareProScanner\Firewall\Core\FastLocalStore::increment($bucket, $ip_key, $window_seconds);
+        return $ip_state['count'] <= $limit;
     }
 
     /**

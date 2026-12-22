@@ -668,8 +668,8 @@ class FormSpamProtectionEngine {
         }
 
         // Tier 3: Cryptographic Single-Use Speed-Gate & Timing Verification (all hooked form providers)
-        $is_unverified_cf = class_exists(ClientIpResolver::class) && ClientIpResolver::is_unverified_cloudflare_peer($client_ip);
-        $shopper_scope    = ($is_unverified_cf && class_exists(\WebCareProScanner\Firewall\Core\CommerceSessionGuard::class))
+        $shared_peer = class_exists(ClientIpResolver::class) && ClientIpResolver::is_shared_proxy_peer($client_ip);
+        $shopper_scope    = ($shared_peer && class_exists(\WebCareProScanner\Firewall\Core\CommerceSessionGuard::class))
             ? \WebCareProScanner\Firewall\Core\CommerceSessionGuard::get_verified_shopper_identity_key()
             : '';
         $pow_scope        = $has_pow_clearance ? self::get_pow_clearance_scope($client_ip) : '';
@@ -737,7 +737,7 @@ class FormSpamProtectionEngine {
                         // - Anonymous unverified-Cloudflare visitors without a lazy token, verified session, or PoW clearance must
                         //   present verifiable Proof-of-Work before submitting a public cached SSR token so bots cannot replay
                         //   scraped HTML tokens at zero cost while unrelated POP visitors remain unaffected.
-                        if ($is_unverified_cf && $shopper_scope === '' && $pow_scope === '') {
+                        if ($shared_peer && $shopper_scope === '' && $pow_scope === '') {
                             self::record_spam_drop('unverified_cf_ssr_pow_required', $form_source, $client_ip);
                             $pow_meta = [
                                 'pow_required' => true,
@@ -760,7 +760,7 @@ class FormSpamProtectionEngine {
                             $burst_limit = max(2, (int) apply_filters('webcareproscan_ssr_token_network_limit', self::SSR_TOKEN_NETWORK_BURST_LIMIT));
                         }
 
-                        if (!$is_unverified_cf) {
+                        if (!$shared_peer) {
                             $scope_id = (str_contains($client_ip, ':') && class_exists(ClientIpResolver::class))
                                 ? (ClientIpResolver::get_bucket_ip($client_ip) ?: $client_ip)
                                 : $client_ip;
@@ -779,7 +779,7 @@ class FormSpamProtectionEngine {
                             max(64, $burst_limit + 10)
                         );
                         if ($window_hits === null) {
-                            if (!$has_pow_clearance || $is_unverified_cf) {
+                            if (!$has_pow_clearance || $shared_peer) {
                                 self::record_spam_drop('token_claim_storage_unavailable', $form_source, $client_ip);
                                 return new \WP_Error('webcare_spam_token_storage_unavailable', __('Unable to verify security token at the moment. Please try submitting again.', 'webcare-pro-security'));
                             }
@@ -801,7 +801,7 @@ class FormSpamProtectionEngine {
         if (!empty($settings['form_flood_limit_enabled']) && !$is_customer_registration) {
             $max_submits = max(2, (int) $settings['form_max_submits_per_window']);
             $window_secs = max(60, (int) $settings['form_flood_window_minutes'] * 60);
-            $flood_identity = $is_unverified_cf
+            $flood_identity = $shared_peer
                 ? ($shopper_scope !== '' ? $shopper_scope : $pow_scope)
                 : '';
 
@@ -812,7 +812,7 @@ class FormSpamProtectionEngine {
                     return new \WP_Error('webcare_spam_flood_limited', __('Too many submissions from your connection. Please wait several minutes before trying again.', 'webcare-pro-security'));
                 }
 
-                if (!$is_unverified_cf && str_contains($client_ip, ':') && class_exists(ClientIpResolver::class)) {
+                if (!$shared_peer && str_contains($client_ip, ':') && class_exists(ClientIpResolver::class)) {
                     $v6_bucket = ClientIpResolver::get_bucket_ip($client_ip);
                     if ($v6_bucket !== '' && $v6_bucket !== $client_ip) {
                         $v6_limit = max($max_submits * 3, 20);
@@ -1604,7 +1604,7 @@ class FormSpamProtectionEngine {
             }
         }
         $key      = self::get_campaign_hmac_key();
-        $net_hash = (class_exists(ClientIpResolver::class) && ClientIpResolver::is_unverified_cloudflare_peer($client_ip))
+        $net_hash = (class_exists(ClientIpResolver::class) && ClientIpResolver::is_shared_proxy_peer($client_ip))
             ? substr(hash_hmac('sha256', 'cf_unv:' . self::get_user_agent(), $key), 0, 16)
             : substr(hash_hmac('sha256', 'net:' . $net_identity, $key), 0, 16);
 

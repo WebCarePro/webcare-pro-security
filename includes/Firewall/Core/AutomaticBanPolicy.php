@@ -32,7 +32,7 @@ final class AutomaticBanPolicy {
             || $ip !== $current_ip
             || !filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_GLOBAL_RANGE)
             || self::uses_scoped_enforcement()
-            || ClientIpResolver::is_unverified_cloudflare_peer($ip)
+            || ClientIpResolver::is_shared_proxy_peer($ip)
             || CommerceSessionGuard::is_exempt_from_operational_ban()
         ) {
             return false;

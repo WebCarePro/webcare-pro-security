@@ -58,6 +58,12 @@ Review one saved copy in Recovery under Undo & Rollback. Recovery checks that th
 = How should I interpret a scan with no findings? =
 Check the requested scope, files checked, skipped items and available diagnostics. A missing report, incomplete coverage or stale advisory data cannot establish that the site is safe.
 
+= How do I check visitor addresses? =
+Open Firewall → Rules & Presets. Cloudflare visitor addresses require a matching origin secret or a dedicated client certificate pinned by the host. For a different proxy, confirm which header it writes and enter its address. Leave forwarding off if unsure. Refresh and check Site Doctor before relying on IP restrictions.
+
+= How do I recover access if the WordPress firewall interrupts administration? =
+With access to your hosting account, set WEBCAREPROSCAN_DISABLE_WAF to true in wp-config.php before WordPress loads. Remove that setting and refresh after correcting the rule. The optional host preload has independent recovery controls. Files placed in uploads cannot pause the firewall.
+
 = Can I use Cloudflare Free Plan with this plugin? =
 Cloudflare integration is optional. Open the Cloudflare Free planner in Firewall for local guidance on caching, redirects, compression, privacy, headers, custom WAF rules and rate limiting. The local preview works without a token. The Cloudflare tab in Settings loads saved preferences locally. A separate capacity check in Settings or the planner reads the selected group and makes no changes. Missing or incomplete responses mean capacity is unknown. Available rules, lists, and rate limits depend on your plan and zone configuration. Review the proposed rules before deploying them. The combined Free deployment requires a configured origin secret and an active Free zone matching the site hostname. The login limit applies across the zone. Run wp webcare edge preview offline, then wp webcare edge preflight with Cloudflare access enabled. Use wp webcare edge rollback to restore the last recorded changes while the rules still match.
 

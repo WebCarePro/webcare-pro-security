@@ -232,18 +232,18 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
 
             if (!$is_woo_public && !$is_form_submission) {
                 $limit_per_min = max(1, (int) ($settings['waf_admin_ajax_limit_per_min'] ?? 60));
-                $is_unverified_cf = class_exists('\\WebCareProScanner\\Firewall\\Core\\ClientIpResolver')
-                    && \WebCareProScanner\Firewall\Core\ClientIpResolver::is_unverified_cloudflare_peer($client_ip);
+                $shared_peer = class_exists('\\WebCareProScanner\\Firewall\\Core\\ClientIpResolver')
+                    && \WebCareProScanner\Firewall\Core\ClientIpResolver::is_shared_proxy_peer($client_ip);
 
                 if ($is_logged_in && $current_uid > 0) {
                     $effective_limit = $limit_per_min * 2;
                     $rate_check = TransientRateLimiter::check_rate_limit('ajax_u:' . $current_uid, $effective_limit, 60);
-                    if ($rate_check['allowed'] && !$is_unverified_cf) {
+                    if ($rate_check['allowed'] && !$shared_peer) {
                         $rate_check = TransientRateLimiter::check_rate_limit('ajax:' . md5($client_ip), $limit_per_min * 4, 60);
                     }
                 } else {
                     $effective_limit = $limit_per_min;
-                    $rate_check = $is_unverified_cf
+                    $rate_check = $shared_peer
                         ? ['allowed' => true, 'retry_after' => 0]
                         : TransientRateLimiter::check_rate_limit('ajax:' . md5($client_ip), $effective_limit, 60);
                 }

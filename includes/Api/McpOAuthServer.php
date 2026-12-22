@@ -3,7 +3,8 @@ declare(strict_types=1);
 
 namespace WebCareProScanner\Api;
 
-use WebCareProScanner\Firewall\FirewallEngine;
+use WebCareProScanner\Firewall\Core\ClientIpResolver;
+use WebCareProScanner\Firewall\Core\FastLocalStore;
 use WebCareProScanner\Security\SecretVault;
 use WebCareProScanner\System\AuditLogger;
 use WebCareProScanner\System\SettingsManager;
@@ -44,6 +45,10 @@ final class McpOAuthServer {
     private const int MAX_DCR_PER_IP_HOUR       = 10;
     private const int MAX_DCR_PER_SUBNET_HOUR   = 25;
     private const int MAX_ACTIVE_TOKENS         = 100;
+    private const int MAX_REQUESTS_PER_WINDOW   = 30;
+
+    // Only this registered native callback may vary its port (RFC 8252 §7.3).
+    private const string VSCODE_NATIVE_CALLBACK = 'http://127.0.0.1:33418/';
 
     private static bool $hooks_registered = false;
 
@@ -476,22 +481,17 @@ final class McpOAuthServer {
             ], 403);
         }
 
-        $client_ip = class_exists(FirewallEngine::class) ? FirewallEngine::get_client_ip() : '127.0.0.1';
-        $rl_state  = \WebCareProScanner\Firewall\Core\FastLocalStore::increment('mcp_oauth_dcr_rl', hash('sha256', $client_ip), HOUR_IN_SECONDS);
-        if ($rl_state['count'] > self::MAX_DCR_PER_IP_HOUR) {
-            return new \WP_REST_Response([
-                'error'             => 'too_many_requests',
-                'error_description' => __('Too many client registrations from this IP. Please retry later.', 'webcare-pro-security'),
-            ], 429);
+        $client_ip = ClientIpResolver::get_client_ip();
+        $shared    = ClientIpResolver::is_shared_proxy_peer($client_ip);
+        if ($shared) {
+            // Bound the number of distinct callback sets before allocating any registration buckets.
+            $limited = FastLocalStore::increment('mcp_oauth_dcr_rl', 'shared-total', HOUR_IN_SECONDS)['count'] > self::MAX_DCR_CLIENTS;
+        } else {
+            $limited = FastLocalStore::increment('mcp_oauth_dcr_rl', hash('sha256', $client_ip), HOUR_IN_SECONDS)['count'] > self::MAX_DCR_PER_IP_HOUR
+                || FastLocalStore::increment('mcp_oauth_dcr_subnet_rl', hash('sha256', self::resolve_client_subnet($client_ip)), HOUR_IN_SECONDS)['count'] > self::MAX_DCR_PER_SUBNET_HOUR;
         }
-
-        $subnet       = self::resolve_client_subnet($client_ip);
-        $subnet_state = \WebCareProScanner\Firewall\Core\FastLocalStore::increment('mcp_oauth_dcr_subnet_rl', hash('sha256', $subnet), HOUR_IN_SECONDS);
-        if ($subnet_state['count'] > self::MAX_DCR_PER_SUBNET_HOUR) {
-            return new \WP_REST_Response([
-                'error'             => 'too_many_requests',
-                'error_description' => __('Too many client registrations from this network subnet. Please retry later.', 'webcare-pro-security'),
-            ], 429);
+        if ($limited) {
+            return self::oauth_error_response('too_many_requests', __('Too many client registrations. Please retry later.', 'webcare-pro-security'), 429);
         }
 
         $params = $request->get_json_params();
@@ -518,9 +518,17 @@ final class McpOAuthServer {
                     'error_description' => __('All redirect_uris must use HTTPS (or loopback HTTP) without fragments or wildcards.', 'webcare-pro-security'),
                 ], 400);
             }
-            $validated_uris[] = trim($u);
+            $validated_uris[] = $u;
         }
         $validated_uris = array_values(array_unique($validated_uris));
+        if ($shared) {
+            $callbacks = $validated_uris;
+            sort($callbacks, SORT_STRING);
+            $key = hash('sha256', "callbacks\0" . implode("\0", $callbacks));
+            if (FastLocalStore::increment('mcp_oauth_dcr_rl', $key, HOUR_IN_SECONDS)['count'] > self::MAX_DCR_PER_IP_HOUR) {
+                return self::oauth_error_response('too_many_requests', __('Too many client registrations. Please retry later.', 'webcare-pro-security'), 429);
+            }
+        }
 
         $auth_method = strtolower(sanitize_text_field((string) ($params['token_endpoint_auth_method'] ?? 'none')));
         if (!in_array($auth_method, ['none', 'client_secret_post', 'client_secret_basic'], true)) {
@@ -689,7 +697,7 @@ final class McpOAuthServer {
 
         $response_type = sanitize_key((string) ($params['response_type'] ?? ''));
         $client_id     = sanitize_text_field((string) ($params['client_id'] ?? ''));
-        $redirect_uri  = trim((string) ($params['redirect_uri'] ?? ''));
+        $redirect_uri  = is_string($params['redirect_uri'] ?? null) ? $params['redirect_uri'] : '';
         $scope         = sanitize_text_field((string) ($params['scope'] ?? 'mcp'));
         $scope         = trim($scope) !== '' ? trim($scope) : 'mcp';
         $scope_tokens  = preg_split('/\s+/', $scope) ?: [];
@@ -796,7 +804,7 @@ final class McpOAuthServer {
 
         if (strtoupper($method) === 'POST') {
             $nonce_val = (string) ($params['_wpnonce'] ?? '');
-            if (!wp_verify_nonce($nonce_val, 'webcare_mcp_oauth_consent_' . $client_id)) {
+            if (!wp_verify_nonce($nonce_val, self::consent_action($client_id, $redirect_uri, $challenge))) {
                 return [
                     'action'      => 'error',
                     'status'      => 403,
@@ -866,6 +874,27 @@ final class McpOAuthServer {
     }
 
     /**
+     * Keep the usual per-visitor budget on verified connections. Behind an unknown
+     * proxy, bound total work and separate registered clients without storing arbitrary IDs.
+     */
+    private static function client_rate_limited(string $namespace, string $client_id): bool {
+        $subject = ClientIpResolver::get_client_ip();
+        if (ClientIpResolver::is_shared_proxy_peer($subject)) {
+            if (FastLocalStore::increment($namespace, 'shared-total', 300)['count'] > 3 * self::MAX_ACTIVE_TOKENS) {
+                return true;
+            }
+            $builtin  = get_option(self::OPTION_BUILTIN, []);
+            $approved = get_option(self::OPTION_CLIENTS, []);
+            $known    = $client_id !== '' && (
+                (is_array($builtin) && ($builtin['client_id'] ?? '') === $client_id)
+                || (is_array($approved) && isset($approved[$client_id]))
+            );
+            $subject = $known ? 'client:' . $client_id : 'unknown';
+        }
+        return FastLocalStore::increment($namespace, hash('sha256', $subject), 300)['count'] > self::MAX_REQUESTS_PER_WINDOW;
+    }
+
+    /**
      * Handle POST /mcp/oauth/token (Authorization Code + PKCE S256 and Refresh Token grants).
      */
     public static function handle_token_request(\WP_REST_Request $request): \WP_REST_Response {
@@ -873,14 +902,11 @@ final class McpOAuthServer {
             return self::oauth_error_response('server_disabled', 'MCP Server is disabled.', 403);
         }
 
-        $client_ip = class_exists(FirewallEngine::class) ? FirewallEngine::get_client_ip() : '127.0.0.1';
-        $rl_state  = \WebCareProScanner\Firewall\Core\FastLocalStore::increment('mcp_oauth_token_rl', hash('sha256', $client_ip), 300);
-        if ($rl_state['count'] > 30) {
-            return self::oauth_error_response('too_many_requests', 'Too many OAuth token requests. Please retry later.', 429);
-        }
-
         $params = self::extract_token_request_params($request);
         [$client_id, $client_secret] = self::extract_client_credentials($request, $params);
+        if (self::client_rate_limited('mcp_oauth_token_rl', $client_id)) {
+            return self::oauth_error_response('too_many_requests', 'Too many OAuth token requests. Please retry later.', 429);
+        }
 
         $grant_type = sanitize_key((string) ($params['grant_type'] ?? ''));
         if (in_array($grant_type, ['authorization_code', 'refresh_token'], true)) {
@@ -901,21 +927,18 @@ final class McpOAuthServer {
             return self::oauth_error_response('server_disabled', 'MCP Server is disabled.', 403);
         }
 
-        $client_ip = class_exists(FirewallEngine::class) ? FirewallEngine::get_client_ip() : '127.0.0.1';
-        $rl_state  = \WebCareProScanner\Firewall\Core\FastLocalStore::increment('mcp_oauth_revoke_rl', hash('sha256', $client_ip), 300);
-        if ($rl_state['count'] > 30) {
+        $params = self::extract_token_request_params($request);
+        [$client_id, $client_secret] = self::extract_client_credentials($request, $params);
+        if (self::client_rate_limited('mcp_oauth_revoke_rl', $client_id)) {
             return self::oauth_error_response('too_many_requests', 'Too many token revocation requests. Please retry later.', 429);
         }
 
-        return self::with_state_lock(static fn (): \WP_REST_Response => self::revoke_token_request($request))
+        $token = trim((string) ($params['token'] ?? ''));
+        return self::with_state_lock(static fn (): \WP_REST_Response => self::revoke_token_request($client_id, $client_secret, $token))
             ?? self::oauth_error_response('temporarily_unavailable', 'Token state is temporarily unavailable.', 503);
     }
 
-    private static function revoke_token_request(\WP_REST_Request $request): \WP_REST_Response {
-        $params = self::extract_token_request_params($request);
-        [$client_id, $client_secret] = self::extract_client_credentials($request, $params);
-        $token  = trim((string) ($params['token'] ?? ''));
-
+    private static function revoke_token_request(string $client_id, string $client_secret, string $token): \WP_REST_Response {
         if ($token !== '') {
             $digest = self::hash_token($token);
             $tokens = get_option(self::OPTION_TOKENS, []);
@@ -1010,7 +1033,7 @@ final class McpOAuthServer {
      */
     private static function exchange_authorization_code(array $params, string $client_id, string $client_secret): \WP_REST_Response {
         $code          = trim((string) ($params['code'] ?? ''));
-        $redirect_uri  = trim((string) ($params['redirect_uri'] ?? ''));
+        $redirect_uri  = is_string($params['redirect_uri'] ?? null) ? $params['redirect_uri'] : '';
         $code_verifier = trim((string) ($params['code_verifier'] ?? ''));
         $resource      = trim((string) ($params['resource'] ?? ''));
 
@@ -1046,7 +1069,9 @@ final class McpOAuthServer {
             return self::oauth_error_response('invalid_client', 'Invalid client credentials.', 401);
         }
 
-        if ($redirect_uri === '' || !hash_equals((string) ($record['redirect_uri'] ?? ''), $redirect_uri)) {
+        if ($redirect_uri === '' || !hash_equals((string) ($record['redirect_uri'] ?? ''), $redirect_uri)
+            || !self::is_allowed_redirect_for_client($client, $redirect_uri)
+        ) {
             return self::oauth_error_response('invalid_grant', 'Redirect URI mismatch.', 400);
         }
 
@@ -1326,7 +1351,14 @@ final class McpOAuthServer {
     }
 
     /**
-     * Validate redirect_uri ownership strictly per client type.
+     * Bind approval to the callback and PKCE request presented to the administrator.
+     */
+    private static function consent_action(string $client_id, string $redirect_uri, string $challenge): string {
+        return 'webcare_mcp_oauth_consent_' . hash('sha256', $client_id . "\0" . $redirect_uri . "\0" . $challenge);
+    }
+
+    /**
+     * Validate exact callbacks at authorization and again at code exchange (RFC 9700 §2.1).
      *
      * @param array<string, mixed> $client
      */
@@ -1336,53 +1368,37 @@ final class McpOAuthServer {
         }
 
         if (($client['type'] ?? '') === 'dcr') {
-            $registered = is_array($client['redirect_uris'] ?? null) ? $client['redirect_uris'] : [];
-            foreach ($registered as $allowed) {
-                if (is_string($allowed) && hash_equals($allowed, $redirect_uri)) {
-                    return true;
-                }
-            }
+            return is_array($client['redirect_uris'] ?? null) && in_array($redirect_uri, $client['redirect_uris'], true);
+        }
+        if (($client['type'] ?? '') !== 'builtin') {
             return false;
         }
-
-        // Built-in client strictly restricts browser callback targets to verified AI OAuth relay hosts (HTTPS) or loopback
-        $parsed = wp_parse_url($redirect_uri);
-        $scheme = strtolower((string) ($parsed['scheme'] ?? ''));
-        $host   = strtolower((string) ($parsed['host'] ?? ''));
-        if ($host === '' || isset($parsed['user']) || isset($parsed['pass']) || str_contains($redirect_uri, '#')) {
-            return false;
-        }
-        $is_loopback = in_array($host, ['localhost', '127.0.0.1', '::1', '[::1]'], true);
-        if (!$is_loopback && $scheme !== 'https') {
-            return false;
-        }
-        if ($is_loopback && !in_array($scheme, ['http', 'https'], true)) {
-            return false;
-        }
-        // phpcs:disable PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Trusted OAuth 2.1 redirect relay hostname allowlist, not an offloaded frontend asset.
-        $trusted_hosts = apply_filters('webcareproscan_mcp_oauth_allowed_redirect_hosts', [
-            'oauth-redirect.googleusercontent.com',
-            'claude.ai',
-            'chatgpt.com',
-            'platform.openai.com',
-            'vscode.dev',
-            'insiders.vscode.dev',
-            'localhost',
-            '127.0.0.1',
-            '::1',
-            '[::1]',
-        ]);
+        // phpcs:disable PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Exact OAuth callback registrations. No remote assets are loaded.
+        $registered = apply_filters('webcareproscan_mcp_oauth_builtin_redirect_uris', [
+            'https://claude.ai/api/mcp/auth_callback',
+            'https://chatgpt.com/connector_platform_oauth_redirect',
+            'https://vscode.dev/redirect',
+            self::VSCODE_NATIVE_CALLBACK,
+        ], $client['client_id']);
         // phpcs:enable PluginCheck.CodeAnalysis.Offloading.OffloadedContent
-
-        return in_array($host, is_array($trusted_hosts) ? $trusted_hosts : [], true);
+        if (!is_array($registered)) {
+            return false;
+        }
+        if (in_array($redirect_uri, $registered, true)) {
+            return true;
+        }
+        // The port is variable only for this native client's fixed loopback address and root path.
+        return in_array(self::VSCODE_NATIVE_CALLBACK, $registered, true)
+            && preg_match('~\Ahttp://127\.0\.0\.1:[1-9][0-9]{0,4}/\z~', $redirect_uri) === 1;
     }
 
     /**
      * Validate DCR / OAuth redirect URI syntax (strict HTTPS or loopback HTTP, no fragments or wildcards).
      */
     private static function is_valid_dcr_redirect_uri(string $uri): bool {
-        $uri = trim($uri);
-        if ($uri === '' || strlen($uri) > 1024 || str_contains($uri, '#') || str_contains($uri, '*')) {
+        if ($uri === '' || strlen($uri) > 1024 || str_contains($uri, '#') || str_contains($uri, '*')
+            || str_contains($uri, '\\') || preg_match('/[\x00-\x20\x7f]/', $uri) !== 0
+        ) {
             return false;
         }
         if (filter_var($uri, FILTER_VALIDATE_URL) === false) {
@@ -1393,7 +1409,7 @@ final class McpOAuthServer {
         $scheme = strtolower((string) ($parsed['scheme'] ?? ''));
         $host   = strtolower((string) ($parsed['host'] ?? ''));
 
-        if ($host === '' || isset($parsed['user']) || isset($parsed['pass'])) {
+        if ($host === '' || isset($parsed['user']) || isset($parsed['pass']) || ($parsed['port'] ?? 1) < 1) {
             return false;
         }
         if ($scheme === 'https') {
@@ -1619,10 +1635,10 @@ final class McpOAuthServer {
         $site_name = function_exists('get_bloginfo') ? (string) get_bloginfo('name') : 'WordPress Site';
         $user      = function_exists('wp_get_current_user') ? wp_get_current_user() : null;
         $user_lbl  = ($user && !empty($user->user_login)) ? (string) $user->user_login : 'Administrator';
-        $nonce     = wp_create_nonce('webcare_mcp_oauth_consent_' . $ctx['client_id']);
+        $nonce     = wp_create_nonce(self::consent_action($ctx['client_id'], $ctx['redirect_uri'], $ctx['challenge']));
         $action    = self::get_authorization_endpoint_url();
         $scope_txt = $ctx['scope'] !== '' ? $ctx['scope'] : 'mcp';
-        $redir_host = (string) (wp_parse_url($ctx['redirect_uri'], PHP_URL_HOST) ?? '');
+        $callback  = explode('?', $ctx['redirect_uri'], 2)[0];
 
         /* translators: 1: AI client name, 2: site name */
         $subtitle = sprintf(esc_html__('%1$s is requesting OAuth 2.1 access to WebCare Pro Security MCP on %2$s.', 'webcare-pro-security'), esc_html($ctx['client_name']), esc_html($site_name));
@@ -1645,7 +1661,7 @@ final class McpOAuthServer {
             . '<div class="box">'
             . '<div class="row"><span class="lbl">' . esc_html__('Signed in as', 'webcare-pro-security') . '</span><span class="val">' . esc_html($user_lbl) . '</span></div>'
             . '<div class="row"><span class="lbl">' . esc_html__('Scope', 'webcare-pro-security') . '</span><span class="val">' . esc_html($scope_txt) . '</span></div>'
-            . '<div class="row"><span class="lbl">' . esc_html__('Callback Host', 'webcare-pro-security') . '</span><span class="val">' . esc_html($redir_host) . '</span></div>'
+            . '<div class="row"><span class="lbl">' . esc_html__('Callback address', 'webcare-pro-security') . '</span><span class="val">' . esc_html($callback) . '</span></div>'
             . '<div class="row"><span class="lbl">' . esc_html__('Resource', 'webcare-pro-security') . '</span><span class="val">' . esc_html($ctx['resource']) . '</span></div>'
             . '</div>'
             . '<form method="post" action="' . esc_url($action) . '">'

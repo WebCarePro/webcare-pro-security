@@ -199,8 +199,9 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
         // 3. WebCrypto PoW Enforced Suspicious IP Sentinel (never break verified active shopper checkout/cart AJAX or temp-unblocked IPs)
         $is_verified_shopper = class_exists(CommerceSessionGuard::class)
             && CommerceSessionGuard::has_active_shopper_session();
-        $is_temp_unblocked = $client_ip !== '' && function_exists('get_transient') && (bool) get_transient('webcareproscan_temp_allow_' . md5($client_ip));
-        $pow_ips = (!$protected_flow && !AutomaticBanPolicy::is_customer_site() && !$is_verified_jetpack && !$is_verified_shopper && !$is_temp_unblocked)
+        $shared_peer = ClientIpResolver::is_shared_proxy_peer($client_ip);
+        $is_temp_unblocked = !$shared_peer && $client_ip !== '' && function_exists('get_transient') && (bool) get_transient('webcareproscan_temp_allow_' . md5($client_ip));
+        $pow_ips = (!$shared_peer && !$protected_flow && !AutomaticBanPolicy::is_customer_site() && !$is_verified_jetpack && !$is_verified_shopper && !$is_temp_unblocked)
             ? get_option('webcareproscan_pow_enforced_ips', []) : [];
         if (is_array($pow_ips) && isset($pow_ips[$client_ip])) {
             $pow_exp = (int) ($pow_ips[$client_ip]['expires_at'] ?? 0);
@@ -1043,8 +1044,8 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
             return null;
         }
 
-        // Unverified Cloudflare edge peer IPs belong to shared POPs where crawler IP matching and POP-bound PoW cookies cannot work.
-        if ($client_ip !== '' && class_exists(ClientIpResolver::class) && ClientIpResolver::is_unverified_cloudflare_peer($client_ip)) {
+        // Crawler matching and address-bound clearance need an individual visitor address.
+        if ($client_ip !== '' && ClientIpResolver::is_shared_proxy_peer($client_ip)) {
             return null;
         }
 

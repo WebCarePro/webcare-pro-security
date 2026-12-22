@@ -8,6 +8,7 @@ use WebCareProScanner\Contracts\RequestContext;
 use WebCareProScanner\Contracts\RouteClass;
 use WebCareProScanner\Contracts\WafEvaluatorInterface;
 use WebCareProScanner\Contracts\WafVerdict;
+use WebCareProScanner\Firewall\Core\ClientIpResolver;
 use WebCareProScanner\Firewall\VelocityLimiter;
 use WebCareProScanner\System\SettingsManager;
 
@@ -103,6 +104,9 @@ final readonly class WordPress72SurfaceEvaluator implements WafEvaluatorInterfac
         }
 
         // 2. Rate-limit guest `/?random` / `/random/` cache-bypassing DB floods (zero MySQL writes)
+        if (ClientIpResolver::is_shared_proxy_peer($ctx->ip)) {
+            return null;
+        }
         $limit = function_exists('apply_filters')
             ? max(3, (int) apply_filters('webcareproscan_wp72_random_rate_limit', self::DEFAULT_RANDOM_LIMIT_PER_MIN, $ctx))
             : self::DEFAULT_RANDOM_LIMIT_PER_MIN;

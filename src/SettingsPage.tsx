@@ -3450,6 +3450,8 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
         <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
           <MCPAgentServiceCard
             settings={settings}
+            savedEnabled={Boolean(committed?.mcp_enabled)}
+            readOnly={isTemporarySupport || saving || reviewRequired || conflicts.length > 0}
             onUpdateSetting={(key, val) => setSettings({ ...settings, [key]: val })}
             apiRequest={apiRequest}
           />

@@ -552,84 +552,20 @@ final class SystemDoctor {
         }
 
         // 18. Reverse-Proxy & Client IP Attribution Integrity Check
-        $remote_addr    = isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash((string) $_SERVER['REMOTE_ADDR'])) : '';
-        $has_cf_header  = !empty($_SERVER['HTTP_CF_CONNECTING_IP']);
-        $has_xff_header = !empty($_SERVER['HTTP_X_FORWARDED_FOR'])
-            || !empty($_SERVER['HTTP_X_REAL_IP'])
-            || !empty($_SERVER['HTTP_FORWARDED']);
-        $trusted_proxies = class_exists(\WebCareProScanner\Firewall\Core\ClientIpResolver::class)
-            ? \WebCareProScanner\Firewall\Core\ClientIpResolver::get_configured_trusted_proxies()
-            : [];
-        $cf_trusted = class_exists(\WebCareProScanner\Firewall\Core\ClientIpResolver::class)
-            && \WebCareProScanner\Firewall\Core\ClientIpResolver::is_trusted_cloudflare_request();
-        $cf_settings      = class_exists(SettingsManager::class) ? SettingsManager::get_settings() : [];
-        $cf_trust_mode    = (string) ($cf_settings['waf_cloudflare_proxy_trust_mode'] ?? 'disabled');
-        $cf_origin_secret = (string) ($cf_settings['waf_cloudflare_origin_secret'] ?? '');
-
-        $cf_connecting_ip   = $has_cf_header ? trim(sanitize_text_field(wp_unslash((string) $_SERVER['HTTP_CF_CONNECTING_IP']))) : '';
-        $cf_connecting_norm = stripos($cf_connecting_ip, '::ffff:') === 0 ? substr($cf_connecting_ip, 7) : $cf_connecting_ip;
-        $remote_norm        = stripos($remote_addr, '::ffff:') === 0 ? substr($remote_addr, 7) : $remote_addr;
-        $is_loopback_peer   = ($remote_norm === '127.0.0.1' || $remote_norm === '::1');
-        $is_private_peer    = class_exists(\WebCareProScanner\Firewall\Core\ClientIpResolver::class)
-            && \WebCareProScanner\Firewall\Core\ClientIpResolver::is_private_ip($remote_norm);
-        $is_peer_trusted_proxy = class_exists(\WebCareProScanner\Firewall\Core\ClientIpResolver::class)
-            && \WebCareProScanner\Firewall\Core\ClientIpResolver::is_trusted_proxy($remote_norm);
-        // Web servers using Nginx ngx_http_realip_module / mod_cloudflare rewrite REMOTE_ADDR to match CF-Connecting-IP before PHP boots
-        $server_restored_cf_ip = $has_cf_header
-            && $cf_connecting_norm !== ''
-            && $remote_norm !== ''
-            && !$is_loopback_peer
-            && $cf_connecting_norm === $remote_norm;
-
-        $origin_secret_mismatch = false;
-        if ($cf_origin_secret !== '' && $has_cf_header && !$cf_trusted) {
-            $incoming_secret = '';
-            foreach (['HTTP_X_ORIGIN_SECRET', 'HTTP_CF_ORIGIN_SECRET'] as $secret_hdr_key) {
-                if (isset($_SERVER[$secret_hdr_key]) && is_string($_SERVER[$secret_hdr_key])) {
-                    // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Exact secret bytes compared via hash_equals()
-                    $candidate_secret = (string) wp_unslash($_SERVER[$secret_hdr_key]);
-                    if ($candidate_secret !== '') {
-                        $incoming_secret = $candidate_secret;
-                        break;
-                    }
-                }
-            }
-            $origin_secret_mismatch = ($incoming_secret === '' || !hash_equals($cf_origin_secret, $incoming_secret));
-        }
-
-        $proxy_misconfig           = false;
-        $proxy_can_enable_cf_trust = false;
-        $proxy_msg                 = __('Client IP resolution is properly isolated against untrusted forwarding headers.', 'webcare-pro-security');
-        $proxy_current             = $remote_addr !== '' ? $remote_addr : __('Unknown', 'webcare-pro-security');
-
-        if (($is_loopback_peer || $is_private_peer) && ($has_xff_header || $has_cf_header) && !$is_peer_trusted_proxy && !$cf_trusted) {
-            $proxy_misconfig = true;
-            $proxy_msg = __('Server peer IP is loopback/private with proxy forwarding headers present, but the proxy CIDR or Cloudflare trust is not configured. Configure Trusted Proxies so external traffic never shares one proxy identity.', 'webcare-pro-security');
-        } elseif ($origin_secret_mismatch) {
-            $proxy_misconfig = true;
-            $proxy_msg = __('Cloudflare Origin Secret is configured, but the incoming X-Origin-Secret / CF-Origin-Secret header is missing or mismatched. Verify your Cloudflare Transform Rule or Origin Secret setting.', 'webcare-pro-security');
-        } elseif ($server_restored_cf_ip) {
-            if ($cf_trust_mode === 'disabled') {
-                $proxy_misconfig           = true;
-                $proxy_can_enable_cf_trust = true;
-                $proxy_msg = __('Server real-IP restoration (Nginx/mod_cloudflare) matches CF-Connecting-IP while Cloudflare Proxy Trust Mode is disabled. Enable Proxy Trust to harmonize Cloudflare proxy detection.', 'webcare-pro-security');
-            } else {
-                $proxy_current = sprintf('%s (Server Real-IP + Cloudflare Trust)', $remote_norm);
-                $proxy_msg     = __('Client IP resolution verified: server real-IP restoration matches CF-Connecting-IP with Cloudflare Proxy Trust enabled.', 'webcare-pro-security');
-            }
-        } elseif (
-            $has_cf_header
-            && $cf_trust_mode === 'disabled'
-            && class_exists(\WebCareProScanner\Firewall\Core\ClientIpResolver::class)
-            && \WebCareProScanner\Firewall\Core\ClientIpResolver::is_cloudflare_ip($remote_norm)
-        ) {
-            $proxy_misconfig           = true;
-            $proxy_can_enable_cf_trust = true;
-            $proxy_msg = __('Verified Cloudflare proxy traffic detected while Cloudflare Proxy Trust Mode is disabled. Enable Proxy Trust so visitor logs and rate limits use real visitor IPs instead of Cloudflare edge IPs.', 'webcare-pro-security');
-        } elseif ($has_cf_header && !$cf_trusted) {
-            $proxy_misconfig = true;
-            $proxy_msg = __('CF-Connecting-IP header is arriving from a non-Cloudflare origin IP or unverified origin secret. Configure Cloudflare Origin Secret or Trusted Proxies to preserve real client IP detection.', 'webcare-pro-security');
-        }
+        $contract = \WebCareProScanner\Firewall\Core\ClientIpResolver::get_trust_contract();
+        $state = $contract['proxy_trust_state'];
+        $proxy_misconfig = in_array($state, ['unverified_cf', 'unconfigured_proxy'], true)
+            || ($state === 'direct' && !empty($_SERVER['HTTP_CF_CONNECTING_IP']));
+        $proxy_current = $contract['verified_client_ip'] ?: __('Unverified', 'webcare-pro-security');
+        $proxy_msg = match ($state) {
+            'trusted_cf' => __('Cloudflare verified this connection with the site’s origin secret or dedicated client certificate.', 'webcare-pro-security'),
+            'trusted_proxy' => __('This request used your configured proxy and selected visitor address header. Confirm that the proxy sets this header itself.', 'webcare-pro-security'),
+            'unverified_cf' => __('Cloudflare visitor addresses are unverified. In Firewall → Rules & Presets, check proxy trust and your origin secret or dedicated certificate. Shared addresses cannot grant access.', 'webcare-pro-security'),
+            'unconfigured_proxy' => __('The proxy has not supplied a verified visitor address. Ask your host which header it sets, then review trusted proxies under Firewall → Rules & Presets.', 'webcare-pro-security'),
+            default => $proxy_misconfig
+                ? __('WordPress cannot confirm the Cloudflare connection. The forwarding header is ignored. Check whether your host already restores visitor addresses.', 'webcare-pro-security')
+                : __('This connection uses the address supplied by the server.', 'webcare-pro-security'),
+        };
 
         $checks['proxy_ip_integrity'] = [
             'id'          => 'proxy_ip_integrity',
@@ -640,10 +576,10 @@ final class SystemDoctor {
             'message'     => $proxy_msg,
             'current'     => $proxy_current,
             'required'    => __('Verified real visitor IP attribution', 'webcare-pro-security'),
-            'fix_action'  => $proxy_can_enable_cf_trust ? 'enable_cloudflare_proxy_trust' : '',
-            'fix_label'   => $proxy_can_enable_cf_trust ? __('Enable Cloudflare Proxy Trust', 'webcare-pro-security') : '',
-            'target_page' => ($proxy_misconfig && !$proxy_can_enable_cf_trust) ? 'webcare-pro-firewall' : '',
-            'target_tab'  => ($proxy_misconfig && !$proxy_can_enable_cf_trust) ? 'settings' : '',
+            'fix_action'  => '',
+            'fix_label'   => '',
+            'target_page' => $proxy_misconfig ? 'webcare-pro-firewall' : '',
+            'target_tab'  => $proxy_misconfig ? 'rules' : '',
         ];
 
         // 19. Preload Micro-WAF Artifact HTTP Exposure & Secret Isolation Check
@@ -1065,32 +1001,6 @@ final class SystemDoctor {
                     @spawn_cron(time());
                 }
                 $msg = __('Triggered WP-Cron background scheduler recovery.', 'webcare-pro-security');
-                break;
-
-            case 'enable_cloudflare_proxy_trust':
-                if (!class_exists(SettingsManager::class)) {
-                    return [
-                        'success' => false,
-                        'status'  => 500,
-                        'message' => __('SettingsManager is unavailable.', 'webcare-pro-security'),
-                    ];
-                }
-                $saved = SettingsManager::save_settings(['waf_cloudflare_proxy_trust_mode' => 'enabled']);
-                if ($saved === false || !is_array($saved)) {
-                    $err = SettingsManager::get_last_save_error();
-                    return [
-                        'success' => false,
-                        'status'  => 500,
-                        'message' => !empty($err['message'])
-                            ? (string) $err['message']
-                            : __('Failed to enable Cloudflare Proxy Trust Mode.', 'webcare-pro-security'),
-                        'report'  => self::run_diagnostics(),
-                    ];
-                }
-                if (class_exists('\\WebCareProScanner\\Firewall\\Core\\ClientIpResolver')) {
-                    \WebCareProScanner\Firewall\Core\ClientIpResolver::reset_cache();
-                }
-                $msg = __('Enabled Cloudflare Proxy Trust Mode (Verified Cloudflare IPs).', 'webcare-pro-security');
                 break;
 
             default:

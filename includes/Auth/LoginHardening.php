@@ -64,17 +64,12 @@ class LoginHardening {
 
         $ip = FirewallEngine::get_client_ip();
 
-        // Unverified Cloudflare edge peer IPs must NEVER become shared visitor lockout identities.
-        if (class_exists(ClientIpResolver::class) && ClientIpResolver::is_unverified_cloudflare_peer($ip)) {
-            return $user;
-        }
-
         // Check user IP whitelist
         if (!empty($settings['waf_whitelisted_ips']) && FirewallEngine::is_ip_whitelisted($ip, $settings['waf_whitelisted_ips'])) {
             return $user;
         }
 
-        // Check per-IP atomic transient first (avoids option-row race/bloat under brute-force floods)
+        // Pair the account with the peer even when the visitor address cannot be verified.
         $now      = time();
         $lock_key = self::TRANSIENT_LOCKOUT_PREFIX . md5(self::lockout_scope($ip, $username));
         $lockout  = get_transient($lock_key);
@@ -86,9 +81,8 @@ class LoginHardening {
                 return new \WP_Error(
                     'webcareproscan_ip_locked',
                     sprintf(
-                        /* translators: 1: IP address, 2: remaining minutes */
-                        __('<strong>Access Blocked:</strong> Too many failed login attempts from your IP (%1$s). You are temporarily locked out for security. Please try again in %2$d minute(s).', 'webcare-pro-security'),
-                        esc_html($ip),
+                        /* translators: %d: minutes until the next login attempt */
+                        __('Too many sign-in attempts for this account from your connection. Try again in %d minute(s).', 'webcare-pro-security'),
                         $remaining_mins
                     )
                 );
@@ -165,13 +159,7 @@ class LoginHardening {
 
         $ip = FirewallEngine::get_client_ip();
 
-        // Unverified Cloudflare edge peer IPs must NEVER trigger per-IP lockouts across unrelated visitors.
-        if (class_exists(ClientIpResolver::class) && ClientIpResolver::is_unverified_cloudflare_peer($ip)) {
-            if (!empty($settings['login_spray_defense_enabled'] ?? true) && trim($username) !== '') {
-                self::record_spray_correlation($ip, $username, $settings);
-            }
-            return;
-        }
+        $shared_peer = ClientIpResolver::is_shared_proxy_peer($ip);
 
         // Check if IP is whitelisted (whitelisted IPs bypass login brute force lockouts with telemetry)
         if (!empty($settings['waf_whitelisted_ips']) && FirewallEngine::is_ip_whitelisted($ip, $settings['waf_whitelisted_ips'])) {
@@ -245,13 +233,13 @@ class LoginHardening {
         }
 
         // Record global cross-IP authentication failure AFTER $reason_label is resolved
-        if (class_exists('\\WebCareProScanner\\Firewall\\DistributedVelocityShield')) {
+        if (!$shared_peer && class_exists('\\WebCareProScanner\\Firewall\\DistributedVelocityShield')) {
             \WebCareProScanner\Firewall\DistributedVelocityShield::record_auth_failure($ip, $username, $reason_label);
         }
 
         // Correlate per-IP unique usernames and cross-IP distributed spray targeting this username
         $spray_res = ['ip_pow' => false, 'net_pow' => false, 'username_pow' => false];
-        if (!empty($settings['login_spray_defense_enabled'] ?? true) && trim($username) !== '') {
+        if (!$shared_peer && !empty($settings['login_spray_defense_enabled'] ?? true) && trim($username) !== '') {
             $spray_res = self::record_spray_correlation($ip, $username, $settings);
         }
 
@@ -278,7 +266,7 @@ class LoginHardening {
         }
 
         if ($attempts >= $max_retries) {
-            // Store per-IP lockout in dedicated key with TTL AND bounded summary index
+            // Keep manual recovery available for this account and connection.
             $now = time();
             $lock_entry = [
                 'ip'          => $ip,
@@ -299,6 +287,11 @@ class LoginHardening {
 
             \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option(self::OPTION_LOCKOUTS, $lockouts, false);
             AdaptiveRateLimiter::delete_counter_atomic('login_fail', $scope);
+
+            // The scoped lock is already active. Do not attribute abuse to a shared proxy.
+            if ($shared_peer) {
+                return;
+            }
 
             // Log security incident to WAF Forensic incident log
             if (class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')) {
@@ -776,9 +769,8 @@ class LoginHardening {
             }
         }
 
-        $is_unverified_cf = class_exists(ClientIpResolver::class) && ClientIpResolver::is_unverified_cloudflare_peer($ip);
-        if ($is_unverified_cf) {
-            // Never accumulate shared CF POP IP or /64 spray buckets on unverified Cloudflare traffic.
+        if (ClientIpResolver::is_shared_proxy_peer($ip)) {
+            // Never accumulate IP or /64 spray buckets for a shared proxy.
             return ['ip_pow' => false, 'net_pow' => false, 'username_pow' => false];
         }
 
@@ -864,6 +856,9 @@ class LoginHardening {
         $user_hash = substr(hash_hmac('sha256', 'u:' . $norm_user, $hmac_key), 0, 20);
         if (is_array(get_transient(self::TRANSIENT_USER_POW_ACTIVE . $user_hash))) {
             return ['required' => true, 'scope' => 'username'];
+        }
+        if (ClientIpResolver::is_shared_proxy_peer($ip)) {
+            return ['required' => false, 'scope' => 'none'];
         }
 
         $ip_hash = substr(hash_hmac('sha256', 'ip:' . $ip, $hmac_key), 0, 16);

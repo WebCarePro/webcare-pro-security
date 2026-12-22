@@ -1583,7 +1583,8 @@ final class FirewallController extends AbstractApiController {
             $err_msg  = !empty($save_err['message'])
                 ? (string) $save_err['message']
                 : __('Failed to save firewall rule or persist webhook secret in SecretVault.', 'webcare-pro-security');
-            return new \WP_Error('firewall_rule_save_failed', $err_msg, ['status' => 500]);
+            $status = ($save_err['code'] ?? '') === 'proxy_proof_required' ? 400 : 500;
+            return new \WP_Error('firewall_rule_save_failed', $err_msg, ['status' => $status]);
         }
 
         $primary_key = (string) array_key_first($batch_rules);

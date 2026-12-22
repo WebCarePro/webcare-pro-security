@@ -181,6 +181,8 @@ export interface FirewallSettings {
   waf_cloudflare_origin_secret: string;
   has_cloudflare_origin_secret: boolean;
   trusted_proxy_ips: string;
+  trusted_proxy_header: 'disabled' | 'x_real_ip' | 'x_forwarded_for';
+  proxy_identity_state?: string;
   waf_nextgen_checkout_skimmer_enabled: boolean;
   waf_nextgen_modern_api_enabled: boolean;
 }

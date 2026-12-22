@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace WebCareProScanner\Firewall;
 
+use WebCareProScanner\Firewall\Core\ClientIpResolver;
 use WebCareProScanner\System\SettingsManager;
 use WebCareProScanner\System\WebCareActivityLogger;
 use WebCareProScanner\Notifications\NotificationDispatcher;
@@ -187,7 +188,7 @@ class DistributedVelocityShield {
         }
         $recorded_in_request[$dedup_key] = true;
 
-        if (self::is_exempt_ip($ip)) {
+        if (ClientIpResolver::is_shared_proxy_peer($ip) || self::is_exempt_ip($ip)) {
             return self::get_live_velocity();
         }
 
@@ -263,7 +264,7 @@ class DistributedVelocityShield {
         }
         $processed_attempts[$sig] = true;
 
-        if (self::is_exempt_ip($ip)) {
+        if (ClientIpResolver::is_shared_proxy_peer($ip) || self::is_exempt_ip($ip)) {
             return self::get_live_velocity();
         }
 
@@ -1452,17 +1453,17 @@ class DistributedVelocityShield {
      * @return bool
      */
     private static function is_exempt_ip(string $ip): bool {
-        // Local loopback
-        if ($ip === '127.0.0.1' || $ip === '::1') {
-            return true;
-        }
-
         // Authenticated admin bypass
         if (function_exists('current_user_can') && current_user_can('manage_options')) {
             return true;
         }
         if (class_exists(FirewallEngine::class) && FirewallEngine::is_authenticated_administrator()) {
             return true;
+        }
+
+        // A shared transport is neither a visitor identity nor an IP exemption.
+        if (ClientIpResolver::is_shared_proxy_peer($ip)) {
+            return false;
         }
 
         // WAF IP Whitelist

@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace WebCareProScanner\Firewall\Core;
 
+use WebCareProScanner\Contracts\EvaluatorFailurePolicy;
 use WebCareProScanner\Contracts\RequestContext;
 use WebCareProScanner\Contracts\RouteClass;
 use WebCareProScanner\Contracts\WafAction;
@@ -12,6 +13,7 @@ use WebCareProScanner\Core\CompiledStackManifest;
 use WebCareProScanner\Core\RouteClassifier;
 use WebCareProScanner\Firewall\FirewallEngine;
 use WebCareProScanner\Firewall\RescueAssistantManager;
+use WebCareProScanner\System\AuditLogger;
 use WebCareProScanner\System\SettingsManager;
 
 if (!defined('ABSPATH')) {
@@ -36,6 +38,46 @@ final class RequestPipeline {
      * Static re-entrancy guard to prevent recursive pipeline evaluation.
      */
     private static bool $is_processing = false;
+    private static bool $incomplete = false;
+    public const string OPTIONAL_FAILURE = 'webcareproscan_waf_optional_failure';
+    public const string REQUIRED_FAILURE = 'webcareproscan_waf_required_failure';
+
+    /** Only server configuration can provide an emergency runtime override. Preload is independent. */
+    public static function runtime_pause_constant(): string {
+        if (defined('WEBCAREPROSCAN_DISABLE_WAF') && WEBCAREPROSCAN_DISABLE_WAF) {
+            return 'WEBCAREPROSCAN_DISABLE_WAF';
+        }
+        return defined('WEBCAREPROSCAN_DISABLE_FIREWALL') && WEBCAREPROSCAN_DISABLE_FIREWALL
+            ? 'WEBCAREPROSCAN_DISABLE_FIREWALL'
+            : '';
+    }
+
+    /**
+     * Coalesce repeated faults into a short-lived warning. Never persist exception text,
+     * request data, paths or anonymous class names containing paths.
+     */
+    public static function report_optional_failure(string $class, bool $custom_rules = false): void {
+        self::$incomplete = true;
+        $key = $custom_rules ? 'webcareproscan_custom_rules_degraded' : self::OPTIONAL_FAILURE;
+        try {
+            if (get_transient($key) !== false) {
+                return;
+            }
+            $name = basename(str_replace('\\', '/', $class));
+            $details = [
+                'time'      => time(),
+                'evaluator' => !str_contains($class, "\0") && preg_match('/^[a-zA-Z0-9_]{1,80}$/D', $name) ? $name : 'extension',
+            ];
+            if ($custom_rules) {
+                $details['error'] = __('The custom rule check could not finish.', 'webcare-pro-security');
+            }
+            if (set_transient($key, $details, 15 * 60)) {
+                AuditLogger::log_operational($custom_rules ? 'custom_rules_evaluator_degraded' : 'waf_optional_check_incomplete', $details);
+            }
+        } catch (\Throwable) {
+            // Broken diagnostics must not prevent the remaining checks from running.
+        }
+    }
 
     /**
      * Optional test hook: captures terminal HTTP status code and throws RuntimeException instead of exit().
@@ -68,21 +110,8 @@ final class RequestPipeline {
             return;
         }
 
-        // Global disable / killswitch pre-checks: return immediately before pipeline evaluation
-        if ((defined('WEBCAREPROSCAN_DISABLE_WAF') && WEBCAREPROSCAN_DISABLE_WAF)
-            || (defined('WEBCAREPROSCAN_DISABLE_FIREWALL') && WEBCAREPROSCAN_DISABLE_FIREWALL)
-            || (defined('WEBCARE_CAF_DISABLE_PRELOAD') && WEBCARE_CAF_DISABLE_PRELOAD)
-        ) {
+        if (self::runtime_pause_constant() !== '') {
             return;
-        }
-
-        // Killswitch file presence in upload directory
-        $upload_dir = function_exists('wp_upload_dir') ? wp_upload_dir() : [];
-        if (!empty($upload_dir['basedir'])) {
-            $uploads_base = rtrim($upload_dir['basedir'], '/\\');
-            if (file_exists($uploads_base . '/webcare-pro-security/.killswitch') || file_exists($uploads_base . '/webcare-vault/.killswitch')) {
-                return;
-            }
         }
 
         // Skip CLI execution (unless running in synthetic test runner)
@@ -104,17 +133,15 @@ final class RequestPipeline {
             }
         }
 
-        // Settings check: global WAF enabled / disabled mode
-        if (class_exists(SettingsManager::class)) {
+        self::$is_processing = true;
+
+        try {
+            // Configuration and request context are required to run the core checks.
             $early_settings = SettingsManager::get_settings();
             if (empty($early_settings['waf_enabled']) || ($early_settings['waf_mode'] ?? 'enabled') === 'disabled') {
                 return;
             }
-        }
 
-        self::$is_processing = true;
-
-        try {
             // 0. Safe Mode check: if active, switch heuristic evaluators to observe-only
             $is_safe_mode = false;
             if (class_exists(RescueAssistantManager::class)) {
@@ -123,12 +150,17 @@ final class RequestPipeline {
             }
 
             // 1. Evaluate Always-On Core & Conditional Pipeline via RequestContext
-            if (class_exists(RequestContext::class) && class_exists(SettingsManager::class)) {
+            if (class_exists(RequestContext::class)) {
                 $ctx = RequestContext::from_globals();
                 \WebCareProScanner\Core\RuntimeConfigCache::prime_firewall_options($ctx->effectiveMethod, $ctx->ip);
                 $settings = SettingsManager::get_settings();
 
                 $verdict = self::evaluate_pipeline($ctx, $settings);
+                // An unavailable required check must reach the same recovery boundary as a thrown error,
+                // even in Safe Mode. A visitor must not be banned for a local configuration failure.
+                if ($verdict?->ruleId === 'WAF-REQUIRED-EVALUATOR-MISSING' && $verdict->statusCode === 503) {
+                    throw new \RuntimeException('Required firewall check unavailable.');
+                }
 
                 // 2. Pluggable Module SDK: If pipeline returned null, evaluate registered module extensions
                 if ($verdict === null && class_exists('\\WebCareProScanner\\Core\\ModuleRegistry')) {
@@ -138,7 +170,7 @@ final class RequestPipeline {
                 $action_val = $verdict !== null ? $verdict->get_action_value() : '';
 
                 if ($verdict !== null && $action_val === 'bypass') {
-                    // Authoritative pipeline bypass (killswitch, disabled mode, CLI, internal cron, admin allowlist)
+                    // Authoritative pipeline bypass (server configuration, disabled mode, CLI, internal cron).
                 } elseif ($verdict !== null && $action_val !== 'allow') {
                     // If Safe Mode is active, downgrade heuristic/conditional blocks to observe-only ('detected')
                     // while retaining zero-tolerance exploit blocks (RCE/SQLi/LFI/XXE/SSRF/Object Injection)
@@ -200,12 +232,14 @@ final class RequestPipeline {
                             FirewallEngine::log_incident($rule, 'detected');
                         }
                     }
-                } else {
+                } elseif (!self::$incomplete) {
                     // Clean request passed all firewall filters: profile route parameters
                     if (class_exists('\\WebCareProScanner\\Firewall\\LearningModeEngine')) {
                         \WebCareProScanner\Firewall\LearningModeEngine::profile_benign_request();
                     }
                 }
+            } else {
+                throw new \RuntimeException('Firewall request context unavailable.');
             }
         } catch (\Throwable $e) {
             // Fail-closed invariant with 4-tier exception classification:
@@ -220,17 +254,15 @@ final class RequestPipeline {
 
             // Log critical failure
             try {
-                if (class_exists(FirewallEngine::class)) {
+                if (get_transient(self::REQUIRED_FAILURE) === false && set_transient(self::REQUIRED_FAILURE, time(), 15 * 60)) {
                     FirewallEngine::log_incident([
                         'id'          => 'WAF-PIPELINE-EXCEPTION',
                         'name'        => 'Pipeline Exception Fail-Closed',
                         'category'    => 'System Integrity',
-                        'description' => 'Firewall pipeline caught unhandled exception: ' . $e->getMessage(),
+                        'description' => 'A required firewall check could not finish.',
                         'match_type'  => 'Exception Guard',
-                        'match_value' => $e->getCode(),
-                        'payload'     => $e->getFile() . ':' . $e->getLine(),
                         'status_code' => $is_rescue ? 200 : 503,
-                    ], 'blocked');
+                    ], $is_rescue ? 'detected' : 'blocked');
                 }
             } catch (\Throwable) {
                 // Tier 3: Telemetry/logging failures must never abort request execution
@@ -405,6 +437,7 @@ final class RequestPipeline {
      * @return WafVerdict|null First terminal verdict or null if passed.
      */
     public static function evaluate_pipeline(RequestContext $ctx, array $settings): ?WafVerdict {
+        self::$incomplete = false;
         $route_class = RouteClassifier::classify([
             'REQUEST_URI'    => $ctx->uri,
             'REQUEST_METHOD' => $ctx->method,
@@ -413,7 +446,13 @@ final class RequestPipeline {
         $route_evaluators = $manifest['routes'][$route_class->value] ?? self::MANDATORY_EVALUATORS;
         if (function_exists('apply_filters')) {
             $filtered_evals = apply_filters('webcareproscan_register_evaluators', $route_evaluators, $route_class, $ctx);
-            if (is_array($filtered_evals)) {
+            if (is_array($filtered_evals) && $filtered_evals !== $route_evaluators) {
+                foreach (array_diff($route_evaluators, $filtered_evals) as $removed) {
+                    $declared = $manifest['evaluators'][$removed] ?? [];
+                    if (!empty($declared['required']) || ($declared['failure_policy'] ?? '') === EvaluatorFailurePolicy::FailClosedRoute->value) {
+                        return self::missing_required_check();
+                    }
+                }
                 $route_evaluators = $filtered_evals;
             }
         }
@@ -421,67 +460,18 @@ final class RequestPipeline {
             do_action('webcareproscan_waf_before_evaluate', $ctx, $route_class);
         }
 
-        // Verify mandatory evaluators are present in runtime and in the active route stack
-        $is_admin_session = function_exists('current_user_can') && current_user_can('manage_options');
-        foreach (self::MANDATORY_EVALUATORS as $mand_class) {
-            if (!class_exists($mand_class)) {
-                if ($is_admin_session) {
-                    continue; // Never lock out authenticated administrators when a file is missing/quarantined
-                }
-                if (class_exists(FirewallEngine::class)) {
-                    FirewallEngine::log_incident([
-                        'id'          => 'WAF-REQUIRED-EVALUATOR-MISSING',
-                        'name'        => 'Required Evaluator Missing Fail-Closed',
-                        'category'    => 'System Integrity',
-                        'description' => sprintf('Mandatory firewall evaluator "%s" is unavailable in runtime; route failed closed.', $mand_class),
-                        'match_type'  => 'Missing Evaluator Guard',
-                        'match_value' => $mand_class,
-                        'payload'     => 'Route: ' . $route_class->value,
-                    ], 'blocked');
-                }
-                return new WafVerdict(
-                    'block',
-                    'WAF-REQUIRED-EVALUATOR-MISSING',
-                    sprintf('Mandatory firewall evaluator "%s" is unavailable in runtime.', $mand_class),
-                    [
-                        'category'    => 'System Integrity',
-                        'status_code' => 503,
-                    ]
-                );
+        // Runtime hooks may add checks but must preserve the mandatory core.
+        foreach (self::MANDATORY_EVALUATORS as $required) {
+            if (!is_array($route_evaluators) || !in_array($required, $route_evaluators, true) || !class_exists($required)) {
+                return self::missing_required_check();
             }
-            if (!is_array($route_evaluators) || !in_array($mand_class, $route_evaluators, true)) {
-                if (class_exists(FirewallEngine::class)) {
-                    FirewallEngine::log_incident([
-                        'id'          => 'WAF-REQUIRED-EVALUATOR-MISSING',
-                        'name'        => 'Required Evaluator Missing Fail-Closed',
-                        'category'    => 'System Integrity',
-                        'description' => sprintf('Mandatory firewall evaluator "%s" missing from route stack; route failed closed.', $mand_class),
-                        'match_type'  => 'Missing Evaluator Guard',
-                        'match_value' => $mand_class,
-                        'payload'     => 'Route: ' . $route_class->value,
-                    ], 'blocked');
-                }
-                return new WafVerdict(
-                    'block',
-                    'WAF-REQUIRED-EVALUATOR-MISSING',
-                    sprintf('Mandatory firewall evaluator "%s" missing from route stack; route failed closed.', $mand_class),
-                    [
-                        'category'    => 'System Integrity',
-                        'status_code' => 503,
-                    ]
-                );
-            }
-        }
-
-        if (empty($route_evaluators) || !is_array($route_evaluators)) {
-            return null;
         }
 
         $ecosystems = is_array($manifest['ecosystems'] ?? null) ? $manifest['ecosystems'] : [];
 
         foreach ($route_evaluators as $evaluator_class) {
             $meta = $manifest['evaluators'][$evaluator_class] ?? null;
-            $failure_policy = $meta['failure_policy'] ?? \WebCareProScanner\Contracts\EvaluatorFailurePolicy::DegradedLog->value;
+            $failure_policy = $meta['failure_policy'] ?? EvaluatorFailurePolicy::DegradedLog->value;
             $is_req = !empty($meta['required']) || in_array($evaluator_class, self::MANDATORY_EVALUATORS, true);
 
             // Dual-Axis Evaluator Selection:
@@ -513,41 +503,17 @@ final class RequestPipeline {
                 }
             }
 
-            if (!class_exists($evaluator_class) || !empty($meta['missing'])) {
-                if ($is_req || $failure_policy === \WebCareProScanner\Contracts\EvaluatorFailurePolicy::FailClosedRoute->value) {
-                    if (class_exists(FirewallEngine::class)) {
-                        FirewallEngine::log_incident([
-                            'id'          => 'WAF-REQUIRED-EVALUATOR-MISSING',
-                            'name'        => 'Required Evaluator Missing Fail-Closed',
-                            'category'    => 'System Integrity',
-                            'description' => sprintf('Required firewall evaluator "%s" is missing from runtime; route failed closed.', $evaluator_class),
-                            'match_type'  => 'Missing Evaluator Guard',
-                            'match_value' => $evaluator_class,
-                            'payload'     => 'Route: ' . $route_class->value,
-                        ], 'blocked');
-                    }
-                    return new WafVerdict(
-                        'block',
-                        'WAF-REQUIRED-EVALUATOR-MISSING',
-                        sprintf('Required firewall evaluator "%s" is missing from runtime.', $evaluator_class),
-                        [
-                            'category'    => 'System Integrity',
-                            'status_code' => 503,
-                        ]
-                    );
+            $fail_closed = $is_req || $failure_policy === EvaluatorFailurePolicy::FailClosedRoute->value;
+            try {
+                $available = empty($meta['missing']) && class_exists($evaluator_class);
+            } catch (\Throwable) {
+                $available = false;
+            }
+            if (!$available) {
+                if ($fail_closed) {
+                    return self::missing_required_check();
                 }
-                // Optional heuristic evaluator missing: record degraded log and continue safely
-                if (class_exists(FirewallEngine::class)) {
-                    FirewallEngine::log_incident([
-                        'id'          => 'WAF-EVALUATOR-DEGRADED',
-                        'name'        => 'Optional Evaluator Degraded',
-                        'category'    => 'System Integrity',
-                        'description' => sprintf('Optional evaluator class "%s" unavailable; degraded gracefully.', $evaluator_class),
-                        'match_type'  => 'Degraded Log',
-                        'match_value' => $evaluator_class,
-                        'payload'     => 'Route: ' . $route_class->value,
-                    ], 'detected');
-                }
+                self::report_optional_failure($evaluator_class);
                 continue;
             }
 
@@ -571,7 +537,10 @@ final class RequestPipeline {
             // Instantiate or call evaluator if it implements WafEvaluatorInterface
             if (is_subclass_of($evaluator_class, WafEvaluatorInterface::class)) {
                 try {
-                    $evaluator = is_object($evaluator_class) ? $evaluator_class : new $evaluator_class();
+                    $evaluator = new $evaluator_class();
+                    // A runtime registration can be stricter than the cached manifest.
+                    $fail_closed = $fail_closed || $evaluator->is_required()
+                        || $evaluator->get_failure_policy() === EvaluatorFailurePolicy::FailClosedRoute;
                     $verdict = $evaluator->evaluate_runtime_request($ctx);
                     if ($verdict instanceof WafVerdict && function_exists('apply_filters')) {
                         $filtered_verdict = apply_filters('webcareproscan_waf_verdict', $verdict, $ctx, $evaluator);
@@ -632,49 +601,25 @@ final class RequestPipeline {
                         }
                     }
                 } catch (\Throwable $eval_err) {
-                    // Check if evaluator failure occurred with active enforced custom rules
-                    if (str_contains($evaluator_class, 'CustomRules') || str_contains($evaluator_class, 'AlwaysOnCoreGuard') || str_contains($evaluator_class, 'ModularFirewall')) {
-                        if (class_exists('\\WebCareProScanner\\Firewall\\CustomRules\\ModularFirewallSynthesizer')
-                            && \WebCareProScanner\Firewall\CustomRules\ModularFirewallSynthesizer::has_active_blocking_rules()
-                        ) {
-                            try {
-                                if (class_exists('\\WebCareProScanner\\System\\AuditLogger')) {
-                                    \WebCareProScanner\System\AuditLogger::log_operational('custom_rules_evaluator_degraded', [
-                                        'evaluator' => $evaluator_class,
-                                        'error'     => $eval_err->getMessage(),
-                                        'file'      => $eval_err->getFile() . ':' . $eval_err->getLine(),
-                                    ]);
-                                }
-                            } catch (\Throwable $ignore) {}
-                            if (function_exists('set_transient')) {
-                                set_transient('webcareproscan_custom_rules_degraded', [
-                                    'time'      => time(),
-                                    'evaluator' => $evaluator_class,
-                                    'error'     => $eval_err->getMessage(),
-                                ], 15 * 60);
-                            }
-                        }
-                    }
-
-                    if ($is_req || $failure_policy === \WebCareProScanner\Contracts\EvaluatorFailurePolicy::FailClosedRoute->value) {
+                    if ($fail_closed) {
                         throw $eval_err;
                     }
-                    if (class_exists(FirewallEngine::class)) {
-                        FirewallEngine::log_incident([
-                            'id'          => 'WAF-EVALUATOR-ERROR',
-                            'name'        => 'Evaluator Runtime Degradation',
-                            'category'    => 'System Integrity',
-                            'description' => sprintf('Evaluator "%s" threw error: %s', $evaluator_class, $eval_err->getMessage()),
-                            'match_type'  => 'Degraded Log',
-                            'match_value' => $evaluator_class,
-                            'payload'     => $eval_err->getFile() . ':' . $eval_err->getLine(),
-                        ], 'detected');
-                    }
+                    self::report_optional_failure($evaluator_class);
                 }
+            } elseif ($fail_closed) {
+                return self::missing_required_check();
             }
         }
 
         return null;
+    }
+
+    private static function missing_required_check(): WafVerdict {
+        return WafVerdict::block(
+            'WAF-REQUIRED-EVALUATOR-MISSING',
+            'A required firewall check is unavailable.',
+            ['category' => 'System Integrity', 'status_code' => 503]
+        );
     }
 
     /**

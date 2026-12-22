@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Api;
 
 use WebCareProScanner\Auth\SessionSentinel;
@@ -22,6 +24,12 @@ if (!defined('ABSPATH')) {
  */
 class MCPAntiLockoutValidator {
 
+    private static string $rate_subject = 'mcp:static';
+
+    public static function rate_subject(): string {
+        return self::$rate_subject;
+    }
+
     /**
      * Verify an MCP Bearer request and all configured token restrictions.
      *
@@ -30,6 +38,7 @@ class MCPAntiLockoutValidator {
      * @return array{allowed:bool,reason:string}
      */
     public static function verify_mcp_bearer_request($request, string $client_ip): array {
+        self::$rate_subject = 'mcp:static';
         if (!($request instanceof \WP_REST_Request)) {
             return ['allowed' => false, 'reason' => 'invalid_request'];
         }
@@ -77,6 +86,11 @@ class MCPAntiLockoutValidator {
             return ['allowed' => false, 'reason' => 'invalid_cidr_configuration'];
         }
         if ($raw_cidrs !== '') {
+            if (!\WebCareProScanner\Firewall\Core\ClientIpResolver::is_client_identity_verified()
+                || $client_ip !== FirewallEngine::get_client_ip()
+            ) {
+                return ['allowed' => false, 'reason' => 'cidr_denied'];
+            }
             $trimmed_cidrs = trim($raw_cidrs);
             if ($trimmed_cidrs === '') {
                 // Explicitly configured non-empty setting consisting only of whitespace: fail closed
@@ -88,6 +102,9 @@ class MCPAntiLockoutValidator {
             }
         }
 
+        if ($auth_meta['auth_type'] === 'oauth') {
+            self::$rate_subject = 'oauth:' . $auth_meta['client_id'] . ':' . $auth_meta['user_id'];
+        }
         // Track and alert on first-seen or changed client IP for active MCP Bearer session
         $last_seen_ip = (string) get_option('webcareproscan_mcp_last_seen_ip', '');
         if ($last_seen_ip === '') {

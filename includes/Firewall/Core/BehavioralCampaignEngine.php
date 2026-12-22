@@ -60,7 +60,7 @@ final class BehavioralCampaignEngine {
      * @return array{escalate_ban: bool, distinct_targets_count: int, vectors_count: int, overflow_count: int, rule_id?: string}
      */
     public static function record_probe(string $ip, string $detector, string $target): array {
-        if (!filter_var($ip, FILTER_VALIDATE_IP)) {
+        if (!filter_var($ip, FILTER_VALIDATE_IP) || ClientIpResolver::is_shared_proxy_peer($ip)) {
             return [
                 'escalate_ban'           => false,
                 'distinct_targets_count' => 0,

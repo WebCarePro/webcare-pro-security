@@ -494,6 +494,7 @@ export const FirewallPage = ({
     waf_cloudflare_origin_secret: '',
     has_cloudflare_origin_secret: false,
     trusted_proxy_ips: '',
+    trusted_proxy_header: 'disabled',
     waf_nextgen_checkout_skimmer_enabled: true,
     waf_nextgen_modern_api_enabled: true,
   });
@@ -1844,6 +1845,8 @@ export const FirewallPage = ({
           waf_cloudflare_origin_secret: s.waf_cloudflare_origin_secret || '',
           has_cloudflare_origin_secret: Boolean(s.has_cloudflare_origin_secret || s.waf_cloudflare_origin_secret),
           trusted_proxy_ips: s.trusted_proxy_ips || '',
+          trusted_proxy_header: s.trusted_proxy_header || 'disabled',
+          proxy_identity_state: s.proxy_identity_state,
           waf_nextgen_checkout_skimmer_enabled: s.waf_nextgen_checkout_skimmer_enabled !== false,
           waf_nextgen_modern_api_enabled: s.waf_nextgen_modern_api_enabled !== false,
         };
@@ -2409,6 +2412,7 @@ export const FirewallPage = ({
           setWafSettings(prev => ({
             ...prev,
             ...updates,
+            proxy_identity_state: Object.hasOwn(updates, 'trusted_proxy_header') ? 'recheck' : prev.proxy_identity_state,
             waf_contact_support_url: res.settings.waf_contact_support_url ?? updates.waf_contact_support_url ?? prev.waf_contact_support_url,
             waf_cloudflare_proxy_trust_mode: res.settings.waf_cloudflare_proxy_trust_mode ?? updates.waf_cloudflare_proxy_trust_mode ?? prev.waf_cloudflare_proxy_trust_mode,
             waf_cloudflare_origin_secret: res.settings.waf_cloudflare_origin_secret !== undefined ? res.settings.waf_cloudflare_origin_secret : prev.waf_cloudflare_origin_secret,
@@ -4040,22 +4044,10 @@ export const FirewallPage = ({
 
           {/* Cloudflare Proxy Real-IP Restoration Notice */}
           {cfStatus?.configured && wafSettings.waf_cloudflare_proxy_trust_mode === 'disabled' && (
-            <div className="webcare-firewall-callout" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', padding: '14px 18px', borderLeft: '4px solid #d97706' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: '1 1 320px' }}>
-                <AlertTriangle size={18} color="#d97706" style={{ flexShrink: 0 }} />
-                <div style={{ fontSize: '12.5px', color: 'var(--webcare-text-primary, #0f172a)' }}>
-                  <strong>Cloudflare Proxy Trust Mode is disabled:</strong> Visitor logs and crawler checks may see shared Cloudflare edge IPs instead of each visitor&apos;s real <code>CF-Connecting-IP</code>.
-                </div>
-              </div>
-              <button
-                type="button"
-                className="webcare-btn webcare-btn-primary"
-                onClick={() => handleSaveSingleRule('waf_cloudflare_proxy_trust_mode', 'enabled')}
-                disabled={savingSingleRuleKey === 'waf_cloudflare_proxy_trust_mode'}
-                style={{ fontSize: '12.5px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-              >
-                {savingSingleRuleKey === 'waf_cloudflare_proxy_trust_mode' ? <Loader2 size={13} className="webcare-spin-icon" /> : <CheckCircle2 size={13} />}
-                <span>Enable Cloudflare Proxy Trust</span>
+            <div className="webcare-firewall-callout">
+              <p><strong>Cloudflare visitor addresses are off.</strong> Check how your host identifies visitors before enabling this option.</p>
+              <button type="button" className="webcare-btn webcare-btn-secondary" onClick={() => handleSwitchTab('rules')}>
+                Review proxy settings
               </button>
             </div>
           )}

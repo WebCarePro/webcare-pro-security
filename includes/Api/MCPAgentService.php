@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Api;
 
 use WebCareProScanner\Integrity\BehavioralBaselineEngine;
@@ -1585,7 +1587,13 @@ class MCPAgentService {
 
         // 1. Sliding-window rate limit check
         $rate_limit = (int) SettingsManager::get('mcp_rate_limit_per_min', 60);
-        if (!self::check_rate_limit($client_ip, $rate_limit)) {
+        $rate_subject = $client_ip;
+        if (\WebCareProScanner\Firewall\Core\ClientIpResolver::is_shared_proxy_peer($client_ip)) {
+            // Use the authenticated WordPress account or MCP credential, never an edge IP.
+            $user_id = get_current_user_id();
+            $rate_subject = $user_id > 0 ? 'user:' . $user_id : MCPAntiLockoutValidator::rate_subject();
+        }
+        if (!self::check_rate_limit($rate_subject, $rate_limit)) {
             $duration_ms = round((microtime(true) - $start_time) * 1000, 2);
             self::log_audit_event([
                 'id'          => uniqid('mcp_', true),

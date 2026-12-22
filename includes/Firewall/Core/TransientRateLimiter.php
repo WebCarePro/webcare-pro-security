@@ -188,6 +188,9 @@ final class TransientRateLimiter {
      * @return array{strike: int, max_strikes: int, is_terminal_ban: bool, remaining_strikes: int}
      */
     public static function get_warning_strike(string $ip, int $max_strikes = 4): array {
+        if (ClientIpResolver::is_shared_proxy_peer($ip)) {
+            return ['strike' => 0, 'max_strikes' => $max_strikes, 'is_terminal_ban' => false, 'remaining_strikes' => $max_strikes];
+        }
         $ip_hash = md5($ip);
         $data    = FastLocalStore::get('warning_strike', $ip_hash, null);
         $count   = (is_array($data) && !empty($data['count'])) ? (int) $data['count'] : 0;
@@ -210,6 +213,9 @@ final class TransientRateLimiter {
      * @return array{strike: int, max_strikes: int, is_terminal_ban: bool, remaining_strikes: int}
      */
     public static function record_warning_strike(string $ip, int $max_strikes = 4, int $window_seconds = 900): array {
+        if (ClientIpResolver::is_shared_proxy_peer($ip)) {
+            return self::get_warning_strike($ip, $max_strikes);
+        }
         $key = 'warning_strike:' . md5($ip);
         $res = self::check_rate_limit($key, $max_strikes, $window_seconds);
         $count = (int) ($res['current'] ?? 0);

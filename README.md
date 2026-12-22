@@ -29,6 +29,10 @@ WebCare Pro helps WordPress owners investigate suspicious changes, protect sign-
 
 Use **Search tools** or press **Ctrl+K** or **⌘K** to find a tool. In Simple view, common tasks appear first. Choose **Browse all** to filter tools by page. On smaller screens, open **Menu** to see all seven pages and change views. The developer view includes Deep Diagnostics and Encryption Keys. An advanced link can be opened without permanently changing your preferred view.
 
+## Visitor addresses and firewall recovery
+
+Under **Firewall → Rules & Presets**, leave proxy trust off if the host already restores visitor addresses. For Cloudflare, configure an origin secret or pin a dedicated client certificate. For another proxy, enter its address and select the header only after confirming how the proxy writes it. Refresh the page and check **Settings → Site Doctor**. See the [setup and recovery notes](features.md).
+
 ## Data and recovery
 
 Strict Local Mode is on by default. The `WEBCAREPROSCAN_STRICT_LOCAL_ONLY` lock keeps it on. Optional services require separate permissions. Review the [service disclosures](readme.txt) before enabling one. Revoking a permission stops future permitted use of that channel. Providers control copies they already received.

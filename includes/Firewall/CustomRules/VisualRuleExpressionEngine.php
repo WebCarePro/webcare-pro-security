@@ -1578,10 +1578,7 @@ class VisualRuleExpressionEngine {
         $has_geo          = false;
         $has_admin_guard  = false;
         $touches_wp_admin = false;
-        $remote_peer      = isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '';
-        $is_cf_peer       = class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')
-            && \WebCareProScanner\Firewall\FirewallEngine::is_cloudflare_ip($remote_peer);
-        $cf_proxied       = $is_cf_peer && (!empty($_SERVER['HTTP_CF_RAY']) || !empty($_SERVER['HTTP_CF_CONNECTING_IP']));
+        $cf_proxied = \WebCareProScanner\Firewall\Core\ClientIpResolver::is_trusted_cloudflare_request();
 
         foreach ($conditions as $grp) {
             foreach (($grp['rules'] ?? []) as $r) {

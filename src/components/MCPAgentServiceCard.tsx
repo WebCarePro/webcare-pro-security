@@ -32,6 +32,8 @@ import {
 
 interface MCPAgentServiceCardProps {
   settings: any;
+  savedEnabled: boolean;
+  readOnly: boolean;
   onUpdateSetting: (key: string, value: any) => void;
   apiRequest: (options: any) => Promise<any>;
 }
@@ -55,6 +57,8 @@ const formatUnixTime = (ts: any): string => {
 
 export const MCPAgentServiceCard = ({
   settings,
+  savedEnabled,
+  readOnly,
   onUpdateSetting,
   apiRequest,
 }: MCPAgentServiceCardProps) => {
@@ -66,6 +70,9 @@ export const MCPAgentServiceCard = ({
   const [testResult, setTestResult] = useState<any>(null);
   const [activeClientTab, setActiveClientTab] = useState<'gemini' | 'claude' | 'antigravity' | 'cursor' | 'curl'>('gemini');
   const [oauthInfo, setOauthInfo] = useState<any>(null);
+  const [pairingUntil, setPairingUntil] = useState(0);
+  const [pairingBusy, setPairingBusy] = useState(false);
+  const [pairingError, setPairingError] = useState('');
   const [showOauthSecret, setShowOauthSecret] = useState<boolean>(false);
   const [revealedOauthSecret, setRevealedOauthSecret] = useState<string>('');
   const [rotatingOauth, setRotatingOauth] = useState<boolean>(false);
@@ -208,9 +215,37 @@ export const MCPAgentServiceCard = ({
       });
       if (res?.success) {
         setOauthInfo(res);
+        setPairingUntil(res.dcr_pairing?.remaining_seconds > 0 ? Date.now() + res.dcr_pairing.remaining_seconds * 1000 : 0);
       }
     } catch (err) {
       console.error('Failed to fetch MCP OAuth credentials:', err);
+    }
+  };
+
+  useEffect(() => {
+    if (!pairingUntil) return;
+    const timer = window.setTimeout(() => setPairingUntil(0), Math.max(0, pairingUntil - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [pairingUntil]);
+
+  const changePairing = async () => {
+    const opening = !pairingUntil;
+    setPairingBusy(true);
+    setPairingError('');
+    try {
+      const result = await apiRequest({
+        path: '/webcare-pro-security/v1/mcp/oauth/dcr-pairing',
+        method: 'POST',
+        data: { action: opening ? 'open' : 'close', duration_seconds: 900 },
+      });
+      if (!result?.success || result.dcr_open !== opening || (opening && !(result.remaining_seconds > 0))) {
+        throw new Error();
+      }
+      setPairingUntil(opening ? Date.now() + result.remaining_seconds * 1000 : 0);
+    } catch {
+      setPairingError('Could not confirm pairing. Refresh to check the current status.');
+    } finally {
+      setPairingBusy(false);
     }
   };
 
@@ -365,7 +400,7 @@ export const MCPAgentServiceCard = ({
         method: 'POST',
       });
       if (res?.success) {
-        setOauthInfo(res);
+        setOauthInfo((previous: any) => ({ ...res, dcr_pairing: previous?.dcr_pairing }));
         if (res.client_secret) {
           setRevealedOauthSecret(res.client_secret);
           setShowOauthSecret(true);
@@ -678,10 +713,8 @@ export const MCPAgentServiceCard = ({
   const geminiDevModeSnippet = `# Option A (Recommended): Gemini Apps Developer Mode (gemini.google.com/devmode)
 # 1. MCP Server URL (Streamable HTTP + OAuth 2.1 DCR):
 ${mcpRpcUrl}
-#    Leave Client ID / Client Secret empty for automatic Dynamic Client Registration (PKCE S256).
-#    If prompted in Additional settings -> Show more, use the WebCare OAuth 2.1 credentials:
-#    Client ID:     ${oauthClientId}
-#    Client Secret: ${showOauthSecret && revealedOauthSecret ? revealedOauthSecret : '<CLICK_REVEAL_IN_OAUTH_PANEL>'}
+# 2. Open pairing in WebCare Pro, then leave Client ID and Client Secret empty.
+# 3. Review the app and callback address before approving. Close pairing when done.
 
 # Option B: Gemini CLI (Static Bearer Token)
 gemini mcp add webcare-pro-security "${mcpRpcUrl}" \\
@@ -712,6 +745,30 @@ gemini mcp add webcare-pro-security "${mcpRpcUrl}" \\
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+      <div className="webcare-c1-card" style={{ display: 'grid', gap: '10px' }}>
+        <label>
+          <input type="checkbox" disabled={readOnly} checked={Boolean(settings?.mcp_enabled)}
+            onChange={event => onUpdateSetting('mcp_enabled', event.target.checked)} />
+          <strong> Allow MCP connections</strong>
+        </label>
+        <span>Connected apps can use the tools you allow. Save any changes before pairing a new app.</span>
+        {savedEnabled && oauthInfo && (
+          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+            <span role="status">
+              {oauthInfo.dcr_pairing?.dcr_permanently_enabled ? 'App registration is always open.'
+                : pairingUntil ? `Pairing is open until ${new Date(pairingUntil).toLocaleTimeString()}.` : 'Pairing is closed.'}
+            </span>
+            {!oauthInfo.dcr_pairing?.dcr_permanently_enabled && (
+              <button type="button" className="webcare-c1-action-btn" onClick={changePairing}
+                disabled={readOnly || pairingBusy || (!settings?.mcp_enabled && !pairingUntil)}>
+                {pairingBusy ? 'Checking…' : pairingUntil ? 'Close pairing' : 'Open pairing for 15 minutes'}
+              </button>
+            )}
+            <span>Pairing lets apps register a callback address. Only approve a connection you started.</span>
+            {pairingError && <span role="alert">{pairingError}</span>}
+          </div>
+        )}
+      </div>
       {/* Handshake Toast */}
       {testResult && (
         <div

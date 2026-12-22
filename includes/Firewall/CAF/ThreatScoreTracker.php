@@ -98,7 +98,7 @@ class ThreatScoreTracker {
         if (empty($ip) || $ip === '127.0.0.1' || $ip === '::1') {
             return ['score' => 0.0, 'action' => 'allow', 'escalated' => false];
         }
-        if (class_exists(ClientIpResolver::class) && ClientIpResolver::is_unverified_cloudflare_peer($ip)) {
+        if (class_exists(ClientIpResolver::class) && ClientIpResolver::is_shared_proxy_peer($ip)) {
             return ['score' => 0.0, 'action' => 'allow', 'escalated' => false];
         }
 
@@ -230,6 +230,10 @@ class ThreatScoreTracker {
     public static function get_current_score_with_status(string $ip): array {
         if (empty($ip) || $ip === '127.0.0.1' || $ip === '::1') {
             return ['available' => true, 'score' => 0.0, 'reason' => 'loopback'];
+        }
+
+        if (ClientIpResolver::is_shared_proxy_peer($ip)) {
+            return ['available' => true, 'score' => 0.0, 'reason' => 'shared_proxy'];
         }
 
         // Whitelisted IPs and active shoppers always return 0.0 effective score

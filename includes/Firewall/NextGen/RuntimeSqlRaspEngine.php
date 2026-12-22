@@ -4142,9 +4142,9 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                 $settings = class_exists('\\WebCareProScanner\\System\\SettingsManager')
                     ? \WebCareProScanner\System\SettingsManager::get_settings()
                     : [];
-                $is_unverified_cf = class_exists('\\WebCareProScanner\\Firewall\\Core\\ClientIpResolver')
-                    && \WebCareProScanner\Firewall\Core\ClientIpResolver::is_unverified_cloudflare_peer($ip);
-                if (!empty($settings['waf_nextgen_sql_rasp_auto_ban']) && !$is_unverified_cf && !FirewallEngine::is_server_origin_or_loopback($ip)) {
+                $shared_peer = class_exists('\\WebCareProScanner\\Firewall\\Core\\ClientIpResolver')
+                    && \WebCareProScanner\Firewall\Core\ClientIpResolver::is_shared_proxy_peer($ip);
+                if (!empty($settings['waf_nextgen_sql_rasp_auto_ban']) && !$shared_peer && !FirewallEngine::is_server_origin_or_loopback($ip)) {
                     $confirmed_anomalies = [
                         'TIME_BLIND_SQL_FUNCTION',
                         'STACKED_QUERY_ATTEMPT',

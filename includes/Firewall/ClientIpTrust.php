@@ -140,36 +140,42 @@ final class ClientIpTrust {
         return hash_equals($expectedSecret, $incomingSecret);
     }
 
-    /**
-     * Determine whether TLS Authenticated Origin Pulls (mTLS) succeeded at the web server layer.
-     *
-     * @param array<string, mixed>|null $server
-     */
-    public static function hasVerifiedMtls(?array $server = null): bool {
-        $srv = $server ?? $_SERVER;
-        return isset($srv['SSL_CLIENT_VERIFY'])
-            && is_string($srv['SSL_CLIENT_VERIFY'])
-            && strtoupper(trim($srv['SSL_CLIENT_VERIFY'])) === 'SUCCESS';
+    /** SHA-256 of a dedicated zone/hostname client certificate, set by the host. */
+    public static function certificatePin(): string {
+        $pin = defined('WEBCAREPROSCAN_CF_MTLS_SHA256') ? WEBCAREPROSCAN_CF_MTLS_SHA256 : '';
+        return is_string($pin) && preg_match('/^[a-f0-9]{64}$/iD', $pin) === 1 ? strtolower($pin) : '';
     }
 
-    /**
-     * Return true only when the current request traversed Cloudflare Edge AND presented
-     * cryptographic Origin Lock proof (configured X-WebCare-Origin-Secret or mTLS).
-     */
-    public static function isVerifiedOriginLockRequest(?array $server = null): bool {
-        $contract = ClientIpResolver::get_trust_contract();
-        if (($contract['proxy_trust_state'] ?? '') !== 'trusted_cf') {
+    /** @param array<string,mixed>|null $server */
+    public static function hasVerifiedMtls(?array $server = null): bool {
+        $srv = $server ?? $_SERVER;
+        $pin = self::certificatePin();
+        $cert = $srv['SSL_CLIENT_CERT'] ?? '';
+        if ($pin === '' || ($srv['SSL_CLIENT_VERIFY'] ?? '') !== 'SUCCESS'
+            || !is_string($cert) || $cert === '' || strlen($cert) > 16384
+        ) {
             return false;
         }
+        $fingerprint = openssl_x509_fingerprint($cert, 'sha256');
+        return is_string($fingerprint) && hash_equals($pin, $fingerprint);
+    }
 
-        $settings = class_exists(SettingsManager::class) ? SettingsManager::get_settings() : [];
-        $secret   = trim((string) ($settings['waf_cloudflare_origin_secret'] ?? ''));
-
-        if ($secret !== '' && self::verifyOriginSecret($secret, $server)) {
-            return true;
+    /** Check the connection after verifying the immediate Cloudflare peer. A set secret is mandatory.
+     * @param array<string,mixed> $settings
+     * @param array<string,mixed>|null $server
+     */
+    public static function hasOriginProof(array $settings, ?array $server = null): bool {
+        $secret = $settings['waf_cloudflare_origin_secret'] ?? '';
+        if (!is_string($secret)) {
+            return false;
         }
+        return $secret !== '' ? self::verifyOriginSecret($secret, $server) : self::hasVerifiedMtls($server);
+    }
 
-        return self::hasVerifiedMtls($server);
+    /** @param array<string,mixed>|null $server */
+    public static function isVerifiedOriginLockRequest(?array $server = null): bool {
+        return ClientIpResolver::is_trusted_cloudflare_request()
+            && ($server === null || self::hasOriginProof(SettingsManager::get_settings(), $server));
     }
 
     public static function resolveClientIp(): string {

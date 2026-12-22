@@ -23,7 +23,7 @@ final class PreloadPolicy {
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Local, bounded launcher fingerprint.
         $source = @file_get_contents($path, false, null, 0, 131073);
         return is_string($source) && strlen($source) <= 131072
-            && hash_equals('57ce80c1c1abbbf3453b08c5b8b455e61e2adc750f0b4344c28a42ce59635610', hash('sha256', str_replace("\r\n", "\n", $source)));
+            && hash_equals('ee8f0862e11183a9b5cec26223719ba574e5199e2d6cc577549af0c7c31e1c41', hash('sha256', str_replace("\r\n", "\n", $source)));
     }
 
     /** This pause is independent of the host's emergency .killswitch file. */

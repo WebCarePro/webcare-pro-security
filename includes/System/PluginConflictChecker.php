@@ -151,7 +151,8 @@ final readonly class PluginConflictChecker {
         $cf_headers_seen = !empty($_SERVER['HTTP_CF_CONNECTING_IP']) || !empty($_SERVER['HTTP_CF_RAY']);
         $cf_connected    = !empty($settings['cloudflare_enabled']);
         $cf_trust_mode   = (string) ($settings['waf_cloudflare_proxy_trust_mode'] ?? 'disabled');
-        if (($cf_headers_seen || $cf_connected) && $cf_trust_mode === 'disabled') {
+        if (($cf_headers_seen || $cf_connected) && ($cf_trust_mode === 'disabled'
+            || ($cf_headers_seen && !\WebCareProScanner\Firewall\Core\ClientIpResolver::is_trusted_cloudflare_request()))) {
             $conflicts[] = [
                 'id'                 => 'env_cloudflare_proxy_trust_disabled',
                 'severity'           => 'attention',
@@ -160,15 +161,11 @@ final readonly class PluginConflictChecker {
                 'category'           => __('Cloudflare Real Visitor IP', 'webcare-pro-security'),
                 'plain_title'        => __('Check how WordPress identifies visitors', 'webcare-pro-security'),
                 'extended_details'   => $cf_connected
-                    ? __('Cloudflare is enabled in WebCare Pro. Proxy trust is off. Shared addresses can affect rate limits.', 'webcare-pro-security')
+                    ? __('Cloudflare is connected, but visitor identity has not been verified on this request. Shared addresses cannot grant access.', 'webcare-pro-security')
                     : __('This request included a Cloudflare header. A header alone cannot identify a verified proxy.', 'webcare-pro-security'),
                 'recommended_action' => __('Verify the proxy path with your host before changing how visitor addresses are read.', 'webcare-pro-security'),
                 'target_page'        => 'webcare-pro-firewall',
                 'target_tab'         => 'rules',
-                ...($cf_connected ? [
-                    'fix_action' => 'enable_cloudflare_proxy_trust',
-                    'fix_label'  => __('Review verified proxy trust', 'webcare-pro-security'),
-                ] : []),
             ];
         }
 
@@ -253,7 +250,6 @@ final readonly class PluginConflictChecker {
         }
 
         $patch = match ($action) {
-            'enable_cloudflare_proxy_trust' => ['waf_cloudflare_proxy_trust_mode' => 'enabled'],
             'disable_webcare_2fa'           => ['auth_2fa_enabled' => false],
             default                         => null,
         };
@@ -284,10 +280,6 @@ final readonly class PluginConflictChecker {
                     ? (string) $err['message']
                     : __('Failed to persist compatibility setting.', 'webcare-pro-security'),
             ];
-        }
-
-        if ($action === 'enable_cloudflare_proxy_trust' && class_exists(MicroWafCompiler::class)) {
-            MicroWafCompiler::refresh_if_installed();
         }
 
         SettingsManager::reset_settings_cache();

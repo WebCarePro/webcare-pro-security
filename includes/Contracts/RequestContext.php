@@ -283,8 +283,8 @@ class RequestContext {
         }
         $ctx->connectingPeerIp = $remote_peer;
 
-        $is_cf_peer      = class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')
-            && \WebCareProScanner\Firewall\FirewallEngine::is_cloudflare_ip($remote_peer);
+        $is_cf_peer = class_exists(\WebCareProScanner\Firewall\Core\ClientIpResolver::class)
+            && \WebCareProScanner\Firewall\Core\ClientIpResolver::is_trusted_cloudflare_request();
         $ctx->country    = $is_cf_peer && isset($_SERVER['HTTP_CF_IPCOUNTRY']) ? strtoupper(sanitize_text_field(wp_unslash($_SERVER['HTTP_CF_IPCOUNTRY']))) : '';
         $raw_asn         = $is_cf_peer && isset($_SERVER['HTTP_CF_IPASN']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_CF_IPASN'])) : '';
         $ctx->asn        = $raw_asn !== '' ? ltrim(strtoupper($raw_asn), 'AS') : '';

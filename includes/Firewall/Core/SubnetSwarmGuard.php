@@ -188,10 +188,11 @@ final class SubnetSwarmGuard {
 
     /** Charge a shared allowance only after the narrower scope admits the request. */
     private static function exceeded_crawler_limit(string $ip, string $family): string {
-        if (self::increment_rolling_counter('crawler_ip', $ip) > 10) {
+        $shared_peer = ClientIpResolver::is_shared_proxy_peer($ip);
+        if (!$shared_peer && self::increment_rolling_counter('crawler_ip', $ip) > 10) {
             return 'address';
         }
-        if (self::increment_rolling_counter('crawler_subnet', self::get_subnet_prefix($ip)) > 60) {
+        if (!$shared_peer && self::increment_rolling_counter('crawler_subnet', self::get_subnet_prefix($ip)) > 60) {
             return 'subnet';
         }
         if (self::increment_rolling_counter('crawler_family', $family) > 150) {
@@ -209,6 +210,9 @@ final class SubnetSwarmGuard {
      * @return array{ip_hits: int, subnet_hits: int}
      */
     public static function record_recon_probe(string $ip, string $target_type = 'recon'): array {
+        if (ClientIpResolver::is_shared_proxy_peer($ip)) {
+            return ['ip_hits' => 0, 'subnet_hits' => 0];
+        }
         $ip_hits = self::increment_rolling_counter('recon_ip', $ip, 60);
         $subnet = self::get_subnet_prefix($ip);
         $subnet_hits = self::increment_rolling_counter('recon_subnet', $subnet, 60);

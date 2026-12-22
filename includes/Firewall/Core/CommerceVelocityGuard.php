@@ -38,8 +38,8 @@ class CommerceVelocityGuard {
     ];
 
     /**
-     * Resolve an isolated velocity tracking identity that never collapses unrelated visitors onto an
-     * unverified Cloudflare Anycast edge IP.
+     * Resolve an isolated velocity tracking identity that never collapses unrelated visitors onto a
+     * shared proxy address.
      *
      * @return array{raw_ip: string, scope_key: string, display_id: string, is_unverified_cf: bool, can_enforce: bool}
      */
@@ -55,7 +55,7 @@ class CommerceVelocityGuard {
             ];
         }
 
-        $is_unverified_cf = ClientIpResolver::is_unverified_cloudflare_peer($raw_ip)
+        $is_unverified_cf = ClientIpResolver::is_shared_proxy_peer($raw_ip)
             || ($override_ip !== '' && ClientIpResolver::is_cloudflare_ip($raw_ip));
 
         if ($is_unverified_cf) {
@@ -64,7 +64,7 @@ class CommerceVelocityGuard {
                 return [
                     'raw_ip'           => $raw_ip,
                     'scope_key'        => '',
-                    'display_id'       => 'cf-unverified',
+                    'display_id'       => 'unverified proxy',
                     'is_unverified_cf' => true,
                     'can_enforce'      => false,
                 ];
@@ -73,7 +73,7 @@ class CommerceVelocityGuard {
             return [
                 'raw_ip'           => $raw_ip,
                 'scope_key'        => 'cf_unv:' . $shopper_id,
-                'display_id'       => 'Cloudflare (verified shopper)',
+                'display_id'       => 'Shared proxy (verified shopper)',
                 'is_unverified_cf' => true,
                 'can_enforce'      => true,
             ];
@@ -724,7 +724,7 @@ class CommerceVelocityGuard {
         // verified account here. The quantity cap below also applies to new visitors.
         $cart_key = CommerceSessionGuard::cart_addition_key();
         $ip = ClientIpResolver::get_client_ip();
-        $allowlisted = $ip !== '' && !ClientIpResolver::is_unverified_cloudflare_peer($ip)
+        $allowlisted = $ip !== '' && !ClientIpResolver::is_shared_proxy_peer($ip)
             && FirewallEngine::is_ip_whitelisted($ip);
         if ($cart_key !== '' && !$allowlisted) {
             $rate_limit = min(60, max(1, (int) ($settings['waf_woo_add_to_cart_rate_limit'] ?? 15)));
@@ -966,7 +966,7 @@ class CommerceVelocityGuard {
         }
 
         $client_ip = ClientIpResolver::get_client_ip();
-        if (ClientIpResolver::is_unverified_cloudflare_peer($client_ip)) {
+        if (ClientIpResolver::is_shared_proxy_peer($client_ip)) {
             return;
         }
 

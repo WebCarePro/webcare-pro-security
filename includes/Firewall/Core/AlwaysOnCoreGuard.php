@@ -71,20 +71,8 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
 
     public function evaluate_runtime_request(RequestContext $ctx): ?WafVerdict {
         // 1. Fail-Safe & Environment Pre-Check
-        if ((defined('WEBCAREPROSCAN_DISABLE_WAF') && WEBCAREPROSCAN_DISABLE_WAF)
-            || (defined('WEBCAREPROSCAN_DISABLE_FIREWALL') && WEBCAREPROSCAN_DISABLE_FIREWALL)
-            || (defined('WEBCARE_CAF_DISABLE_PRELOAD') && WEBCARE_CAF_DISABLE_PRELOAD)
-        ) {
-            return WafVerdict::bypass('WAF-BYPASS-CONST', 'Firewall bypassed via disable constant.');
-        }
-
-        // CAF Killswitch check
-        $upload_dir = function_exists('wp_upload_dir') ? wp_upload_dir() : [];
-        if (!empty($upload_dir['basedir'])) {
-            $uploads_base = rtrim($upload_dir['basedir'], '/\\');
-            if (file_exists($uploads_base . '/webcare-pro-security/.killswitch') || file_exists($uploads_base . '/webcare-vault/.killswitch')) {
-                return WafVerdict::bypass('WAF-BYPASS-KILLSWITCH', 'Firewall paused via emergency killswitch file.');
-            }
+        if (RequestPipeline::runtime_pause_constant() !== '') {
+            return WafVerdict::bypass('WAF-BYPASS-CONST', 'Firewall paused by server configuration.');
         }
 
         // Skip CLI execution (unless running in synthetic test runner)
@@ -121,7 +109,8 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
         }
 
         // Temporary 15-minute customer unblock pass (exempts IP blocklist & rate-limit blocks only)
-        $is_temp_unblocked = (bool) get_transient('webcareproscan_temp_allow_' . md5($client_ip));
+        $shared_peer = ClientIpResolver::is_shared_proxy_peer($client_ip);
+        $is_temp_unblocked = !$shared_peer && (bool) get_transient('webcareproscan_temp_allow_' . md5($client_ip));
 
         // URL allowlists / support URL safe-pass / targeted allowlist rules
         $url_whitelisted = false;
@@ -149,7 +138,7 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
         }
 
         // Fast-path: Check custom user IP blocklist
-        $automatic_block = BlocklistRepository::get_automatic_block($client_ip);
+        $automatic_block = $shared_peer ? null : BlocklistRepository::get_automatic_block($client_ip);
         if (!empty($settings['waf_blocked_ips']) || $automatic_block !== null) {
             $matching_entry = BlocklistRepository::get_matching_blocked_entry($client_ip, (string) ($settings['waf_blocked_ips'] ?? ''))
                 ?? ($automatic_block !== null ? $client_ip : null);
@@ -253,27 +242,15 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
         if (class_exists(ModularFirewallSynthesizer::class)) {
             try {
                 $modular_violation = ModularFirewallSynthesizer::evaluate_runtime_modular_rules();
-            } catch (\Throwable $synth_err) {
+            } catch (\Throwable) {
                 $modular_violation = null;
-                // If Custom Rules evaluator throws an exception while at least one active enforced blocking custom rule exists,
-                // record an explicit operational degradation signal.
-                if (ModularFirewallSynthesizer::has_active_blocking_rules()) {
-                    try {
-                        if (class_exists('\\WebCareProScanner\\System\\AuditLogger')) {
-                            \WebCareProScanner\System\AuditLogger::log_operational('custom_rules_evaluator_degraded', [
-                                'error' => $synth_err->getMessage(),
-                                'file'  => $synth_err->getFile() . ':' . $synth_err->getLine(),
-                            ]);
-                        }
-                    } catch (\Throwable $ignore) {
-                    }
-                    if (function_exists('set_transient')) {
-                        set_transient('webcareproscan_custom_rules_degraded', [
-                            'time'  => time(),
-                            'error' => $synth_err->getMessage(),
-                        ], 15 * 60);
-                    }
+                try {
+                    $blocking_rules = ModularFirewallSynthesizer::has_active_blocking_rules();
+                } catch (\Throwable) {
+                    // The same storage problem can prevent checking which rules were active.
+                    $blocking_rules = true;
                 }
+                RequestPipeline::report_optional_failure(ModularFirewallSynthesizer::class, $blocking_rules);
             }
             if ($modular_violation !== null) {
                 $mod_action = (string) ($modular_violation['action_type'] ?? '');
@@ -719,9 +696,8 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
         }
 
         // 6. 404 Lockout, Threat Intel Blacklist & Verified Virtual Patches
-        $is_unverified_cf = class_exists(ClientIpResolver::class) && ClientIpResolver::is_unverified_cloudflare_peer($client_ip);
         $lockout_data     = false;
-        if (!$is_unverified_cf) {
+        if (!$shared_peer) {
             if (class_exists(AdaptiveRateLimiter::class)) {
                 $atomic_404_lock = AdaptiveRateLimiter::peek_atomic_ticket('rl_404_lock', $client_ip);
                 if (is_array($atomic_404_lock)) {
@@ -751,7 +727,7 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
         }
 
         // Check Cloud Threat Intelligence Botnet / Malicious IP Blacklist (Degrades safely on external network/API failure)
-        if (!empty($settings['threat_intel_enabled']) && !empty($settings['threat_intel_block_blacklisted_ips'])) {
+        if (!$shared_peer && !empty($settings['threat_intel_enabled']) && !empty($settings['threat_intel_block_blacklisted_ips'])) {
             try {
                 if (class_exists(ThreatIntelService::class) && ThreatIntelService::is_ip_blacklisted($client_ip)) {
                     return new WafVerdict(
@@ -764,18 +740,8 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
                         ]
                     );
                 }
-            } catch (\Throwable $ti_err) {
-                if (class_exists(FirewallEngine::class)) {
-                    FirewallEngine::log_incident([
-                        'id'          => 'WAF-THREAT-INTEL-DEGRADED',
-                        'name'        => 'Threat Intel Lookup Degraded',
-                        'category'    => 'System Integrity',
-                        'description' => 'Optional Threat Intelligence lookup failed; degraded safely without aborting request: ' . $ti_err->getMessage(),
-                        'match_type'  => 'Degraded Log',
-                        'match_value' => $client_ip,
-                        'payload'     => $ti_err->getFile() . ':' . $ti_err->getLine(),
-                    ], 'detected');
-                }
+            } catch (\Throwable) {
+                RequestPipeline::report_optional_failure(ThreatIntelService::class);
             }
         }
 

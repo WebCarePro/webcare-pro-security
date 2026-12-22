@@ -2131,7 +2131,7 @@ class AffiliateSecurityEngine {
      * @param int $max_distinct
      */
     public static function track_referral_enumeration_all(string $client_ip, array $found_params, int $max_distinct = 8): bool {
-        if ($client_ip === '' || $client_ip === '127.0.0.1' || $client_ip === '::1') {
+        if ($client_ip === '' || $client_ip === '127.0.0.1' || $client_ip === '::1' || ClientIpResolver::is_shared_proxy_peer($client_ip)) {
             return false;
         }
 

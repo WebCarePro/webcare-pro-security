@@ -10,11 +10,6 @@ const changes = {
     title: __('Turn off two-factor sign-in in WebCare Pro?', 'webcare-pro-security'),
     impact: __('This removes the WebCare Pro second-factor requirement. Verify that another method and recovery access work in a separate session first. Keep this session open. You can turn it back on under Login.', 'webcare-pro-security'),
   },
-  enable_cloudflare_proxy_trust: {
-    key: 'waf_cloudflare_proxy_trust_mode', before: 'disabled', after: 'enabled',
-    title: __('Use visitor addresses from verified Cloudflare peers?', 'webcare-pro-security'),
-    impact: __('This changes local visitor identification and rate limits. Confirm your proxy configuration with your host first. You can turn off proxy trust under Firewall. No Cloudflare rules will change.', 'webcare-pro-security'),
-  },
 } as const;
 type Action = keyof typeof changes;
 interface Item {
@@ -158,9 +153,9 @@ export function PluginConflictCheckerCard({ apiRequest, commit, locked, revision
     </>}
     <ConfirmDialog isOpen={!!review} isLoading={busy} variant="warning" onClose={() => setReview(null)} onConfirm={apply}
       title={!review ? '' : review.undo ? __('Restore the previous WebCare Pro setting?', 'webcare-pro-security') : changes[review.action].title}
-      message={!review ? '' : review.undo ? (review.action === 'disable_webcare_2fa'
+      message={!review ? '' : review.undo
         ? __('Turn WebCare Pro two-factor sign-in back on. Keep a separate session open while testing access.', 'webcare-pro-security')
-        : __('Turn verified proxy trust off. This may affect visitor identification and rate limits.', 'webcare-pro-security')) : changes[review.action].impact}
+        : changes[review.action].impact}
       cancelLabel={__('Keep current settings', 'webcare-pro-security')}
       confirmLabel={review?.undo ? __('Restore setting', 'webcare-pro-security') : __('Change WebCare Pro only', 'webcare-pro-security')}/>
   </section>;

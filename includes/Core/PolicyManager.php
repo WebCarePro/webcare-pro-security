@@ -120,6 +120,8 @@ final class PolicyManager {
         'waf_whitelisted_urls',
         'waf_targeted_allowlist_rules',
         'waf_trusted_proxies',
+        'trusted_proxy_ips',
+        'trusted_proxy_header',
         'waf_cloudflare_proxy_trust_mode',
         'waf_cloudflare_origin_secret',
         'waf_rewrite_server_remote_addr',

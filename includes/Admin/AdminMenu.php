@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace WebCareProScanner\Admin;
 
+use WebCareProScanner\Firewall\Core\RequestPipeline;
+
 if (!defined('ABSPATH')) {
     exit;
 }
@@ -15,6 +17,7 @@ class AdminMenu {
         add_filter('plugin_action_links_' . plugin_basename(WEBCAREPROSCAN_FILE), [__CLASS__, 'add_plugin_action_links']);
         add_action('admin_enqueue_scripts', [__CLASS__, 'enqueue_brand_styles']);
         add_action('admin_notices', [__CLASS__, 'render_user_recovery_notice']);
+        add_action('admin_notices', [__CLASS__, 'render_firewall_coverage_notice']);
         add_action('admin_notices', [__CLASS__, 'render_manifest_staleness_notice']);
         add_action('admin_post_webcareproscan_recompile_manifests', [__CLASS__, 'handle_recompile_manifests_action']);
         add_action('admin_init', [__CLASS__, 'handle_wizard_activation_redirect']);
@@ -132,6 +135,39 @@ class AdminMenu {
 
     public static function render_app_container() {
         echo '<div class="wrap"><div id="webcare-scanner-root" class="webcare-scanner-root"></div></div>';
+    }
+
+    /** Explain a pause or a recent loss of coverage without publishing internal error details. */
+    public static function render_firewall_coverage_notice(): void {
+        if (!current_user_can('manage_options')) {
+            return;
+        }
+        $screen = function_exists('get_current_screen') ? get_current_screen() : null;
+        if ($screen && $screen->id !== 'dashboard' && !str_contains($screen->id, 'webcare-pro-')) {
+            return;
+        }
+
+        $override = RequestPipeline::runtime_pause_constant();
+        if ($override !== '') {
+            $message = sprintf(
+                /* translators: %s: Name of a server-side firewall pause constant. */
+                __('The WordPress firewall is paused by server configuration. To resume, ask your host to remove %s from wp-config.php and reload this page.', 'webcare-pro-security'),
+                $override
+            );
+        } elseif (get_transient(RequestPipeline::REQUIRED_FAILURE)) {
+            $message = __('A required firewall check could not finish in the last 15 minutes. Some visits may have been interrupted. Check the site diagnostics before retrying.', 'webcare-pro-security');
+        } elseif (get_transient(RequestPipeline::OPTIONAL_FAILURE) || get_transient('webcareproscan_custom_rules_degraded')) {
+            $message = __('An optional firewall check could not finish in the last 15 minutes. Other checks continued. Review the site diagnostics if this warning persists.', 'webcare-pro-security');
+        } else {
+            return;
+        }
+        echo '<div class="notice notice-warning"><p><strong>' . esc_html__('WebCare Pro Security & Firewall', 'webcare-pro-security') . '</strong> ';
+        echo esc_html($message);
+        if ($override === '') {
+            echo ' <a href="' . esc_url(admin_url('admin.php?page=webcare-pro-settings&tab=troubleshooter')) . '">'
+                . esc_html__('Open Site Doctor', 'webcare-pro-security') . '</a>';
+        }
+        echo '</p></div>';
     }
 
     public static function enqueue_assets($hook) {

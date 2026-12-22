@@ -28,3 +28,7 @@ Reload the pool safely. Check a guest page, sign-in, the administrator dashboard
 The advisor's pause control affects early filtering only. For independent recovery, create an empty `.killswitch` beside the policy. A marker beside a shared launcher pauses every site using that copy. Remove the host marker only after verifying recovery. Missing, oversized, unreadable or invalid policies skip early filtering. Normal requests continue to the configured previous script and the application.
 
 Remove the policy from WordPress or deactivate the plugin to stop early filtering. If storage is read-only or the file has changed, have the host disable the launcher and inspect the file. A stale directive still needs a readable launcher. Restore the previous server configuration first, reload the pool, allow any PHP configuration cache to expire and test a fresh request before removing the host copy. WordPress never deletes this host-managed script.
+
+## Visitor verification
+
+Install the launcher from the same revision as the plugin and recompile the signed policy after changing proxy settings or the site certificate pin. For Cloudflare, the server must supply the expected origin secret or verify a dedicated client certificate and export the validated leaf certificate and verification status to PHP. The signed policy carries the configured certificate fingerprint. For other trusted proxies, confirm the header contract under Firewall → Rules & Presets. The optional preload pause remains separate from the runtime firewall configuration.
