@@ -511,31 +511,7 @@ class VisualRuleExpressionEngine {
      * Exact IPv4 & IPv6 CIDR matcher via inet_pton bitmasks.
      */
     public static function ip_matches_cidr(string $ip, string $cidr): bool {
-        $cidr = trim($cidr);
-        if (strpos($cidr, '/') === false) {
-            return strtolower(trim($ip)) === strtolower($cidr);
-        }
-        [$subnet, $bits_raw] = explode('/', $cidr, 2);
-        $ip_bin     = @inet_pton(trim($ip));
-        $subnet_bin = @inet_pton(trim($subnet));
-        if ($ip_bin === false || $subnet_bin === false || strlen($ip_bin) !== strlen($subnet_bin)) {
-            return false;
-        }
-        $max_bits = strlen($ip_bin) * 8;
-        $bits     = max(0, min($max_bits, intval($bits_raw)));
-        $full     = intdiv($bits, 8);
-        $rem      = $bits % 8;
-
-        if ($full > 0 && substr($ip_bin, 0, $full) !== substr($subnet_bin, 0, $full)) {
-            return false;
-        }
-        if ($rem > 0) {
-            $mask = (~((1 << (8 - $rem)) - 1)) & 0xFF;
-            if ((ord($ip_bin[$full]) & $mask) !== (ord($subnet_bin[$full]) & $mask)) {
-                return false;
-            }
-        }
-        return true;
+        return ClientIpResolver::ip_in_range($ip, $cidr);
     }
 
     /**

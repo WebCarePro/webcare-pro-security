@@ -237,30 +237,31 @@ if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
             $signatures  = $policy['signatures'];
 
             // 1. Resolve real client IP (Cloudflare Edge + custom trusted proxy CIDRs)
-            $webcare_match_ip_list = static function (string $target_ip, array $rules): bool {
-                $target_ip = trim($target_ip);
-                if (stripos($target_ip, '::ffff:') === 0) {
-                    $mapped = substr($target_ip, 7);
-                    if (filter_var($mapped, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-                        $target_ip = $mapped;
-                    }
+            $canonical_address = static function (string $address): string {
+                if (!filter_var($address, FILTER_VALIDATE_IP)) {
+                    return '';
                 }
-                if ($target_ip === '' || empty($rules) || !filter_var($target_ip, FILTER_VALIDATE_IP)) {
+                $packed = inet_pton($address);
+                if ($packed === false) {
+                    return '';
+                }
+                if (str_starts_with($packed, str_repeat("\0", 10) . "\xff\xff")) {
+                    $packed = substr($packed, 12);
+                }
+                return (string) inet_ntop($packed);
+            };
+            $webcare_match_ip_list = static function (string $target_ip, array $rules) use ($canonical_address): bool {
+                $target_ip = $canonical_address(trim($target_ip));
+                if ($target_ip === '' || empty($rules)) {
                     return false;
                 }
-                $ip_bin = @inet_pton($target_ip);
+                $ip_bin = inet_pton($target_ip);
                 foreach ($rules as $rule) {
                     $rule = trim($rule);
-                    if (stripos($rule, '::ffff:') === 0) {
-                        $mapped_r = substr($rule, 7);
-                        if (filter_var($mapped_r, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-                            $rule = $mapped_r;
+                    if (!str_contains($rule, '/')) {
+                        if ($target_ip === $canonical_address($rule)) {
+                            return true;
                         }
-                    }
-                    if ($target_ip === $rule) {
-                        return true;
-                    }
-                    if (strpos($rule, '/') === false || $ip_bin === false) {
                         continue;
                     }
                     list($subnet, $mask_raw) = explode('/', $rule, 2);
@@ -272,7 +273,7 @@ if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
                         }
                     }
                     $sub_bin = @inet_pton($subnet);
-                    if ($sub_bin === false || strlen($ip_bin) !== strlen($sub_bin) || !ctype_digit((string) $mask_raw)) {
+                    if ($ip_bin === false || $sub_bin === false || strlen($ip_bin) !== strlen($sub_bin) || !ctype_digit((string) $mask_raw)) {
                         continue;
                     }
                     $bits = (int) $mask_raw;
@@ -294,14 +295,7 @@ if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
                 return false;
             };
             $raw_peer = $_SERVER['REMOTE_ADDR'] ?? '';
-            $raw_peer = is_string($raw_peer) && strlen($raw_peer) <= 64 && filter_var($raw_peer, FILTER_VALIDATE_IP)
-                ? (string) inet_ntop((string) inet_pton($raw_peer)) : '';
-            if (stripos($raw_peer, '::ffff:') === 0) {
-                $mapped_v4 = substr($raw_peer, 7);
-                if (filter_var($mapped_v4, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-                    $raw_peer = $mapped_v4;
-                }
-            }
+            $raw_peer = is_string($raw_peer) && strlen($raw_peer) <= 64 ? $canonical_address($raw_peer) : '';
             if ($raw_peer === '0.0.0.0' || $raw_peer === '::') {
                 $raw_peer = '';
             }
@@ -313,14 +307,8 @@ if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
             $pre_cf_trusted = false;
             $cf_selected = $is_cf_ip && in_array($cf_trust_mode, ['enabled', 'auto_detected'], true);
             if ($cf_selected && $cf_secret_hmac !== '') {
-                $pre_in_secret = '';
-                foreach (['HTTP_X_WEBCARE_ORIGIN_SECRET', 'HTTP_X_ORIGIN_SECRET', 'HTTP_CF_ORIGIN_SECRET'] as $pre_sk) {
-                    if (isset($_SERVER[$pre_sk]) && is_string($_SERVER[$pre_sk]) && $_SERVER[$pre_sk] !== '') {
-                        $pre_in_secret = $_SERVER[$pre_sk];
-                        break;
-                    }
-                }
-                $pre_s_len = strlen($pre_in_secret);
+                $pre_in_secret = $_SERVER['HTTP_X_WEBCARE_ORIGIN_SECRET'] ?? '';
+                $pre_s_len = is_string($pre_in_secret) ? strlen($pre_in_secret) : 0;
                 $pre_cf_trusted = $pre_s_len > 0 && $pre_s_len <= 512 && !preg_match('/[\x00-\x1F\x7F]/', $pre_in_secret)
                     && hash_equals($cf_secret_hmac, hash_hmac('sha256', $pre_in_secret, $policy['auth_key']));
             } elseif ($cf_selected && !empty($policy['cf_mtls_sha256']) && ($_SERVER['SSL_CLIENT_VERIFY'] ?? '') === 'SUCCESS') {
@@ -330,18 +318,11 @@ if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
                     $pre_cf_trusted = is_string($fingerprint) && hash_equals($policy['cf_mtls_sha256'], $fingerprint);
                 }
             }
-            $visitor_address = static function (mixed $raw): string {
+            $visitor_address = static function (mixed $raw) use ($canonical_address): string {
                 if (!is_string($raw) || strlen($raw) > 64 || preg_match('/[\x00-\x1F\x7F]/', $raw)) {
                     return '';
                 }
-                $value = trim($raw);
-                if (stripos($value, '::ffff:') === 0 && filter_var(substr($value, 7), FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-                    $value = substr($value, 7);
-                }
-                if (!filter_var($value, FILTER_VALIDATE_IP)) {
-                    return '';
-                }
-                $value = (string) inet_ntop((string) inet_pton($value));
+                $value = $canonical_address(trim($raw));
                 return $value === '::1' || $value === '::' || $value === '0.0.0.0' || str_starts_with($value, '127.') ? '' : $value;
             };
             $pre_cf_verified = false;
@@ -354,21 +335,30 @@ if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
                 }
             } elseif (!$is_cf_ip && ($is_custom_proxy || $is_local_proxy)) {
                 $source = $policy['proxy_header'] ?? 'disabled';
-                $chain = $_SERVER['HTTP_X_FORWARDED_FOR'] ?? '';
-                $candidates = [];
-                if ($source === 'x_real_ip') {
-                    $candidates = [$_SERVER['HTTP_X_REAL_IP'] ?? ''];
-                } elseif ($source === 'x_forwarded_for' && is_string($chain) && strlen($chain) <= 2048 && preg_match('/^[0-9a-fA-F:., ]+$/D', $chain) === 1 && substr_count($chain, ',') < 32) {
-                    $candidates = array_reverse(explode(',', $chain));
-                }
-                foreach ($candidates as $candidate) {
-                    $cand = $visitor_address($candidate);
+                // Match ClientIpResolver. Only complete hops on the trusted side count.
+                $header = match ($source) {
+                    'x_real_ip'       => $_SERVER['HTTP_X_REAL_IP'] ?? '',
+                    'x_forwarded_for' => $_SERVER['HTTP_X_FORWARDED_FOR'] ?? '',
+                    default           => '',
+                };
+                $truncated = is_string($header) && strlen($header) > 2048;
+                $tail = is_string($header) ? substr($header, -2048) : '';
+                for ($hop = 0; $hop < 32; ++$hop) {
+                    $comma = $source === 'x_forwarded_for' ? strrpos($tail, ',') : false;
+                    if ($comma === false && $truncated) {
+                        break;
+                    }
+                    $cand = $visitor_address($comma === false ? $tail : substr($tail, $comma + 1));
                     if ($cand === '' || $webcare_match_ip_list($cand, $cf_cidrs)) {
                         break;
                     }
                     if ($webcare_match_ip_list($cand, $trusted_proxies)
                         || (defined('WEBCARE_TRUST_LOCAL_PROXY') && WEBCARE_TRUST_LOCAL_PROXY
                             && !filter_var($cand, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE))) {
+                        if ($comma === false) {
+                            break;
+                        }
+                        $tail = substr($tail, 0, $comma);
                         continue;
                     }
                     $ip = $resolved_proxy_client = $cand;
@@ -508,19 +498,10 @@ if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
             $uri = isset($_SERVER['REQUEST_URI']) ? (string) $_SERVER['REQUEST_URI'] : '';
             $query = isset($_SERVER['QUERY_STRING']) ? (string) $_SERVER['QUERY_STRING'] : '';
             $mod_raw_method = isset($_SERVER['REQUEST_METHOD']) ? strtoupper(trim((string) $_SERVER['REQUEST_METHOD'])) : 'GET';
-            $mod_override_raw = '';
-            foreach (['HTTP_X_HTTP_METHOD_OVERRIDE', 'HTTP_X_METHOD_OVERRIDE', 'HTTP_X_HTTP_METHOD'] as $ov_hdr) {
-                if (!empty($_SERVER[$ov_hdr]) && is_string($_SERVER[$ov_hdr])) {
-                    $mod_override_raw = strtoupper(trim((string) $_SERVER[$ov_hdr]));
-                    break;
-                }
-            }
-            if ($mod_override_raw === '' && isset($_GET['_method']) && is_string($_GET['_method'])) {
-                $mod_override_raw = strtoupper(trim((string) $_GET['_method']));
-            }
-            if ($mod_override_raw === '' && isset($_POST['_method']) && is_string($_POST['_method'])) {
-                $mod_override_raw = strtoupper(trim((string) $_POST['_method']));
-            }
+            // Match WordPress REST method precedence and the runtime request context.
+            $mod_override = $_GET['_method'] ?? $_SERVER['HTTP_X_HTTP_METHOD_OVERRIDE']
+                ?? $_SERVER['HTTP_X_METHOD_OVERRIDE'] ?? $_SERVER['HTTP_X_HTTP_METHOD'] ?? $_POST['_method'] ?? '';
+            $mod_override_raw = is_string($mod_override) ? strtoupper(trim($mod_override)) : '';
             $mod_valid_verbs = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'TRACE', 'TRACK', 'CONNECT', 'DEBUG'];
             $mod_req_method = ($mod_override_raw !== '' && in_array($mod_override_raw, $mod_valid_verbs, true)) ? $mod_override_raw : $mod_raw_method;
             $request_path_candidates = [];
@@ -693,37 +674,6 @@ if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
                     }
                     return false;
                 };
-                $vis_cidr_fn = static function(string $cip, string $cidr): bool {
-                    $cip = trim($cip);
-                    if (stripos($cip, '::ffff:') === 0) {
-                        $m_c = substr($cip, 7);
-                        if (filter_var($m_c, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) { $cip = $m_c; }
-                    }
-                    $cidr = trim($cidr);
-                    if (strpos($cidr, '/') === false) {
-                        if (stripos($cidr, '::ffff:') === 0) {
-                            $m_sub = substr($cidr, 7);
-                            if (filter_var($m_sub, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) { $cidr = $m_sub; }
-                        }
-                        return strtolower($cip) === strtolower($cidr);
-                    }
-                    [$sub, $bits_raw] = explode('/', $cidr, 2);
-                    if (!ctype_digit((string) $bits_raw)) { return false; }
-                    $sub = trim($sub);
-                    if (stripos($sub, '::ffff:') === 0) {
-                        $m_sub2 = substr($sub, 7);
-                        if (filter_var($m_sub2, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) { $sub = $m_sub2; }
-                    }
-                    $ib = @inet_pton($cip); $sb = @inet_pton($sub);
-                    if ($ib === false || $sb === false || strlen($ib) !== strlen($sb)) return false;
-                    $b = (int) $bits_raw;
-                    $max_b = strlen($ib) * 8;
-                    if ($b < 0 || $b > $max_b) return false;
-                    $f = intdiv($b, 8); $r = $b % 8;
-                    if ($f > 0 && substr($ib, 0, $f) !== substr($sb, 0, $f)) return false;
-                    if ($r > 0) { $m = (~((1 << (8 - $r)) - 1)) & 0xFF; if ((ord($ib[$f]) & $m) !== (ord($sb[$f]) & $m)) return false; }
-                    return true;
-                };
                 // Rule-Precedence Model (Block-overrides-Allow):
                 // Partition rules so explicit administrator Block rules execute ahead of Allow rules,
                 // ensuring Allow rules can never suppress or bypass subsequent Block rules.
@@ -772,7 +722,7 @@ if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
                                 foreach ($vis_exts as $ve) { if ($vis_match_op($ve, $vo, $vw)) { $vc_ok = true; break; } }
                             } elseif ($vf === 'ip.src') {
                                 if ($vo === 'eq' || $vo === 'ne') { $vc_ok = ($vo === 'eq') ? (strtolower($ip) === strtolower(trim($vw))) : (strtolower($ip) !== strtolower(trim($vw))); }
-                                else { $cs = array_filter(preg_split('/[\s,{}]+/', $vw, -1, PREG_SPLIT_NO_EMPTY) ?: []); $in_c = false; foreach ($cs as $ci) { if ($vis_cidr_fn($ip, $ci)) { $in_c = true; break; } } $vc_ok = ($vo === 'not_in_cidr') ? !$in_c : $in_c; }
+                                else { $cs = array_filter(preg_split('/[\s,{}]+/', $vw, -1, PREG_SPLIT_NO_EMPTY) ?: []); $in_c = false; foreach ($cs as $ci) { if ($webcare_match_ip_list($ip, [$ci])) { $in_c = true; break; } } $vc_ok = ($vo === 'not_in_cidr') ? !$in_c : $in_c; }
                             } elseif ($vf === 'http.request.method') {
                                 if ($v_action === 'allow') {
                                     $vc_ok = ($mod_raw_method === $mod_req_method) && $vis_match_op($mod_raw_method, $vo, $vw);

@@ -93,13 +93,7 @@ class ClientIpResolver {
         }
         $raw = class_exists(FirewallEngine::class, false) ? FirewallEngine::$connecting_peer_ip : null;
         $raw ??= self::server_literal('REMOTE_ADDR', 64);
-        if (!is_string($raw) || !filter_var($raw, FILTER_VALIDATE_IP)) {
-            return self::$connecting_peer_ip = '';
-        }
-        $ip = (string) inet_ntop((string) inet_pton($raw));
-        if (str_starts_with($ip, '::ffff:') && filter_var(substr($ip, 7), FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-            $ip = substr($ip, 7);
-        }
+        $ip = is_string($raw) ? self::canonical_address($raw) : '';
         return self::$connecting_peer_ip = in_array($ip, ['0.0.0.0', '::'], true) ? '' : $ip;
     }
 
@@ -291,20 +285,7 @@ class ClientIpResolver {
         if ($source === 'x_real_ip') {
             $resolved_ip = self::forwarded_address(self::server_literal('HTTP_X_REAL_IP', 64));
         } elseif ($source === 'x_forwarded_for') {
-            $chain = self::server_literal('HTTP_X_FORWARDED_FOR', 2048);
-            if ($chain !== '' && substr_count($chain, ',') < 32) {
-                foreach (array_reverse(explode(',', $chain)) as $value) {
-                    $candidate = self::forwarded_address($value);
-                    // Never skip a malformed boundary or infer Cloudflare proof from a proxy list.
-                    if ($candidate === '' || self::is_cloudflare_ip($candidate)) {
-                        break;
-                    }
-                    if (!self::is_trusted_proxy($candidate)) {
-                        $resolved_ip = $candidate;
-                        break;
-                    }
-                }
-            }
+            $resolved_ip = self::forwarded_for_client();
         }
         if ($resolved_ip === '' || self::is_trusted_proxy($resolved_ip)) {
             self::$proxy_trust_state = 'unconfigured_proxy';
@@ -314,6 +295,39 @@ class ClientIpResolver {
         self::$proxy_trust_state = 'trusted_proxy';
         self::$verified_client_ip = $resolved_ip;
         return self::$real_ip = $resolved_ip;
+    }
+
+    /**
+     * A configured proxy must replace the chain or append the connecting peer.
+     * Only complete hops on the trusted side of the visitor boundary matter.
+     * Keep the byte and hop limits aligned with the standalone host launcher.
+     */
+    private static function forwarded_for_client(): string {
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized,WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- Bound the raw suffix first. Only literal validated IPs can cross this boundary.
+        $header = $_SERVER['HTTP_X_FORWARDED_FOR'] ?? '';
+        if (!is_string($header)) {
+            return '';
+        }
+        $truncated = strlen($header) > 2048;
+        $tail = substr($header, -2048);
+        for ($hop = 0; $hop < 32; ++$hop) {
+            $comma = strrpos($tail, ',');
+            if ($comma === false && $truncated) {
+                return ''; // The leftmost retained token may be an address fragment.
+            }
+            $candidate = self::forwarded_address($comma === false ? $tail : substr($tail, $comma + 1));
+            if ($candidate === '' || self::is_cloudflare_ip($candidate)) {
+                return '';
+            }
+            if (!self::is_trusted_proxy($candidate)) {
+                return $candidate;
+            }
+            if ($comma === false) {
+                break;
+            }
+            $tail = substr($tail, 0, $comma);
+        }
+        return '';
     }
 
     /** Accept only the literal address grammar. Lossy text sanitization could change a boundary. */
@@ -331,14 +345,7 @@ class ClientIpResolver {
         if (!is_string($raw) || strlen($raw) > 64 || preg_match('/[\x00-\x1F\x7F]/', $raw)) {
             return '';
         }
-        $ip = trim($raw);
-        if (stripos($ip, '::ffff:') === 0 && filter_var(substr($ip, 7), FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-            $ip = substr($ip, 7);
-        }
-        if (!filter_var($ip, FILTER_VALIDATE_IP)) {
-            return '';
-        }
-        $ip = (string) inet_ntop((string) inet_pton($ip));
+        $ip = self::canonical_address(trim($raw));
         return $ip === '::1' || $ip === '::' || $ip === '0.0.0.0' || str_starts_with($ip, '127.') ? '' : $ip;
     }
 
@@ -739,6 +746,21 @@ class ClientIpResolver {
             && !self::has_proxy_forwarding_headers();
     }
 
+    /** One validated form for exact addresses, including IPv4-mapped IPv6. Invalid input has no identity. */
+    public static function canonical_address(string $ip): string {
+        if (!filter_var($ip, FILTER_VALIDATE_IP)) {
+            return '';
+        }
+        $packed = inet_pton($ip);
+        if ($packed === false) {
+            return '';
+        }
+        if (str_starts_with($packed, str_repeat("\0", 10) . "\xff\xff")) {
+            $packed = substr($packed, 12);
+        }
+        return (string) inet_ntop($packed);
+    }
+
     /**
      * Check if an IP address falls within a given CIDR subnet or matches a single IP.
      * Supports both IPv4 and IPv6 CIDR notations.
@@ -751,22 +773,17 @@ class ClientIpResolver {
         $ip = trim($ip);
         $range = trim($range);
 
+        if (!str_contains($range, '/')) {
+            $literal = self::canonical_address($range);
+            return $literal !== '' && self::canonical_address($ip) === $literal;
+        }
+
         // Normalize IPv4-mapped IPv6 address (::ffff:x.x.x.x)
         if (stripos($ip, '::ffff:') === 0) {
             $mapped_v4 = substr($ip, 7);
             if (filter_var($mapped_v4, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
                 $ip = $mapped_v4;
             }
-        }
-
-        if (!str_contains($range, '/')) {
-            if (stripos($range, '::ffff:') === 0) {
-                $mapped_r = substr($range, 7);
-                if (filter_var($mapped_r, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-                    $range = $mapped_r;
-                }
-            }
-            return $ip === $range;
         }
 
         $parts = explode('/', $range, 2);

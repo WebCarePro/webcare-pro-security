@@ -5,6 +5,7 @@ namespace WebCareProScanner\Identity;
 
 use WebCareProScanner\System\SettingsManager;
 use WebCareProScanner\System\AuditLogger;
+use WebCareProScanner\Firewall\Core\ClientIpResolver;
 use WebCareProScanner\Firewall\FirewallEngine;
 use WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine;
 
@@ -217,8 +218,8 @@ class SessionForensicsEngine {
     /**
      * Inspect active session on authenticated requests to detect User-Agent hijacking.
      */
-    public static function inspect_active_session() {
-        if (!is_user_logged_in()) {
+    public static function inspect_active_session(): void {
+        if (wp_doing_cron() || (defined('DOING_CRON') && DOING_CRON) || (defined('WP_CLI') && WP_CLI) || !is_user_logged_in()) {
             return;
         }
 
@@ -240,75 +241,69 @@ class SessionForensicsEngine {
         }
 
         $settings = self::get_settings();
+        if (empty($settings['enabled'])) {
+            return;
+        }
         $client_ip = self::get_client_ip();
         $user_agent = isset($_SERVER['HTTP_USER_AGENT']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_USER_AGENT'])) : 'Unknown';
 
-        // Skip during automated background, queue, cron, or internal loopback requests
-        if (wp_doing_cron() || (defined('DOING_CRON') && DOING_CRON)) {
-            return;
+        // Only a direct local worker may use a background hint. Keep the browser fingerprint intact.
+        if (ClientIpResolver::is_server_origin_or_loopback($client_ip)) {
+            // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only classification of a verified local request.
+            $action = isset($_REQUEST['action']) && is_string($_REQUEST['action']) ? sanitize_key(wp_unslash($_REQUEST['action'])) : '';
+            if (str_contains($action, 'queue_runner') || $user_agent === '' || $user_agent === 'Unknown'
+                || str_starts_with($user_agent, 'WordPress/') || str_starts_with($user_agent, 'WEBCARE-')) {
+                return;
+            }
         }
 
         // Check for User-Agent mismatch (token theft / replay across different browsers)
         if (!empty($settings['detect_ua_hijack'])) {
-            // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Low-level session forensic telemetry inspection hook before authentication actions
-            $req_action = isset($_REQUEST['action']) ? sanitize_key(wp_unslash($_REQUEST['action'])) : '';
+            $recorded_family = $fingerprints[$token_key]['ua_family'] ?? '';
+            $current_family  = self::normalize_ua_family($user_agent);
 
-            // Ignore background loopback, CLI, queue runners, or non-browser agents
-            $is_background = (
-                wp_doing_cron() ||
-                (defined('DOING_CRON') && DOING_CRON) ||
-                (defined('WP_CLI') && WP_CLI) ||
-                (strpos($req_action, 'queue_runner') !== false) ||
-                empty($user_agent) ||
-                $user_agent === 'Unknown' ||
-                strpos($user_agent, 'WordPress/') === 0 ||
-                strpos($user_agent, 'WEBCARE-') === 0
-            );
+            if (!empty($recorded_family) && $recorded_family !== $current_family) {
+                AuditLogger::log(
+                    'session_hijack_detected',
+                    sprintf(
+                        'Session Hijacking Alert: User-Agent OS/Browser family shift detected on active token for user "%s". Original Family: %s | Current Family: %s',
+                        $user->user_login,
+                        $recorded_family,
+                        $current_family
+                    )
+                );
 
-            if (!$is_background) {
-                $recorded_family = $fingerprints[$token_key]['ua_family'] ?? '';
-                $current_family  = self::normalize_ua_family($user_agent);
-
-                if (!empty($recorded_family) && $recorded_family !== $current_family) {
-                    AuditLogger::log(
-                        'session_hijack_detected',
-                        sprintf(
-                            'Session Hijacking Alert: User-Agent OS/Browser family shift detected on active token for user "%s". Original Family: %s | Current Family: %s',
-                            $user->user_login,
-                            $recorded_family,
-                            $current_family
-                        )
-                    );
-
-                    if (class_exists('\\WebCareProScanner\\Notifications\\NotificationDispatcher')) {
-                        \WebCareProScanner\Notifications\NotificationDispatcher::trigger('auth_session_hijack_flag', [
-                            'severity' => 'high',
-                            /* translators: 1: username */
-                            'message'  => sprintf(__('Session IP/User-Agent shift detected on active session for user "%1$s". Session auto-terminated.', 'webcare-pro-security'), $user->user_login),
-                            'details'  => [
-                                'Affected User'   => $user->user_login,
-                                'Original Agent'  => substr($fingerprints[$token_key]['user_agent'] ?? '', 0, 60),
-                                'Hijacker Agent'  => substr($user_agent, 0, 60),
-                                'Current IP'      => $client_ip,
-                            ],
-                        ]);
-                    }
-
-                    // Auto-terminate compromised session
-                    wp_destroy_current_session();
-                    unset($fingerprints[$token_key]);
-                    \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user->ID, self::META_SESSION_FINGERPRINTS, $fingerprints);
-
-                    wp_die(
-                        '<h1>Session Terminated for Security</h1><p>Your session signature changed unexpectedly. Please log in again to confirm your identity.</p>',
-                        'Security Warning',
-                        ['response' => 403]
-                    );
+                if (class_exists('\\WebCareProScanner\\Notifications\\NotificationDispatcher')) {
+                    \WebCareProScanner\Notifications\NotificationDispatcher::trigger('auth_session_hijack_flag', [
+                        'severity' => 'high',
+                        /* translators: 1: username */
+                        'message'  => sprintf(__('Session IP/User-Agent shift detected on active session for user "%1$s". Session auto-terminated.', 'webcare-pro-security'), $user->user_login),
+                        'details'  => [
+                            'Affected User'   => $user->user_login,
+                            'Original Agent'  => substr($fingerprints[$token_key]['user_agent'] ?? '', 0, 60),
+                            'Hijacker Agent'  => substr($user_agent, 0, 60),
+                            'Current IP'      => $client_ip,
+                        ],
+                    ]);
                 }
+
+                // Auto-terminate compromised session
+                wp_destroy_current_session();
+                unset($fingerprints[$token_key]);
+                \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user->ID, self::META_SESSION_FINGERPRINTS, $fingerprints);
+
+                wp_die(
+                    esc_html__('Your browser appears to have changed. Sign in again to continue.', 'webcare-pro-security'),
+                    esc_html__('Session ended', 'webcare-pro-security'),
+                    ['response' => 403]
+                );
             }
         }
 
-        // Update last seen timestamp
+        // A shared or unknown peer is not evidence of the browser's location.
+        if (!ClientIpResolver::is_client_identity_verified()) {
+            return;
+        }
         $fingerprints[$token_key]['last_seen'] = time();
         if ($fingerprints[$token_key]['ip'] !== $client_ip) {
             $fingerprints[$token_key]['ip'] = $client_ip;

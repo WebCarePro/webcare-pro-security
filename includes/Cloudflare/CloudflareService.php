@@ -2115,7 +2115,7 @@ class CloudflareService {
     }
 
     /**
-     * Build a ready-to-apply Cloudflare Request Header Transform Rule spec injecting X-Origin-Secret.
+     * Build the Cloudflare transform that overwrites the sole origin proof header.
      * Prevents free Cloudflare Workers or direct-to-origin attackers from spoofing CF-Connecting-IP.
      *
      * @param string $origin_secret Optional secret override; falls back to configured setting or placeholder.
@@ -2143,10 +2143,6 @@ class CloudflareService {
                 'action_parameters' => [
                     'headers' => [
                         'X-WebCare-Origin-Secret' => [
-                            'operation' => 'set',
-                            'value'     => $value_for_spec,
-                        ],
-                        'X-Origin-Secret' => [
                             'operation' => 'set',
                             'value'     => $value_for_spec,
                         ],

@@ -367,6 +367,7 @@ class MicroWafCompiler {
         $whitelisted_ips = [];
         $raw_wl_ips = !empty($settings['waf_whitelisted_ips']) ? (string) $settings['waf_whitelisted_ips'] : '';
         if ($raw_wl_ips !== '') {
+            $allow_meta = FirewallEngine::get_all_whitelist_meta();
             foreach (explode("\n", str_replace("\r", '', $raw_wl_ips)) as $wl_line) {
                 $wl_ip = trim((string) preg_replace('/\s+#.*$/', '', trim($wl_line)));
                 if ($wl_ip === '' || str_starts_with($wl_ip, '#')) {
@@ -378,7 +379,12 @@ class MicroWafCompiler {
                     $is_valid_wl = (bool) filter_var($w_sub, FILTER_VALIDATE_IP) && ctype_digit($w_mask);
                 }
                 if ($is_valid_wl) {
-                    $whitelisted_ips[] = $wl_ip;
+                    // Leave expiring and scoped decisions to WordPress, where the rule is known.
+                    $key = ClientIpResolver::canonical_address($wl_ip) ?: $wl_ip;
+                    $entry = $allow_meta[$key] ?? [];
+                    if (($entry['scope'] ?? 'global') === 'global' && empty($entry['expires_at']) && empty($entry['endpoint'])) {
+                        $whitelisted_ips[] = $key;
+                    }
                 }
             }
         }

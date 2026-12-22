@@ -1,6 +1,7 @@
 <?php
 namespace WebCareProScanner\Firewall;
 
+use WebCareProScanner\Core\CanonicalRouteParser;
 use WebCareProScanner\System\SettingsManager;
 use WebCareProScanner\Firewall\Core\ClientIpResolver;
 use WebCareProScanner\Firewall\Core\CommerceSessionGuard;
@@ -95,7 +96,7 @@ class FirewallEngine {
         add_action('validate_password_reset', [__CLASS__, 'validate_reset_password_policy'], 10, 2);
 
         // Rule #29: REST API User Enumeration Interceptor
-        add_filter('rest_authentication_errors', [__CLASS__, 'check_rest_user_enumeration'], 20);
+        add_filter('rest_authentication_errors', [__CLASS__, 'check_rest_user_enumeration'], 110);
 
         // Rule #30: Author Permalink Query Suppression (?author=N)
         add_action('template_redirect', [__CLASS__, 'check_author_scan_suppression'], 0);
@@ -355,6 +356,39 @@ class FirewallEngine {
         static $cached_user_id = null;
 
         $current_uid = function_exists('get_current_user_id') ? (int) get_current_user_id() : 0;
+        if ($current_uid <= 0 && empty($_COOKIE)) {
+            return false;
+        }
+
+        // REST cookie authentication requires a nonce for every verb, including reads and method overrides.
+        // Check before using any cached dashboard decision. Never restore a user that core has cleared.
+        if ((defined('REST_REQUEST') && REST_REQUEST) || \WebCareProScanner\Core\CanonicalRouteParser::resolve_rest_route() !== '') {
+            if ($current_uid <= 0 || !function_exists('wp_get_current_user')) {
+                return false;
+            }
+            $user = wp_get_current_user();
+            if (!$user instanceof \WP_User || (!$user->has_cap('manage_options') && !$user->has_cap('administrator'))) {
+                return false;
+            }
+
+            // Follow rest_cookie_check_errors(). An independently authenticated principal can use its
+            // own credential. A pending browser cookie must never grant that exemption during bootstrap.
+            $cookie_auth = ($GLOBALS['wp_rest_auth_cookie'] ?? null) === true;
+            if (!$cookie_auth && \WebCareProScanner\Auth\TwoFactorAuth::is_verified_application_password_rest_auth($user)) {
+                return true;
+            }
+            if (!$cookie_auth && !(defined('LOGGED_IN_COOKIE') && isset($_COOKIE[LOGGED_IN_COOKIE]))
+                && !(defined('SECURE_AUTH_COOKIE') && isset($_COOKIE[SECURE_AUTH_COOKIE]))
+                && !(defined('AUTH_COOKIE') && isset($_COOKIE[AUTH_COOKIE]))) {
+                return true;
+            }
+
+            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized,WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- Reject non-strings and oversized values before wp_unslash and native nonce verification below.
+            $nonce = $_REQUEST['_wpnonce'] ?? $_SERVER['HTTP_X_WP_NONCE'] ?? null;
+            return is_string($nonce) && $nonce !== '' && strlen($nonce) <= 256
+                && function_exists('wp_verify_nonce') && wp_verify_nonce(wp_unslash($nonce), 'wp_rest') !== false;
+        }
+
         if ($cached_result === true && $cached_user_id === $current_uid) {
             return true;
         }
@@ -510,109 +544,6 @@ class FirewallEngine {
             return false;
         }
 
-        // Layer 4: Cryptographic Nonce Verification on REST API & AJAX Mutation Requests
-        $request_uri = isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '';
-        $clean_uri = str_replace(["\0", "\r", "\n"], '', $request_uri);
-        $norm_rest_route = self::resolve_normalized_rest_route($clean_uri);
-        $method = strtoupper(isset($_SERVER['REQUEST_METHOD']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'])) : 'GET');
-        // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-        $has_rest_query = !empty($_GET['rest_route']) || !empty($_POST['rest_route']);
-        $is_rest_call = (strpos($request_uri, '/wp-json/') !== false)
-            || (defined('REST_REQUEST') && REST_REQUEST)
-            || $has_rest_query
-            || (strpos($request_uri, 'rest_route=') !== false);
-
-        // Read-only inspection and safe diagnostic routes under WebCare Pro
-        // (excludes mutating /probe and /snapshot routes which require Layer 4 REST nonce verification).
-        $is_webcare_read_route = str_starts_with($norm_rest_route, '/webcare-pro-security/v1/')
-            && in_array($norm_rest_route, [
-                '/webcare-pro-security/v1/file/view',
-                '/webcare-pro-security/v1/post/view',
-                '/webcare-pro-security/v1/file/integrity',
-                '/webcare-pro-security/v1/integrity/diff',
-                '/webcare-pro-security/v1/integrity/verify',
-                '/webcare-pro-security/v1/snapshots/list',
-                '/webcare-pro-security/v1/snapshots/diff',
-                '/webcare-pro-security/v1/snapshots/compare',
-                '/webcare-pro-security/v1/telemetry/snapshot',
-                '/webcare-pro-security/v1/containment/status',
-                '/webcare-pro-security/v1/caf/overview',
-                '/webcare-pro-security/v1/firewall/status',
-                '/webcare-pro-security/v1/firewall/redirect-shield/status',
-                '/webcare-pro-security/v1/redirect-shield/status',
-                '/webcare-pro-security/v1/waf/logs',
-                '/webcare-pro-security/v1/server-info',
-                '/webcare-pro-security/v1/rescue/status',
-            ], true);
-
-        if ($is_rest_call && !$is_webcare_read_route && in_array($method, ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
-            $nonce = '';
-            if (!empty($_SERVER['HTTP_X_WP_NONCE'])) {
-                $nonce = sanitize_text_field(wp_unslash($_SERVER['HTTP_X_WP_NONCE']));
-            } elseif (!empty($_SERVER['REDIRECT_HTTP_X_WP_NONCE'])) {
-                $nonce = sanitize_text_field(wp_unslash($_SERVER['REDIRECT_HTTP_X_WP_NONCE']));
-            } elseif (function_exists('getallheaders')) {
-                $all_h = getallheaders();
-                if (!empty($all_h['X-WP-Nonce'])) {
-                    $nonce = sanitize_text_field(wp_unslash($all_h['X-WP-Nonce']));
-                } elseif (!empty($all_h['x-wp-nonce'])) {
-                    $nonce = sanitize_text_field(wp_unslash($all_h['x-wp-nonce']));
-                }
-            }
-            if (empty($nonce) && !empty($_REQUEST['_wpnonce'])) {
-                // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-                $nonce = sanitize_text_field(wp_unslash($_REQUEST['_wpnonce']));
-            } elseif (empty($nonce) && !empty($_REQUEST['nonce'])) {
-                // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-                $nonce = sanitize_text_field(wp_unslash($_REQUEST['nonce']));
-            }
-
-            if (empty($nonce)) {
-                // REST mutation without nonce header is untrusted (protects against CSRF)
-                if (function_exists('did_action') && did_action('init')) {
-                    $cached_user_id = $current_uid;
-                    $cached_result  = false;
-                }
-                return false;
-            }
-
-            if (function_exists('wp_verify_nonce')) {
-                // Switch current user context to verified user for accurate nonce calculation
-                $prev_uid = function_exists('get_current_user_id') ? get_current_user_id() : 0;
-                if ($prev_uid !== $verified_user_id && function_exists('wp_set_current_user')) {
-                    wp_set_current_user($verified_user_id);
-                }
-
-                $nonce_valid = (bool) wp_verify_nonce($nonce, 'wp_rest');
-
-                // Fallback: verify with extracted cookie session token (or empty token if session tokens uninitialized when created)
-                if (!$nonce_valid && function_exists('wp_hash') && function_exists('wp_nonce_tick')) {
-                    $tick_i = wp_nonce_tick('wp_rest');
-                    $candidate_tokens = array_unique([$verified_session_token, '']);
-                    foreach ($candidate_tokens as $cand_token) {
-                        $expected1 = substr(wp_hash($tick_i . '|wp_rest|' . $verified_user_id . '|' . $cand_token, 'nonce'), -12, 10);
-                        $expected2 = substr(wp_hash(($tick_i - 1) . '|wp_rest|' . $verified_user_id . '|' . $cand_token, 'nonce'), -12, 10);
-                        if (hash_equals($expected1, $nonce) || hash_equals($expected2, $nonce)) {
-                            $nonce_valid = true;
-                            break;
-                        }
-                    }
-                }
-
-                if ($prev_uid !== $verified_user_id && function_exists('wp_set_current_user')) {
-                    wp_set_current_user($prev_uid);
-                }
-
-                if (!$nonce_valid) {
-                    if (function_exists('did_action') && did_action('init')) {
-                        $cached_user_id = $current_uid;
-                        $cached_result  = false;
-                    }
-                    return false;
-                }
-            }
-        }
-
         $cached_user_id = $verified_user_id;
         $cached_result  = true;
         return true;
@@ -626,66 +557,7 @@ class FirewallEngine {
      * @return string Normalized route path or empty string.
      */
     public static function resolve_normalized_rest_route(string $request_uri): string {
-        $clean_uri = str_replace(["\0", "\r", "\n"], '', $request_uri);
-        $parsed_path = (string) (wp_parse_url($clean_uri, PHP_URL_PATH) ?? $clean_uri);
-        for ($i = 0; $i < 3; $i++) {
-            $decoded = rawurldecode($parsed_path);
-            if ($decoded === $parsed_path) {
-                break;
-            }
-            $parsed_path = $decoded;
-        }
-        $parsed_path = str_replace(["\0", "\r", "\n"], '', $parsed_path);
-        $collapse_route = static function (string $raw): string {
-            $segments = [];
-            foreach (explode('/', str_replace('\\', '/', $raw)) as $seg) {
-                if ($seg === '' || $seg === '.') {
-                    continue;
-                }
-                if ($seg === '..') {
-                    array_pop($segments);
-                    continue;
-                }
-                $segments[] = $seg;
-            }
-            return $segments === [] ? '' : '/' . implode('/', $segments);
-        };
-        $is_front_controller = \WebCareProScanner\Core\CanonicalRouteParser::is_front_controller_path($parsed_path);
-        if (preg_match('#/(?:wp-json|index\.php(?:/wp-json)?)(/[^?]+)#i', $parsed_path, $rm)) {
-            return $collapse_route($rm[1]);
-        }
-        // Only honor ?rest_route= on WordPress front-controller paths (never /.env?rest_route=/webcare-pro-security/v1/x).
-        if (!$is_front_controller) {
-            return '';
-        }
-        // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-        if (isset($_GET['rest_route']) && is_string($_GET['rest_route'])) {
-            // phpcs:ignore WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Normalized REST route query inspection requires raw multi-pass decoding without percent octet distortion
-            $raw_get_route = (string) wp_unslash($_GET['rest_route']);
-            $clean_get_route = str_replace(["\0", "\r", "\n"], '', $raw_get_route);
-            for ($i = 0; $i < 3; $i++) {
-                $decoded = rawurldecode($clean_get_route);
-                if ($decoded === $clean_get_route) {
-                    break;
-                }
-                $clean_get_route = $decoded;
-            }
-            $clean_get_route = str_replace(["\0", "\r", "\n"], '', $clean_get_route);
-            return $collapse_route($clean_get_route);
-        }
-        if (preg_match('/(?:^|[?&])rest_route=([^&]+)/i', $clean_uri, $qm)) {
-            $raw_get_route = (string) $qm[1];
-            for ($i = 0; $i < 3; $i++) {
-                $decoded = rawurldecode($raw_get_route);
-                if ($decoded === $raw_get_route) {
-                    break;
-                }
-                $raw_get_route = $decoded;
-            }
-            $raw_get_route = str_replace(["\0", "\r", "\n"], '', $raw_get_route);
-            return $collapse_route($raw_get_route);
-        }
-        return '';
+        return CanonicalRouteParser::resolve_rest_route(['REQUEST_URI' => $request_uri]);
     }
 
     /**
@@ -1009,6 +881,17 @@ class FirewallEngine {
         return ExploitSignatureEngine::evaluate_rules($settings, $is_complementary);
     }
 
+    /** Match the normalized path or the PHP script chosen by the server, never query text. */
+    private static function matches_entry_script(string $uri, string $script): bool {
+        $pattern = '~/' . preg_quote($script, '~') . '(?:/|$)~i';
+        if (preg_match($pattern, CanonicalRouteParser::normalize_path($uri))) {
+            return true;
+        }
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Match the normalized server path only.
+        $actual = isset($_SERVER['SCRIPT_NAME']) ? (string) wp_unslash($_SERVER['SCRIPT_NAME']) : '';
+        return $actual !== '' && preg_match($pattern, CanonicalRouteParser::normalize_path($actual)) === 1;
+    }
+
     /**
      * XML-RPC Guard
      */
@@ -1017,7 +900,7 @@ class FirewallEngine {
         if (!empty($settings['waf_enabled']) && !empty($settings['waf_disable_xmlrpc'])) {
             // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Preserve percent-encoded query tokens/signatures for HMAC verification; parsed per-parameter downstream
             $uri = isset($_SERVER['REQUEST_URI']) ? str_replace(["\0", "\r", "\n"], '', (string) wp_unslash($_SERVER['REQUEST_URI'])) : '';
-            if (strpos($uri, 'xmlrpc.php') !== false) {
+            if (self::matches_entry_script($uri, 'xmlrpc.php')) {
                 $client_ip = self::get_client_ip();
                 // Smart Pass: Exclude verified Automattic Jetpack sync requests
                 if (self::is_verified_jetpack_request($client_ip, $uri, $settings)) {
@@ -2610,7 +2493,10 @@ class FirewallEngine {
      */
     public static function add_whitelisted_ip(string $ip, string $reason = '', ?string $admin_user = null, array $scope_args = []): bool {
         $ip = trim($ip);
-        if (!filter_var($ip, FILTER_VALIDATE_IP) && strpos($ip, '/') === false) {
+        if (!str_contains($ip, '/')) {
+            $ip = ClientIpResolver::canonical_address($ip);
+        }
+        if ($ip === '') {
             return false;
         }
 
@@ -2662,6 +2548,9 @@ class FirewallEngine {
      */
     public static function remove_whitelisted_ip(string $ip): bool {
         $ip = trim($ip);
+        if (!str_contains($ip, '/')) {
+            $ip = ClientIpResolver::canonical_address($ip);
+        }
         if (empty($ip)) {
             return false;
         }
@@ -2673,7 +2562,7 @@ class FirewallEngine {
         $new_lines = [];
         $removed = false;
         foreach ($lines as $line) {
-            if ($line === $ip) {
+            if ($line === $ip || (!str_contains($line, '/') && ClientIpResolver::canonical_address($line) === $ip)) {
                 $removed = true;
                 continue;
             }
@@ -3998,9 +3887,10 @@ class FirewallEngine {
         }
 
         $request_uri = isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '';
-        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Public REST query check
-        $rest_route  = isset($_GET['rest_route']) ? sanitize_text_field(wp_unslash($_GET['rest_route'])) : null;
-        $canonical_route = self::canonicalize_rest_route($request_uri, $rest_route);
+        $dispatched = $GLOBALS['wp']->query_vars['rest_route'] ?? null;
+        $canonical_route = defined('REST_REQUEST') && REST_REQUEST && is_string($dispatched)
+            ? strtolower(rtrim(CanonicalRouteParser::normalize_path($dispatched), '/'))
+            : strtolower(CanonicalRouteParser::resolve_rest_route());
 
         // Check for /wp/v2/users endpoint queries
         $is_user_endpoint = ($canonical_route === '/wp/v2/users' || str_starts_with($canonical_route, '/wp/v2/users/'));
@@ -4258,9 +4148,8 @@ class FirewallEngine {
             return;
         }
 
-        $clean_path = strtolower(wp_parse_url($request_uri, PHP_URL_PATH) ?: $request_uri);
-        $is_ajax = strpos($clean_path, 'admin-ajax.php') !== false;
-        $is_post = strpos($clean_path, 'admin-post.php') !== false;
+        $is_ajax = self::matches_entry_script($request_uri, 'admin-ajax.php');
+        $is_post = self::matches_entry_script($request_uri, 'admin-post.php');
 
         if (!$is_ajax && !$is_post) {
             return;
@@ -5269,71 +5158,8 @@ class FirewallEngine {
      * Hardened against query-string smuggling, double-encoding (%252f), null bytes, and traversal.
      */
     public static function canonicalize_rest_route(string $request_uri = '', ?string $query_rest_route = null): string {
-        $route = '';
-        if ($query_rest_route !== null && $query_rest_route !== '') {
-            $route = '/' . ltrim($query_rest_route, '/');
-        } else {
-            $parsed_q = wp_parse_url($request_uri, PHP_URL_QUERY);
-            if (is_string($parsed_q) && $parsed_q !== '') {
-                parse_str($parsed_q, $qp);
-                if (!empty($qp['rest_route']) && is_string($qp['rest_route'])) {
-                    $route = '/' . ltrim($qp['rest_route'], '/');
-                }
-            }
-            if ($route === '') {
-                $path = (string) (wp_parse_url($request_uri, PHP_URL_PATH) ?: '');
-                $pos  = stripos($path, '/wp-json');
-                if ($pos !== false) {
-                    $route = '/' . ltrim(substr($path, $pos + 8), '/');
-                }
-            }
-        }
-
-        if ($route === '') {
-            return '/';
-        }
-
-        // 1. Strip query string and fragment from route
-        $route = explode('?', $route, 2)[0];
-        $route = explode('#', $route, 2)[0];
-
-        // 2. Strip null bytes
-        $route = str_replace(chr(0), '', $route);
-
-        // 3. Decode up to 2 passes to eliminate double-encoding evasion (%252f -> %2f -> /)
-        $passes = 0;
-        while (strpos($route, '%') !== false && $passes < 2) {
-            $decoded = rawurldecode($route);
-            if ($decoded === $route) {
-                break;
-            }
-            $route = $decoded;
-            $passes++;
-        }
-
-        // 4. Strip any newly surfaced query or fragment delimiters post-decode
-        $route = explode('?', $route, 2)[0];
-        $route = explode('#', $route, 2)[0];
-
-        // 5. Replace backslashes with forward slashes and collapse consecutive slashes
-        $route = str_replace('\\', '/', $route);
-        $route = (string) preg_replace('#/{2,}#', '/', $route);
-
-        // 6. Normalize traversal tokens (/./ and /../)
-        $parts = explode('/', trim($route, '/'));
-        $resolved = [];
-        foreach ($parts as $part) {
-            if ($part === '' || $part === '.') {
-                continue;
-            }
-            if ($part === '..') {
-                array_pop($resolved);
-            } else {
-                $resolved[] = $part;
-            }
-        }
-
-        return strtolower('/' . implode('/', $resolved));
+        $query = $query_rest_route !== null && $query_rest_route !== '' ? ['rest_route' => $query_rest_route] : null;
+        return strtolower(CanonicalRouteParser::resolve_rest_route(['REQUEST_URI' => $request_uri], null, $query)) ?: '/';
     }
 
     /**

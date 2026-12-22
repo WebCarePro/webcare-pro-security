@@ -483,8 +483,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
     }
 
     /**
-     * Evaluate whether current request satisfies the strict 3-gate guest plugin surface check.
-     * Always evaluates zero-cost URI and runtime checks BEFORE invoking WordPress user/DB lookups.
+     * Inspect every external query on a protected request, regardless of the REST namespace.
      */
     public static function is_guest_plugin_surface(): bool {
         return self::guest_surface(null);
@@ -503,82 +502,15 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             }
         }
 
-        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Raw URI routing path requires multi-pass decoding without percent octet distortion
-        $raw_request_uri = isset($_SERVER['REQUEST_URI']) ? (string) wp_unslash($_SERVER['REQUEST_URI']) : '';
-        $request_uri = str_replace(["\0", "\r", "\n"], '', $raw_request_uri);
-        $request_path = (string) (wp_parse_url($request_uri, PHP_URL_PATH) ?? '');
-        $path_candidates = [$request_path];
-        foreach (['PATH_INFO', 'PHP_SELF'] as $server_path_key) {
-            if (isset($_SERVER[$server_path_key])) {
-                // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Server routing paths require multi-pass decoding without percent octet distortion
-                $server_val = str_replace(["\0", "\r", "\n"], '', (string) wp_unslash($_SERVER[$server_path_key]));
-                if ($server_val !== '') {
-                    $path_candidates[] = $server_val;
-                }
-            }
-        }
-
-        $normalized_paths = array_map(static function (string $path): string {
-            $path = strtolower((string) (wp_parse_url($path, PHP_URL_PATH) ?? $path));
-            $path = FirewallEngine::normalize_inspect_value($path);
-            return (string) preg_replace('#/+#', '/', $path);
-        }, $path_candidates);
-        $has_ajax_surface = false;
-        $has_rest_surface = false;
-        $has_xmlrpc_surface = false;
-        foreach ($normalized_paths as $path) {
-            $has_ajax_surface = $has_ajax_surface || strpos($path, 'admin-ajax.php') !== false || strpos($path, 'admin-post.php') !== false;
-            $has_rest_surface = $has_rest_surface || strpos($path, '/wp-json/') !== false;
-            $has_xmlrpc_surface = $has_xmlrpc_surface || (bool) preg_match('#(?:^|/)xmlrpc\.php(?:/|$)#', $path);
-        }
-
-        $path_rest_route = '';
-        foreach ($normalized_paths as $path) {
-            if (preg_match('#/wp-json(/[^?]+)#i', $path, $route_match)) {
-                $path_rest_route = '/' . trim($route_match[1], '/');
-                break;
-            }
-        }
-        $rest_route = $path_rest_route !== ''
-            ? $path_rest_route
-            : (class_exists(FirewallEngine::class) ? FirewallEngine::resolve_normalized_rest_route($request_uri) : '');
-        $is_webcare_rest_route = str_starts_with(strtolower($rest_route), '/webcare-pro-security/');
-        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only routing check for WooCommerce AJAX surface.
-        $has_wc_ajax_surface = isset($_GET['wc-ajax']) && is_string($_GET['wc-ajax']) && $_GET['wc-ajax'] !== '';
-        $is_target_surface = true;
-        if ($is_webcare_rest_route && !$has_ajax_surface && !$has_xmlrpc_surface && !$has_wc_ajax_surface) {
-            $is_target_surface = false;
-        }
-        if (!$is_target_surface) {
-            return false;
-        }
-
-        if ((defined('DOING_CRON') && DOING_CRON) || (defined('WP_CLI') && WP_CLI)) {
-            if (!\WebCareProScanner\Firewall\DeclarativePatchVerifier::is_test_context()) {
-                return false;
-            }
-        }
-
+        // A route is not proof of query ownership. Only run_internal_query() marks internal work.
         // Authentication can issue queries before WordPress has resolved the current user.
         // Inspect them as unauthenticated instead of starting authentication again.
         if (doing_filter('determine_current_user')) {
             return true;
         }
 
-        if (function_exists('is_user_logged_in') && is_user_logged_in()) {
-            if (function_exists('current_user_can') && current_user_can('manage_options')) {
-                return false;
-            }
-            if (class_exists(FirewallEngine::class) && (FirewallEngine::is_authenticated_administrator() || FirewallEngine::is_trusted_plugin_check_or_cli_runtime())) {
-                return false;
-            }
-        } elseif (class_exists(FirewallEngine::class)) {
-            if (FirewallEngine::is_authenticated_administrator() || FirewallEngine::is_trusted_plugin_check_or_cli_runtime()) {
-                return false;
-            }
-        }
-
-        return true;
+        return !class_exists(FirewallEngine::class)
+            || (!FirewallEngine::is_authenticated_administrator() && !FirewallEngine::is_trusted_plugin_check_or_cli_runtime());
     }
 
     /**

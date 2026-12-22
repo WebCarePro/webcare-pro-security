@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace WebCareProScanner\Firewall;
 
+use WebCareProScanner\Contracts\RequestContext;
+use WebCareProScanner\Core\CanonicalRouteParser;
 use WebCareProScanner\System\SettingsManager;
 use WebCareProScanner\System\AuditLogger;
 
@@ -473,7 +475,7 @@ class VirtualPatchManager {
      * @param string $request_uri
      * @return array|null Triggered rule array or null if clean
      */
-    public static function evaluate_request(string $client_ip, string $request_uri): ?array {
+    public static function evaluate_request(string $client_ip, string $request_uri, ?RequestContext $ctx = null): ?array {
         // Authenticated administrators managing the site must never be blocked by virtual patches
         if (self::is_authenticated_administrator()) {
             return null;
@@ -484,7 +486,7 @@ class VirtualPatchManager {
             return null;
         }
 
-        $method = isset($_SERVER['REQUEST_METHOD']) ? strtoupper(sanitize_key(wp_unslash($_SERVER['REQUEST_METHOD']))) : 'GET';
+        $method = $ctx->method ?? (isset($_SERVER['REQUEST_METHOD']) ? strtoupper(sanitize_key(wp_unslash($_SERVER['REQUEST_METHOD']))) : 'GET');
         // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Inspecting raw query string for CVE virtual patch match criteria
         $raw_query = isset($_SERVER['QUERY_STRING']) ? (string) wp_unslash($_SERVER['QUERY_STRING']) : '';
         $query_string = rawurldecode($raw_query);
@@ -499,9 +501,11 @@ class VirtualPatchManager {
             }
         }
 
-        // Normalize request URI path to prevent query/fragment false positives and path traversal spoofing
-        $parsed_path = (string) (wp_parse_url($request_uri, PHP_URL_PATH) ?? '/');
-        $normalized_req_path = '/' . ltrim($parsed_path, '/');
+        // Preserve the original URI for payload predicates. Match routes using the physical
+        // path and the same REST namespace for pretty permalinks, query and form dispatch.
+        $path = CanonicalRouteParser::normalize_path($request_uri);
+        $rest = $ctx->restRoute ?? CanonicalRouteParser::resolve_rest_route(['REQUEST_URI' => $request_uri, 'REQUEST_METHOD' => $method]);
+        $rest_path = $rest === '' ? '' : '/wp-json' . strtolower($rest);
 
         foreach ($active_patches as $patch_id => &$patch) {
             if (empty($patch['enabled'])) {
@@ -581,22 +585,10 @@ class VirtualPatchManager {
                 }
 
                 if ($match_route !== '/' && $match_route !== '') {
-                    $route_matched = false;
-                    if (str_ends_with($match_route, '/*')) {
-                        // Wildcard prefix matching on directory boundary (e.g. /checkout/* matches /checkout/pay but not /checkout-admin)
-                        $prefix = rtrim(substr($match_route, 0, -2), '/');
-                        if ($normalized_req_path === $prefix || str_starts_with($normalized_req_path, $prefix . '/')) {
-                            $route_matched = true;
-                        }
-                    } elseif (rtrim($normalized_req_path, '/') === rtrim($match_route, '/')) {
-                        // Exact path equality
-                        $route_matched = true;
-                    } elseif (str_starts_with($normalized_req_path, rtrim($match_route, '/') . '/')) {
-                        // Sub-path match
-                        $route_matched = true;
-                    }
-
-                    if (!$route_matched) {
+                    $prefix = str_ends_with($match_route, '/*') ? substr($match_route, 0, -2) : $match_route;
+                    $prefix = rtrim($prefix, '/') . '/';
+                    if (!str_starts_with($path . '/', $prefix)
+                        && ($rest_path === '' || !str_starts_with($rest_path . '/', strtolower($prefix)))) {
                         continue;
                     }
                 }
@@ -801,8 +793,19 @@ class VirtualPatchManager {
             $uri_matches = false;
             if (!empty($rule['target_uris']) && is_array($rule['target_uris'])) {
                 foreach ($rule['target_uris'] as $target_uri) {
-                    if ($target_uri === '/' || stripos($request_uri, $target_uri) !== false) {
-                        $uri_matches = true;
+                    if (!is_string($target_uri) || $target_uri === '') {
+                        continue;
+                    }
+                    // The catalog contains both endpoint paths and literal action tokens.
+                    if (str_starts_with($target_uri, '/') && !str_contains($target_uri, '?')) {
+                        $target = rtrim($target_uri, '/') . '/';
+                        $uri_matches = stripos($path . '/', $target) !== false
+                            || ($rest_path !== '' && str_starts_with($rest_path . '/', strtolower($target)));
+                    } else {
+                        $uri_matches = stripos($request_uri, $target_uri) !== false
+                            || stripos($path, $target_uri) !== false || stripos($rest_path, $target_uri) !== false;
+                    }
+                    if ($uri_matches) {
                         break;
                     }
                 }

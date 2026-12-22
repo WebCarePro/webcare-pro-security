@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace WebCareProScanner\Api;
 
+use WebCareProScanner\Auth\TwoFactorAuth;
 use WebCareProScanner\Firewall\Core\ClientIpResolver;
 use WebCareProScanner\Firewall\Core\FastLocalStore;
 use WebCareProScanner\Security\SecretVault;
@@ -799,6 +800,16 @@ final class McpOAuthServer {
                 'status'      => 403,
                 'error'       => 'access_denied',
                 'description' => __('Only WordPress Administrators (manage_options) may authorize external AI MCP access.', 'webcare-pro-security'),
+            ];
+        }
+
+        // Browser consent runs outside admin_init and REST. Recheck on submission even if the form is already open.
+        if (TwoFactorAuth::needs_forced_2fa_onboarding(get_current_user_id())) {
+            return [
+                'action'      => 'error',
+                'status'      => 403,
+                'error'       => 'access_denied',
+                'description' => __('Complete two-factor authentication setup in WordPress before connecting this app.', 'webcare-pro-security'),
             ];
         }
 

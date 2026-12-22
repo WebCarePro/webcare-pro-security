@@ -116,60 +116,65 @@ final class CanonicalRouteParser {
     }
 
     /**
-     * Resolve the canonical REST API route string if the request is a REST call.
+     * Infer the early REST route. WordPress's dispatch hooks remain authoritative.
+     * Explicit snapshots must never inherit form data from an unrelated request.
      *
-     * Note: If a caller passes $server['REQUEST_URI'], it must already be unslashed once.
-     * When falling back to $_SERVER['REQUEST_URI'], wp_unslash() is called automatically.
-     *
-     * @param array<string, mixed> $server Reference to $_SERVER.
-     * @return string Normalized route with leading slash (e.g. '/webcare-pro-security/v1/scan/status') or empty string.
+     * @param array<string, mixed> $server Server snapshot, with an unslashed URI.
+     * @param array<string, mixed>|null $form Form fields only, never cookies or JSON.
+     * @param array<string, mixed>|null $query Parsed query fields, if available.
      */
-    public static function resolve_rest_route(array $server = []): string {
-        $has_explicit_uri = array_key_exists('REQUEST_URI', $server);
-        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- WAF route canonicalization must retain percent-encoded octets prior to rawurldecode() / parse_str()
-        $uri_raw = (string) ($server['REQUEST_URI'] ?? (isset($_SERVER['REQUEST_URI']) ? wp_unslash($_SERVER['REQUEST_URI']) : '/'));
-        $uri = str_replace(["\0", "\r", "\n"], '', $uri_raw);
-        $query_str = (string) (wp_parse_url($uri, PHP_URL_QUERY) ?? '');
-        $query_params = [];
-        if ($query_str !== '') {
-            parse_str($query_str, $query_params);
+    public static function resolve_rest_route(array $server = [], ?array $form = null, ?array $query = null): string {
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Compare raw paths before canonicalization.
+        $current = isset($_SERVER['REQUEST_URI']) ? (string) wp_unslash($_SERVER['REQUEST_URI']) : '';
+        $uri = (string) ($server['REQUEST_URI'] ?? $current);
+        $live = !isset($server['REQUEST_URI']) || ($current !== '' && $uri === $current);
+        $path = self::normalize_path($uri);
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Normalize the actual entry script separately from the URL.
+        $script = (string) ($server['SCRIPT_NAME'] ?? ($live && isset($_SERVER['SCRIPT_NAME']) ? wp_unslash($_SERVER['SCRIPT_NAME']) : ''));
+        $script = $script !== '' ? self::normalize_path($script) : '';
+        $physical_script = '~/(?!index\.php(?:/|$))[^/]+\.php(?:/|$)~i';
+        if (preg_match('~/(?:wp-admin(?:/|$)|\.)~i', $path) || preg_match($physical_script, $path)
+            || preg_match($physical_script, $script)) {
+            return '';
         }
 
-        // 1. Check ?rest_route= query parameter (only valid when hitting the WordPress front controller `/` or `/index.php`)
-        // phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- WAF route canonicalization must retain percent-encoded octets prior to rawurldecode()
-        $rest_route_param = $query_params['rest_route'] ?? (!$has_explicit_uri ? (isset($_GET['rest_route']) ? str_replace(["\0", "\r", "\n"], '', (string) wp_unslash($_GET['rest_route'])) : null) : null);
-        if (is_string($rest_route_param) && $rest_route_param !== '' && self::is_front_controller_path(self::get_normalized_path($server))) {
-            $query_route = str_replace(["\0", "\r", "\n"], '', $rest_route_param);
-            for ($i = 0; $i < 3; $i++) {
-                $prev = $query_route;
-                $query_route = rawurldecode($query_route);
-                if ($query_route === $prev) {
-                    break;
-                }
+        if ($query === null) {
+            $query = [];
+            $raw_query = (string) wp_parse_url($uri, PHP_URL_QUERY);
+            if ($raw_query !== '') {
+                parse_str($raw_query, $query);
             }
-            return '/' . ltrim(preg_replace('#[\\\\/]+#', '/', $query_route) ?? '', '/');
+            // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Only classify the current request.
+            if ($live && !isset($query['rest_route']) && isset($_GET['rest_route'])) {
+                // phpcs:ignore WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Keep route octets intact for normalize_path after rejecting invalid types.
+                $query['rest_route'] = is_string($_GET['rest_route']) ? wp_unslash($_GET['rest_route']) : false;
+            }
+        }
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing -- WordPress also reads public query vars from form submissions.
+        if ($form === null && $live && isset($_POST['rest_route'])) {
+            // phpcs:ignore WordPress.Security.NonceVerification.Missing,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Keep route octets intact for normalize_path after rejecting invalid types.
+            $form = ['rest_route' => is_string($_POST['rest_route']) ? wp_unslash($_POST['rest_route']) : false];
+        }
+        if (isset($form['rest_route'], $query['rest_route']) && $form['rest_route'] !== $query['rest_route']) {
+            return '';
         }
 
-        // 2. Check path-based REST route
-        $path = self::get_normalized_path($server);
-        $path_lower = strtolower($path);
+        $route = $form['rest_route'] ?? $query['rest_route'] ?? null;
+        if ($route !== null) {
+            // Ordinary permalinks can dispatch REST. Files cannot acquire a REST exception.
+            if (!is_string($route) || $route === '' || !str_starts_with($route, '/')
+                || (preg_match('~/[^/]+\.[a-z0-9]{1,12}/?$~i', $path) && !self::is_front_controller_path($path))) {
+                return '';
+            }
+            return rtrim(self::normalize_path($route), '/') ?: '/';
+        }
+
         $prefix = function_exists('rest_get_url_prefix') ? rest_get_url_prefix() : 'wp-json';
-        $prefix_segment = '/' . strtolower(trim($prefix, '/')) . '/';
-
-        $pos = strpos($path_lower, $prefix_segment);
-        if ($pos !== false) {
-            $route_part = substr($path, $pos + strlen($prefix_segment) - 1);
-            return '/' . ltrim(preg_replace('#[\\\\/]+#', '/', $route_part) ?? '', '/');
+        $prefix = trim($prefix, '/');
+        if ($prefix === '' || !preg_match('~/' . preg_quote($prefix, '~') . '(/.*)?$~i', $path, $match)) {
+            return '';
         }
-
-        // Fallback check for /wp-json/ if custom prefix was empty or different
-        if (str_contains($path_lower, '/wp-json/')) {
-            $pos = strpos($path_lower, '/wp-json/');
-            $route_part = substr($path, $pos + 8);
-            return '/' . ltrim(preg_replace('#[\\\\/]+#', '/', $route_part) ?? '', '/');
-        }
-
-        return '';
+        return rtrim($match[1] ?? '', '/') ?: '/';
     }
 
     /**

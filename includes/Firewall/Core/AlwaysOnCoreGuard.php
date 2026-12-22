@@ -84,6 +84,11 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
         return preg_match('/^[a-z0-9_-]+\.php$/D', $script) === 1 ? $script : '';
     }
 
+    /** An internal rewrite can select a concrete script different from the public path. */
+    private static function matches_target(string $pattern, string $path, string $script): bool {
+        return preg_match($pattern, $path) === 1 || ($script !== '' && preg_match($pattern, $script) === 1);
+    }
+
     public function evaluate_runtime_request(RequestContext $ctx): ?WafVerdict {
         // 1. Fail-Safe & Environment Pre-Check
         if (RequestPipeline::runtime_pause_constant() !== '') {
@@ -97,12 +102,13 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
             }
         }
 
-        // Internal DOING_CRON pre-check: skip unless this is an external HTTP trigger to wp-cron.php
-        if (defined('DOING_CRON') && DOING_CRON) {
-            $clean_cron_check = strtolower(wp_parse_url($ctx->uri, PHP_URL_PATH) ?: $ctx->uri);
-            if (!str_contains($clean_cron_check, 'wp-cron.php')) {
-                return WafVerdict::bypass('WAF-BYPASS-CRON', 'Internal WordPress Cron execution exempted.');
-            }
+        $path = $ctx->cleanUri;
+        $script_name = $ctx->server['SCRIPT_NAME'] ?? '';
+        $script = is_string($script_name) && $script_name !== '' && $script_name !== $path
+            ? strtolower(CanonicalRouteParser::normalize_path($script_name)) : '';
+        $is_cron = self::matches_target('#/wp-cron\.php(?:/|$)#D', $path, $script);
+        if (defined('DOING_CRON') && DOING_CRON && !$is_cron) {
+            return WafVerdict::bypass('WAF-BYPASS-CRON', 'Internal WordPress Cron execution exempted.');
         }
 
         $settings = SettingsManager::get_settings();
@@ -256,7 +262,7 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
         // 3. Custom / Visual Firewall Rules
         if (class_exists(ModularFirewallSynthesizer::class)) {
             try {
-                $modular_violation = ModularFirewallSynthesizer::evaluate_runtime_modular_rules();
+                $modular_violation = ModularFirewallSynthesizer::evaluate_runtime_modular_rules($ctx);
             } catch (\Throwable) {
                 $modular_violation = null;
                 try {
@@ -336,8 +342,8 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
                     );
                 }
 
-                $route = strtolower(CanonicalRouteParser::resolve_rest_route(['REQUEST_URI' => $request_uri]));
-                if (preg_match('#/xmlrpc\.php(?:/|$)#D', $ctx->cleanUri)
+                $route = $ctx->restRoute;
+                if (self::matches_target('#/xmlrpc\.php(?:/|$)#D', $path, $script)
                     || $route === '/wp/v2/users' || str_starts_with($route, '/wp/v2/users/')) {
                     return new WafVerdict(
                         'block',
@@ -356,10 +362,8 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
             $active_lock = UpdateGatekeeperEngine::get_active_lock();
             if ($active_lock !== null) {
                 $is_admin = FirewallEngine::is_authenticated_administrator();
-                $lock_ip = (string) ($active_lock['ip'] ?? '');
-                if (!$is_admin && !hash_equals($lock_ip, $client_ip)) {
-                    $decoded_uri = rawurldecode($request_uri);
-                    if (preg_match('#(?:/wp-admin/(?:upgrade|maint/repair)\.php|/wp-content/(?:plugins|themes|upgrade)/)#i', $decoded_uri)) {
+                if (!$is_admin && !UpdateGatekeeperEngine::owns_upgrade_lock($active_lock, $client_ip)) {
+                    if (self::matches_target('#(?:/wp-admin/(?:upgrade|maint/repair)\.php(?:/|$)|/wp-content/(?:plugins|themes|upgrade)/)#D', $path, $script)) {
                         return new WafVerdict(
                             'block',
                             'WAF-ATOMIC-UPGRADE-LOCK',
@@ -383,7 +387,7 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
             $is_admin_area = $is_admin_operation && $admin_script !== '';
             $is_upload_endpoint = false;
             if (in_array($method, ['POST', 'PUT', 'PATCH'], true)) {
-                $route = $admin_script === '' ? CanonicalRouteParser::resolve_rest_route(['REQUEST_URI' => $request_uri]) : '';
+                $route = $admin_script === '' ? $ctx->restRoute : '';
                 $media = $admin_script === 'async-upload.php'
                     || preg_match('#^/wp/v2/media(?:/\d+/(?:sideload|finalize|edit|post-process))?/?$#iD', $route) === 1;
                 $is_upload_endpoint = ($media && function_exists('current_user_can') && current_user_can('upload_files'))
@@ -478,7 +482,7 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
         // HTTP PUT / Arbitrary Webshell Upload Hardening
         $raw_method = strtoupper($method);
         if ($raw_method === 'PUT') {
-            $is_rest_put = (defined('REST_REQUEST') && REST_REQUEST) || str_contains($request_uri, '/wp-json/') || str_contains($request_uri, 'rest_route=');
+            $is_rest_put = (defined('REST_REQUEST') && REST_REQUEST) || $ctx->restRoute !== '';
             if (!$is_rest_put && !FirewallEngine::is_authenticated_administrator() && !FirewallEngine::is_authenticated_editor_or_builder()) {
                 $desc = self::translatable_string(
                     sprintf('Unauthenticated HTTP PUT request rejected on non-REST endpoint "%s" to prevent arbitrary webshell upload.', esc_html($request_uri))
@@ -517,11 +521,7 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
                 $is_header_only_override = empty($ctx->formParams['_method'])
                     && empty($ctx->queryParams['_method'])
                     && empty($ctx->params['_method']);
-                $resolved_rest = class_exists('\\WebCareProScanner\\Core\\CanonicalRouteParser')
-                    ? strtolower(\WebCareProScanner\Core\CanonicalRouteParser::resolve_rest_route([
-                        'REQUEST_URI' => $request_uri,
-                    ]))
-                    : '';
+                $resolved_rest = $ctx->restRoute;
                 $is_wc_store_route = ($resolved_rest !== '' && str_starts_with($resolved_rest, '/wc/store/'));
 
                 $has_wc_shopper = class_exists(CommerceSessionGuard::class)
@@ -580,8 +580,7 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
 
         // Rule: Early Perimeter XML-RPC Disabled Guard & Subdirectory XML-RPC Recon Escalation
         if (!empty($settings['waf_disable_xmlrpc']) && !$skip_operational_heuristics) {
-            $clean_xmlrpc_path = strtolower((string) (wp_parse_url($request_uri, PHP_URL_PATH) ?: $request_uri));
-            if (preg_match('#(?:^|/)xmlrpc\.php(?:/|$)#i', $clean_xmlrpc_path) === 1) {
+            if (self::matches_target('#/xmlrpc\.php(?:/|$)#D', $path, $script)) {
                 $is_jetpack_exempt = FirewallEngine::is_verified_jetpack_request($client_ip, $request_uri, $settings, $ctx);
                 if (!$is_jetpack_exempt) {
                     if (($settings['waf_mode'] ?? 'enabled') === 'learning') {
@@ -597,7 +596,7 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
                     } else {
                         $camp_meta = [];
                         if (class_exists(BehavioralCampaignEngine::class) && $client_ip !== '') {
-                            $camp_res = BehavioralCampaignEngine::record_probe($client_ip, 'xmlrpc_probe', $clean_xmlrpc_path);
+                            $camp_res = BehavioralCampaignEngine::record_probe($client_ip, 'xmlrpc_probe', $path);
                             if (!empty($camp_res['escalate_ban'])) {
                                 $camp_meta['cf_sync_state']   = $camp_res['cf_sync_state'] ?? null;
                                 $camp_meta['cf_operation_id'] = $camp_res['cf_operation_id'] ?? null;
@@ -619,10 +618,9 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
 
         // Rule 19: Direct Execution Deny for wp-content/uploads/ PHP Scripts
         if (!empty($settings['waf_block_uploads_php_exec'])) {
-            $clean_path = strtolower(wp_parse_url($request_uri, PHP_URL_PATH) ?: $request_uri);
-            if (preg_match('/\/wp-content\/uploads\/.*\.php([0-9]|s|tml)?(\/|\?|$)/i', $clean_path) || preg_match('/\/wp-content\/uploads\/.*\.php([0-9]|s|tml)?/i', $request_uri)) {
+            if (self::matches_target('#/wp-content/uploads/.*\.(?:php(?:[0-9]|s|tml)?|phtml)(?:[./]|$)#D', $path, $script)) {
                 if (class_exists('\\WebCareProScanner\\Firewall\\Core\\BehavioralCampaignEngine') && $client_ip !== '') {
-                    \WebCareProScanner\Firewall\Core\BehavioralCampaignEngine::record_probe($client_ip, 'uploads_php', $clean_path);
+                    \WebCareProScanner\Firewall\Core\BehavioralCampaignEngine::record_probe($client_ip, 'uploads_php', $path);
                 }
                 return new WafVerdict(
                     'block',
@@ -638,8 +636,7 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
 
         // Rule 20: External wp-cron.php Abuse & Flooding Blocker
         if (!empty($settings['waf_block_external_cron'])) {
-            $clean_path = strtolower(wp_parse_url($request_uri, PHP_URL_PATH) ?: $request_uri);
-            if (str_contains($clean_path, 'wp-cron.php')) {
+            if ($is_cron) {
                 $is_loopback = FirewallEngine::is_server_origin_or_loopback($client_ip);
                 $is_admin = FirewallEngine::is_authenticated_administrator();
                 $is_whitelisted = AllowlistManager::is_ip_whitelisted($client_ip, $settings['waf_whitelisted_ips'] ?? '');
@@ -671,12 +668,10 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
         // Always blocks unauthenticated access to upgrade.php and setup-config.php (which bypass auth_redirect()
         // during install/upgrade windows). For update-core.php, block unauthenticated non-GET/HEAD requests or
         // action-bearing requests, while letting plain GET/HEAD visits from expired admin tabs reach WP's auth_redirect().
-        $decoded_upgrade_path  = strtolower(rawurldecode((string) (wp_parse_url($request_uri, PHP_URL_PATH) ?: $request_uri)));
-        $decoded_upgrade_query = strtolower(rawurldecode((string) (wp_parse_url($request_uri, PHP_URL_QUERY) ?: '')));
-        $is_upgrade_setup_path = str_contains($decoded_upgrade_path, 'wp-admin/upgrade.php')
-            || str_contains($decoded_upgrade_path, 'wp-admin/setup-config.php');
-        $is_mutating_update_core = str_contains($decoded_upgrade_path, 'wp-admin/update-core.php')
-            && (!in_array($raw_method, ['GET', 'HEAD'], true) || preg_match('/(?:^|&)action=/', $decoded_upgrade_query) === 1);
+        $is_upgrade_setup_path = self::matches_target('#/wp-admin/(?:upgrade|setup-config)\.php(?:/|$)#D', $path, $script);
+        $is_mutating_update_core = self::matches_target('#/wp-admin/update-core\.php(?:/|$)#D', $path, $script)
+            && (!in_array($raw_method, ['GET', 'HEAD'], true) || array_key_exists('action', $ctx->queryParams)
+                || preg_match('/(?:^|&)action=/i', rawurldecode($ctx->query)) === 1);
 
         if ($is_upgrade_setup_path || $is_mutating_update_core) {
             if (!FirewallEngine::is_authenticated_administrator()) {
@@ -685,7 +680,7 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
                     __('Unauthenticated access to WordPress upgrade/setup endpoints is blocked (CVE-2026-119977 upgrade-window RCE defense).', 'webcare-pro-security'),
                     [
                         'category'    => 'Upgrade-Window RCE Defense',
-                        'path'        => $decoded_upgrade_path,
+                        'path'        => $path,
                         'status_code' => 403,
                     ],
                     95
@@ -695,8 +690,7 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
 
         // Rule 23: Lockdown install.php & upgrade.php on Already Installed Sites
         if (!empty($settings['waf_block_install_php'])) {
-            $clean_path = strtolower(wp_parse_url($request_uri, PHP_URL_PATH) ?: $request_uri);
-            if (str_contains($clean_path, 'wp-admin/install.php') || str_contains($clean_path, 'wp-admin/upgrade.php')) {
+            if (self::matches_target('#/wp-admin/(?:install|upgrade)\.php(?:/|$)#D', $path, $script)) {
                 if (function_exists('is_blog_installed') && is_blog_installed()) {
                     $is_admin = FirewallEngine::is_authenticated_administrator();
                     if (!$is_admin) {
@@ -766,7 +760,7 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
 
         // Check Active Virtual Patches (Tier 1: In-Memory WAF Lite Shield)
         if (class_exists(VirtualPatchManager::class)) {
-            $vpatch_rule = VirtualPatchManager::evaluate_request($client_ip, $request_uri);
+            $vpatch_rule = VirtualPatchManager::evaluate_request($client_ip, $request_uri, $ctx);
             if ($vpatch_rule !== null) {
                 if (class_exists(ThreatIntelNetwork::class)) {
                     ThreatIntelNetwork::record_consensus_beacon($client_ip, $vpatch_rule['name'] ?? 'Virtual Patch Violation', ['category' => 'Virtual Patch']);

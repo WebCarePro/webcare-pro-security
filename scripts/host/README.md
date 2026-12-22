@@ -38,3 +38,7 @@ The launcher recognizes a temporary administrator exemption only for a verified 
 Early body inspection is bounded to 64 KiB and 256 entries including keys and values. Custom rules check JSON fields and text within that budget. When early inspection is incomplete, direct script targets remain restricted and normal WordPress routes receive a separate bounded runtime check.
 
 Install the launcher from the same revision as the plugin and recompile the signed policy after changing proxy settings or the site certificate pin. For Cloudflare, the server must supply the expected origin secret or verify a dedicated client certificate and export the validated leaf certificate and verification status to PHP. The signed policy carries the configured certificate fingerprint. For other trusted proxies, confirm the header contract under Firewall → Rules & Presets. The optional preload pause remains separate from the runtime firewall configuration.
+
+### Proxy and early firewall setup
+
+For Cloudflare origin secret verification, configure the edge to overwrite `X-WebCare-Origin-Secret`. Other header names do not count as proof. Keep an independent hosting login while testing the change. Install the matching optional launcher and regenerate its signed policy together. Temporary and rule-specific exceptions are evaluated in WordPress. If a visitor cannot be identified, shared proxy addresses remain ineligible for individual privileges and automatic bans.

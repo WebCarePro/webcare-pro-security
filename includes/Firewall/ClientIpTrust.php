@@ -15,19 +15,12 @@ if (!defined('ABSPATH')) {
  * ClientIpTrust
  *
  * Clean-slate Firewall domain proxy-trust and Cloudflare Origin Lock verifier.
- * Enforces constant-time verification of X-WebCare-Origin-Secret (plus legacy
- * X-Origin-Secret / CF-Origin-Secret aliases) or mTLS Authenticated Origin Pulls,
+ * Enforces constant-time verification of X-WebCare-Origin-Secret or mTLS Authenticated Origin Pulls,
  * and loads verified local Cloudflare Anycast CIDRs with zero outbound egress.
  *
  * Author: Mir Alamin (WebCare Pro)
  */
 final class ClientIpTrust {
-
-    public const array ORIGIN_SECRET_SERVER_KEYS = [
-        'HTTP_X_WEBCARE_ORIGIN_SECRET',
-        'HTTP_X_ORIGIN_SECRET',
-        'HTTP_CF_ORIGIN_SECRET',
-    ];
 
     /** @var list<string>|null */
     private static ?array $cachedCidrs = null;
@@ -107,8 +100,7 @@ final class ClientIpTrust {
     }
 
     /**
-     * Constant-time verification of Cloudflare Origin Secret header
-     * (`X-WebCare-Origin-Secret` primary, plus `X-Origin-Secret` / `CF-Origin-Secret` aliases).
+     * Only the exact header overwritten by the site's edge rule can prove origin.
      *
      * @param string                    $expectedSecret
      * @param array<string, mixed>|null $server Optional $_SERVER override.
@@ -118,20 +110,13 @@ final class ClientIpTrust {
             return false;
         }
 
-        $srv            = $server ?? $_SERVER;
-        $incomingSecret = '';
-
-        foreach (self::ORIGIN_SECRET_SERVER_KEYS as $headerKey) {
-            if (isset($srv[$headerKey]) && is_string($srv[$headerKey])) {
-                // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Exact secret bytes are length and control-char validated before hash_equals().
-                $candidate = $server === null ? (string) wp_unslash($srv[$headerKey]) : $srv[$headerKey];
-                if ($candidate !== '') {
-                    $incomingSecret = $candidate;
-                    break;
-                }
-            }
+        $srv = $server ?? $_SERVER;
+        $raw = $srv['HTTP_X_WEBCARE_ORIGIN_SECRET'] ?? '';
+        if (!is_string($raw) || strlen($raw) > 1024) {
+            return false;
         }
 
+        $incomingSecret = $server === null ? (string) wp_unslash($raw) : $raw;
         $len = strlen($incomingSecret);
         if ($len === 0 || $len > 512 || preg_match('/[\x00-\x1F\x7F]/', $incomingSecret) === 1) {
             return false;

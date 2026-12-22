@@ -21,7 +21,7 @@ if (!defined('ABSPATH')) {
  *
  * Focused WordPress 7.2 "Vince" public surface evaluator:
  *  - Protects WordPress 7.2's new `/?random` and `/random/` random-content redirect endpoints
- *    against cache-bypassing `ORDER BY RAND()` flood DoS via zero-MySQL `VelocityLimiter`.
+ *    against excessive random-content requests via the local velocity limiter.
  *  - Blocks guest author-enumeration pivots (`/?random&author=1`, `/random/?author_name=admin`)
  *    when user-enumeration defense is active.
  *  - Respects global `waf_mode === 'disabled'` and permits authenticated users & normal browsing.
@@ -134,6 +134,10 @@ final readonly class WordPress72SurfaceEvaluator implements WafEvaluatorInterfac
      * Identify WordPress 7.2 `/?random` or `/random/` content redirect requests.
      */
     public static function isRandomRedirectRequest(RequestContext $ctx): bool {
+        // WordPress only selects random content on GET and HEAD, never on form submissions.
+        if (!in_array($ctx->method, ['GET', 'HEAD'], true)) {
+            return false;
+        }
         if (array_key_exists('random', $ctx->queryParams)) {
             return true;
         }
@@ -141,7 +145,6 @@ final readonly class WordPress72SurfaceEvaluator implements WafEvaluatorInterfac
         if ($rawQuery !== '' && preg_match('/(?:^|&)random(?:=|&|$)/i', $rawQuery) === 1) {
             return true;
         }
-        $path = (string) (wp_parse_url($ctx->uri, PHP_URL_PATH) ?? '');
-        return preg_match('#^/random/?$#i', $path) === 1;
+        return rtrim($ctx->cleanUri, '/') === '/random';
     }
 }

@@ -136,3 +136,7 @@ Save drafts before leaving Settings. If another window saves first, compare the 
 Email acceptance by WordPress is separate from delivery to the mailbox. Webhooks can be queued for later processing. A weekly summary describes logged events and the latest saved scan state. Use Scan History for detailed coverage. Optional AI results require your review and do not grant permission to act.
 
 Background work depends on available scheduling and resources. On a small host start with a smaller scan scope, check free disk space and private directory access, and review deferred or incomplete work before increasing the workload.
+
+### Proxy and early firewall setup
+
+For Cloudflare origin secret verification, configure the edge to overwrite `X-WebCare-Origin-Secret`. Other header names do not count as proof. Keep an independent hosting login while testing the change. Install the matching optional launcher and regenerate its signed policy together. Temporary and rule-specific exceptions are evaluated in WordPress. If a visitor cannot be identified, shared proxy addresses remain ineligible for individual privileges and automatic bans.

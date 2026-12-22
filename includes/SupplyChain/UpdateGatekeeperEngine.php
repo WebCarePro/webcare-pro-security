@@ -1,6 +1,9 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\SupplyChain;
 
+use WebCareProScanner\Firewall\Core\ClientIpResolver;
 use WebCareProScanner\System\AuditLogger;
 use WebCareProScanner\Notifications\NotificationDispatcher;
 
@@ -46,7 +49,7 @@ class UpdateGatekeeperEngine {
         }
 
         $target = (string) ($hook_extra['plugin'] ?? ($hook_extra['theme'] ?? 'core'));
-        $client_ip = isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '';
+        $client_ip = self::verified_upgrade_ip();
 
         $lock_payload = [
             'target'     => $target,
@@ -59,6 +62,20 @@ class UpdateGatekeeperEngine {
         update_option(self::LOCK_OPTION_KEY, $lock_payload, false);
 
         return $returnStatus;
+    }
+
+    private static function verified_upgrade_ip(): string {
+        $ip = ClientIpResolver::get_trust_contract()['verified_client_ip'];
+        return $ip !== '' && ClientIpResolver::is_client_identity_verified() && !ClientIpResolver::is_shared_proxy_peer($ip)
+            ? $ip : '';
+    }
+
+    /** Never allow an anonymous request through an upgrade lock on the strength of an address alone. */
+    public static function owns_upgrade_lock(array $lock, string $client_ip): bool {
+        $owner = (int) ($lock['user_id'] ?? 0);
+        return $owner > 0 && $client_ip !== '' && ($lock['ip'] ?? '') === $client_ip
+            && self::verified_upgrade_ip() === $client_ip
+            && function_exists('get_current_user_id') && get_current_user_id() === $owner;
     }
 
     /**

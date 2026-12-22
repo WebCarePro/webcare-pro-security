@@ -65,7 +65,7 @@ final class AllowlistManager {
     }
 
     public static function is_ip_whitelisted(string $ip, ?string $whitelist_str = null): bool {
-        $ip = trim($ip);
+        $ip = ClientIpResolver::canonical_address(trim($ip));
         if (empty($ip)) {
             return false;
         }
@@ -90,10 +90,8 @@ final class AllowlistManager {
             $override_ips = is_array(WEBCAREPROSCAN_OVERRIDE_WHITELIST_IP) ? WEBCAREPROSCAN_OVERRIDE_WHITELIST_IP : explode(',', (string) WEBCAREPROSCAN_OVERRIDE_WHITELIST_IP);
             foreach ($override_ips as $override_ip) {
                 $override_ip = trim($override_ip);
-                if (!empty($override_ip)) {
-                    if ($override_ip === $ip || (strpos($override_ip, '/') !== false && FirewallEngine::ip_in_range($ip, $override_ip))) {
-                        return true;
-                    }
+                if ($override_ip !== '' && ClientIpResolver::ip_in_range($ip, $override_ip)) {
+                    return true;
                 }
             }
         }
@@ -108,11 +106,7 @@ final class AllowlistManager {
             if ($clean === '') {
                 continue;
             }
-            if ($clean === $ip) {
-                return true;
-            }
-            // Simple CIDR / subnet support
-            if (strpos($clean, '/') !== false && FirewallEngine::ip_in_range($ip, $clean)) {
+            if (ClientIpResolver::ip_in_range($ip, $clean)) {
                 return true;
             }
         }
@@ -256,7 +250,7 @@ final class AllowlistManager {
                     if ($target_ip === '') {
                         continue;
                     }
-                    if ($target_ip === $ip || (strpos($target_ip, '/') !== false && FirewallEngine::ip_in_range($ip, $target_ip))) {
+                    if (ClientIpResolver::ip_in_range($ip, $target_ip)) {
                         $ip_matched = true;
                         break;
                     }
@@ -624,7 +618,7 @@ final class AllowlistManager {
 
         // Check if this IP has granular rule or category scoping
         $all_meta = FirewallEngine::get_all_whitelist_meta();
-        $meta = $all_meta[$client_ip] ?? null;
+        $meta = $all_meta[ClientIpResolver::canonical_address($client_ip)] ?? null;
 
         if ($meta && !empty($meta['expires_at']) && time() > (int) $meta['expires_at']) {
             return [

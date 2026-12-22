@@ -1,3 +1,8 @@
+v:0.0.1 - 2026-12-23
+- Apply account and firewall checks consistently across WordPress routes and REST requests. Require mandatory two-factor setup before MCP approval.
+- Verify forwarded visitor addresses, use one Cloudflare proof header and match equivalent IPv6 addresses consistently.
+- Preserve session evidence, limit update exceptions to their owner and keep SQL inspection active across plugin routes.
+
 v:0.0.1 - 2026-12-22
 - Limit mandatory two-factor setup to the enrollment screen, apply sign-in lockouts to passkeys and count simultaneous application password approvals safely.
 - Require verified network information for firewall exceptions and keep missing or shared server addresses from receiving local privileges.

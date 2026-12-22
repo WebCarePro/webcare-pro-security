@@ -24,6 +24,9 @@ declare(strict_types=1);
 
 namespace WebCareProScanner\Firewall\CustomRules;
 
+use WebCareProScanner\Contracts\RequestContext;
+use WebCareProScanner\Core\CanonicalRouteParser;
+
 if (!defined('ABSPATH')) {
     exit;
 }
@@ -1512,7 +1515,7 @@ class ModularFirewallSynthesizer {
      *
      * @return array|null Returns violation array if blocked/monitored, null if safe.
      */
-    public static function evaluate_runtime_modular_rules(): ?array {
+    public static function evaluate_runtime_modular_rules(?RequestContext $ctx = null): ?array {
         self::$runtime_exempt_rule_ids = [];
         self::$runtime_custom_allow_matched = false;
         $rules = self::get_active_rules();
@@ -1520,22 +1523,10 @@ class ModularFirewallSynthesizer {
             return null;
         }
 
-        $uri    = isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '';
-        $method = isset($_SERVER['REQUEST_METHOD']) ? strtoupper(sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD']))) : 'GET';
-        $effective_method = class_exists('\\WebCareProScanner\\Contracts\\RequestContext')
-            ? \WebCareProScanner\Contracts\RequestContext::resolve_effective_method(
-                $method,
-                [],
-                // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Pre-dispatch method-override resolution
-                is_array($_GET) ? wp_unslash($_GET) : [],
-                // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Pre-dispatch method-override resolution
-                is_array($_POST) ? wp_unslash($_POST) : [],
-                is_array($_SERVER) ? wp_unslash($_SERVER) : []
-            )
-            : $method;
-        $ip     = class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')
-            ? \WebCareProScanner\Firewall\FirewallEngine::get_client_ip()
-            : '127.0.0.1';
+        $ctx ??= RequestContext::from_globals();
+        $method = $ctx->method;
+        $effective_method = $ctx->effectiveMethod;
+        $ip = $ctx->ip;
 
         // 1. Tiered Context-Aware Whitelist & Admin Safety Check
         $fw_settings = class_exists('\\WebCareProScanner\\System\\SettingsManager')
@@ -1557,9 +1548,11 @@ class ModularFirewallSynthesizer {
         // (abspath_lock, tamper_guard, upload_guard) execute unconditionally, while only skipping
         // Phase C operational heuristics (ajax_shield, rest_guard, cve_patch, egress_lock) for verified admins.
 
-        $clean_uri = strtolower((string) strtok($uri, '?'));
+        $clean_uri = $ctx->cleanUri;
+        $script_name = $ctx->server['SCRIPT_NAME'] ?? '';
+        $script = is_string($script_name) && $script_name !== '' ? strtolower(CanonicalRouteParser::normalize_path($script_name)) : '';
         if (
-            strpos($clean_uri, 'wp-cron.php') !== false
+            str_ends_with($clean_uri, '/wp-cron.php')
             && class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')
             && \WebCareProScanner\Firewall\FirewallEngine::is_server_origin_or_loopback($ip)
         ) {
@@ -1569,10 +1562,9 @@ class ModularFirewallSynthesizer {
         $is_rescue_paused = class_exists('\\WebCareProScanner\\Firewall\\RescueAssistantManager')
             && \WebCareProScanner\Firewall\RescueAssistantManager::is_strict_paused();
 
-        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Pre-dispatch security inspection of raw AJAX action token
-        $req_action = isset($_REQUEST['action']) ? self::normalize_action_token(sanitize_text_field(wp_unslash($_REQUEST['action']))) : '';
-        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Pre-dispatch security inspection of REST query route smuggling
-        $rest_query = isset($_GET['rest_route']) ? strtolower(sanitize_text_field(wp_unslash($_GET['rest_route']))) : '';
+        $action = $ctx->formParams['action'] ?? $ctx->queryParams['action'] ?? '';
+        $req_action = is_string($action) ? self::normalize_action_token(sanitize_text_field(wp_unslash($action))) : '';
+        $rest_query = $ctx->restRoute;
         $payload_rx = '/(?:\bunion\s+all\s+select\b|\bselect\b.{1,40}\bfrom\b.{1,40}\bwp_users\b|sleep\s*\(\s*\d+\s*\)|benchmark\s*\(|<script\b|javascript:|wp_capabilities|(?:(?:"|\'|\b)(?:role|default_role|user_role|capabilities)\b[^a-z0-9_]{0,20}\badministrator\b)|s:13:"administrator")/i';
 
         // Complete a partial preload with the runtime reader's bounded window.
@@ -1601,7 +1593,6 @@ class ModularFirewallSynthesizer {
             || ($files_payload !== '' && preg_match($payload_rx, $files_payload))
         );
 
-        $visual_ctx = null;
         $exempt_all_heuristics = false;
         $exempt_ids = [];
 
@@ -1648,13 +1639,8 @@ class ModularFirewallSynthesizer {
 
             try {
                 if (!empty($r['conditions']) && is_array($r['conditions']) && class_exists(VisualRuleExpressionEngine::class)) {
-                    if ($visual_ctx === null && class_exists('\\WebCareProScanner\\Contracts\\RequestContext')) {
-                        $visual_ctx = \WebCareProScanner\Contracts\RequestContext::from_globals();
-                    }
-                    if ($visual_ctx !== null) {
-                        $grp_logic      = strtoupper((string) ($r['group_logic'] ?? 'OR')) === 'AND' ? 'AND' : 'OR';
-                        $matched_custom = VisualRuleExpressionEngine::evaluate_groups($r['conditions'], $visual_ctx, $grp_logic);
-                    }
+                    $grp_logic      = strtoupper((string) ($r['group_logic'] ?? 'OR')) === 'AND' ? 'AND' : 'OR';
+                    $matched_custom = VisualRuleExpressionEngine::evaluate_groups($r['conditions'], $ctx, $grp_logic);
                 } else {
                     $target_uri_l = strtolower(trim((string) ($r['target_uri'] ?? '')));
                     $tp           = !empty($r['target_param'])
@@ -1889,13 +1875,8 @@ class ModularFirewallSynthesizer {
             $matched_custom = false;
             try {
                 if (!empty($r['conditions']) && is_array($r['conditions']) && class_exists(VisualRuleExpressionEngine::class)) {
-                    if ($visual_ctx === null && class_exists('\\WebCareProScanner\\Contracts\\RequestContext')) {
-                        $visual_ctx = \WebCareProScanner\Contracts\RequestContext::from_globals();
-                    }
-                    if ($visual_ctx !== null) {
-                        $grp_logic      = strtoupper((string) ($r['group_logic'] ?? 'OR')) === 'AND' ? 'AND' : 'OR';
-                        $matched_custom = VisualRuleExpressionEngine::evaluate_groups($r['conditions'], $visual_ctx, $grp_logic, true);
-                    }
+                    $grp_logic      = strtoupper((string) ($r['group_logic'] ?? 'OR')) === 'AND' ? 'AND' : 'OR';
+                    $matched_custom = VisualRuleExpressionEngine::evaluate_groups($r['conditions'], $ctx, $grp_logic, true);
                 } else {
                     $target_uri_l = strtolower(trim((string) ($r['target_uri'] ?? '')));
                     $tp           = !empty($r['target_param'])
@@ -2014,8 +1995,8 @@ class ModularFirewallSynthesizer {
 
             // Category 1: abspath_lock / tamper_guard (Direct HTTP request to standalone or checksum-modified PHP script)
             if (in_array($cat, ['abspath_lock', 'tamper_guard'], true) && !empty($r['target_uri'])) {
-                $target_suffix = strtolower(ltrim((string) $r['target_uri'], '/\\'));
-                if ($target_suffix !== '' && str_ends_with($clean_uri, $target_suffix)) {
+                $target_suffix = strtolower(rtrim(CanonicalRouteParser::normalize_path((string) $r['target_uri']), '/'));
+                if ($target_suffix !== '' && (str_contains($clean_uri . '/', $target_suffix . '/') || str_ends_with($script, $target_suffix))) {
                     return self::build_violation(
                         $r,
                         ($cat === 'tamper_guard')
@@ -2028,7 +2009,8 @@ class ModularFirewallSynthesizer {
 
             // Category 2: ajax_shield (Targeted guest AJAX action — exempt logged-in users)
             if ($cat === 'ajax_shield' && !$is_logged_in && !empty($r['target_value'])) {
-                if (str_contains($clean_uri, 'admin-ajax.php') && $req_action !== '' && $req_action === strtolower((string) $r['target_value'])) {
+                if ((str_contains($clean_uri . '/', '/admin-ajax.php/') || str_ends_with($script, '/admin-ajax.php'))
+                    && $req_action !== '' && $req_action === strtolower((string) $r['target_value'])) {
                     // A. Block unauthorized multipart file uploads on guest AJAX
                     // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Runtime WAF inspection blocking multipart uploads on unprotected guest AJAX actions
                     if (!empty($r['block_uploads']) && !empty($_FILES)) {
@@ -2069,8 +2051,8 @@ class ModularFirewallSynthesizer {
 
             // Category 3: rest_guard (Permissive REST route guard — exempt logged-in users)
             if ($cat === 'rest_guard' && !$is_logged_in && !empty($r['target_uri'])) {
-                $target_route = strtolower(rtrim((string) $r['target_uri'], '/'));
-                if (($target_route !== '' && str_contains($clean_uri, '/wp-json' . $target_route)) || ($rest_query !== '' && str_starts_with($rest_query, $target_route))) {
+                $target_route = strtolower(rtrim(CanonicalRouteParser::normalize_path((string) $r['target_uri']), '/'));
+                if ($target_route !== '' && ($rest_query === $target_route || str_starts_with($rest_query, $target_route . '/'))) {
                     if (empty($methods) || in_array($method, $methods, true) || in_array($effective_method, $methods, true)) {
                         if ($is_smart) {
                             // In 48h Smart Learning mode, permit clean requests while enforcing SQLi/XSS & rate limits

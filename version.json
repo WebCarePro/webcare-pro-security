@@ -6,13 +6,13 @@
   "requires_php": "8.3",
   "download_url": "https://raw.githubusercontent.com/WebCarePro/webcare-pro-security/main/webcare-pro-security.zip",
   "manifest_url": "https://raw.githubusercontent.com/WebCarePro/webcare-pro-security/main/includes/System/plugin-manifest.json",
-  "released_at": "2026-12-22",
+  "released_at": "2026-12-23",
   "author": "Mir Alamin (WebCare Pro)",
   "author_homepage": "https://profiles.wordpress.org/miralamin/",
   "homepage": "https://github.com/WebCarePro/webcare-pro-security",
   "sections": {
     "description": "Enterprise-grade WordPress security scanner, Web Application Firewall, file integrity watchdog, and Cloudflare edge armor engineered by Mir Alamin.",
-    "changelog": "v:0.0.1 - 2026-12-22\n- Limit mandatory two-factor setup to the enrollment screen, apply sign-in lockouts to passkeys and count simultaneous application password approvals safely.\n- Require verified network information for firewall exceptions and keep missing or shared server addresses from receiving local privileges.\n- Bind early firewall exemptions to active administrator sessions and verified visitor addresses. End exemptions when sessions or administrator permissions are revoked.\n- Check request limits and emergency restrictions against the intended route. Inspect JSON in custom rules and continue partial early inspections in WordPress.\n- Verify Cloudflare visitor addresses with site-specific proof and require an explicit header choice for other trusted proxies.\n- Keep shared proxy addresses out of visitor privileges and shared lockouts. Check MCP network restrictions against verified addresses.\n- Move emergency firewall recovery to server configuration and show owners when a check could not finish.\n- Restrict MCP sign-in redirects to registered callbacks and let owners open and close a short pairing window.\n- Recover missing background scan steps, use more of each worker window and show saved progress and scheduling delays.\n- Prevent incompatible SQLite scan history from causing a fatal error when a scan starts.\n- Continue final scan checks within the background worker time limit after the browser closes.\n- Animate scan progress and prevent scheduled workers from taking ownership of private scan history.\n- Restore the classic scanner banner, status panel and three scan cards.\n- Preserve scan progress and completion markers on WordPress sites using persistent object caching.\n- Highlight the protection label and Settings icons, and restore the amber Docs links.\n- Restore Settings category cards and shortcuts, and show the installed version beside the WebCare Pro logo."
+    "changelog": "v:0.0.1 - 2026-12-23\n- Apply account and firewall checks consistently across WordPress routes and REST requests. Require mandatory two-factor setup before MCP approval.\n- Verify forwarded visitor addresses, use one Cloudflare proof header and match equivalent IPv6 addresses consistently.\n- Preserve session evidence, limit update exceptions to their owner and keep SQL inspection active across plugin routes."
   },
   "previous_versions": []
 }

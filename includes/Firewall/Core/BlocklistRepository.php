@@ -29,6 +29,10 @@ final class BlocklistRepository {
         if (AutomaticBanPolicy::uses_scoped_enforcement()) {
             return null;
         }
+        $ip = ClientIpResolver::canonical_address(trim($ip));
+        if ($ip === '') {
+            return null;
+        }
         $record = FastLocalStore::get(self::AUTOMATIC_BANS, $ip);
         return is_array($record) ? $record : null;
     }
@@ -61,7 +65,8 @@ final class BlocklistRepository {
         }
 
         // Hard Guard: Local loopback can NEVER be blocked
-        if (in_array($ip, ['127.0.0.1', '::1'], true)) {
+        $ip = ClientIpResolver::canonical_address(trim($ip));
+        if ($ip === '' || in_array($ip, ['127.0.0.1', '::1'], true)) {
             return null;
         }
 
@@ -71,11 +76,7 @@ final class BlocklistRepository {
             if ($clean === '') {
                 continue;
             }
-            if ($clean === $ip) {
-                return $clean;
-            }
-            // Simple CIDR / subnet support
-            if (strpos($clean, '/') !== false && FirewallEngine::ip_in_range($ip, $clean)) {
+            if (ClientIpResolver::ip_in_range($ip, $clean)) {
                 return $clean;
             }
         }
@@ -112,7 +113,10 @@ final class BlocklistRepository {
     ): bool {
         self::$last_ban_cf_result = ['cf_sync_state' => 'disabled', 'operation_id' => null];
         $ip = trim($ip);
-        if (!filter_var($ip, FILTER_VALIDATE_IP) && strpos($ip, '/') === false) {
+        if (!str_contains($ip, '/')) {
+            $ip = ClientIpResolver::canonical_address($ip);
+        }
+        if ($ip === '') {
             return false;
         }
 
@@ -274,6 +278,9 @@ final class BlocklistRepository {
      */
     public static function remove_blocked_ip(string $ip): bool {
         $ip = trim($ip);
+        if (!str_contains($ip, '/')) {
+            $ip = ClientIpResolver::canonical_address($ip);
+        }
         if (empty($ip)) {
             return false;
         }
@@ -288,7 +295,7 @@ final class BlocklistRepository {
         $new_lines = [];
         foreach ($lines as $line) {
             $entry_ip = trim(preg_split('/[\s#]+/', $line)[0] ?? '');
-            if ($entry_ip === $ip) {
+            if ($entry_ip === $ip || (!str_contains($entry_ip, '/') && ClientIpResolver::canonical_address($entry_ip) === $ip)) {
                 $changed = true;
                 continue;
             }

@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace WebCareProScanner\Contracts;
 
+use WebCareProScanner\Core\CanonicalRouteParser;
 use WebCareProScanner\Firewall\Core\ClientIpResolver;
 
 if (!defined('ABSPATH')) {
@@ -209,14 +210,11 @@ class RequestContext {
         if (isset($this->params['action']) && is_string($this->params['action'])) {
             $this->ajaxAction = strtolower(trim(sanitize_text_field($this->params['action'])));
         }
-        $rest_q = isset($this->queryParams['rest_route']) && is_string($this->queryParams['rest_route'])
-            ? strtolower(trim(sanitize_text_field($this->queryParams['rest_route'])))
-            : '';
-        if ($rest_q !== '') {
-            $this->restRoute = '/' . ltrim($rest_q, '/');
-        } elseif (($pos = strpos($this->cleanUri, '/wp-json')) !== false) {
-            $this->restRoute = '/' . ltrim(substr($this->cleanUri, $pos + 8), '/');
-        }
+        $this->restRoute = strtolower(CanonicalRouteParser::resolve_rest_route(
+            ['REQUEST_URI' => $this->uri] + $this->server,
+            $this->formParams,
+            $this->queryParams
+        ));
     }
 
     /**
@@ -398,15 +396,8 @@ class RequestContext {
         if (isset($ctx->params['action']) && is_string($ctx->params['action'])) {
             $ctx->ajaxAction = strtolower(trim(sanitize_text_field($ctx->params['action'])));
         }
-        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Pre-dispatch REST query extraction
-        $rest_q = isset($_GET['rest_route']) && is_string($_GET['rest_route']) ? strtolower(trim(sanitize_text_field(wp_unslash($_GET['rest_route'])))) : '';
-        if ($rest_q !== '') {
-            $ctx->restRoute = '/' . ltrim($rest_q, '/');
-        } elseif (($pos = strpos($ctx->cleanUri, '/wp-json')) !== false) {
-            $ctx->restRoute = '/' . ltrim(substr($ctx->cleanUri, $pos + 8), '/');
-        }
+        $ctx->restRoute = strtolower(CanonicalRouteParser::resolve_rest_route());
 
-        // Resolve target plugin/theme slug heuristic from URI or REST namespace
         if (preg_match('#/wp-content/(?:plugins|themes)/([a-z0-9_-]+)#i', $ctx->cleanUri, $m)) {
             $ctx->targetSlug = strtolower($m[1]);
         } elseif ($ctx->restRoute !== '' && preg_match('#^/([a-z0-9_-]+)/v\d+#i', $ctx->restRoute, $m)) {
@@ -471,27 +462,12 @@ class RequestContext {
         if ($base === '') {
             $base = 'GET';
         }
-        $override = '';
-        foreach (['x-http-method-override', 'x-method-override', 'x-http-method'] as $hdrKey) {
-            if (!empty($headers[$hdrKey]) && is_string($headers[$hdrKey])) {
-                $override = strtoupper(trim($headers[$hdrKey]));
-                break;
-            }
-        }
-        if ($override === '') {
-            foreach (['HTTP_X_HTTP_METHOD_OVERRIDE', 'HTTP_X_METHOD_OVERRIDE', 'HTTP_X_HTTP_METHOD'] as $srvKey) {
-                if (!empty($server[$srvKey]) && is_string($server[$srvKey])) {
-                    $override = strtoupper(trim($server[$srvKey]));
-                    break;
-                }
-            }
-        }
-        if ($override === '' && !empty($queryParams['_method']) && is_string($queryParams['_method'])) {
-            $override = strtoupper(trim($queryParams['_method']));
-        }
-        if ($override === '' && !empty($formParams['_method']) && is_string($formParams['_method'])) {
-            $override = strtoupper(trim($formParams['_method']));
-        }
+        // WP_REST_Server prioritizes the query override. Other framework hints are secondary.
+        $candidate = $queryParams['_method']
+            ?? $headers['x-http-method-override'] ?? $server['HTTP_X_HTTP_METHOD_OVERRIDE']
+            ?? $headers['x-method-override'] ?? $server['HTTP_X_METHOD_OVERRIDE']
+            ?? $headers['x-http-method'] ?? $server['HTTP_X_HTTP_METHOD'] ?? $formParams['_method'] ?? '';
+        $override = is_string($candidate) ? strtoupper(trim($candidate)) : '';
 
         $allowedVerbs = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'TRACE', 'TRACK', 'CONNECT', 'DEBUG'];
         if ($override !== '' && in_array($override, $allowedVerbs, true)) {

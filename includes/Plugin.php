@@ -32,6 +32,13 @@ class Plugin {
         add_action('wp_ajax_webcare_flush_cf_ban_queue', $handler);
     }
 
+    /** A final dispatch hook covers REST requests introduced by WordPress rewrites. */
+    private static function register_rest_protections(): void {
+        \WebCareProScanner\Auth\ApplicationPasswordSentinel::init();
+        \WebCareProScanner\WordPress\RestApiInventory::init();
+        \WebCareProScanner\Firewall\NextGen\AbilitiesApiShield::registerRuntimeHooks();
+    }
+
     private function init(): void {
         try {
             \WebCareProScanner\Vault\VaultLocator::resolveRoot();
@@ -288,32 +295,35 @@ class Plugin {
             || str_contains($uri_lower, 'account')
             || str_contains($uri_lower, 'webcareproscan_2fa');
 
-        // Auth guards: boot on wp-login, custom login pages/POSTs, WooCommerce/Membership login surfaces, XML-RPC, REST, Admin, CLI
-        if (
-            in_array($route_class, [
-                \WebCareProScanner\Contracts\RouteClass::AuthLogin,
-                \WebCareProScanner\Contracts\RouteClass::Membership,
-                \WebCareProScanner\Contracts\RouteClass::Commerce,
-                \WebCareProScanner\Contracts\RouteClass::RestApi,
-            ], true)
+        // Classifying a store or GraphQL route must not suppress its authentication checks.
+        $needs_auth = in_array($route_class, [
+            \WebCareProScanner\Contracts\RouteClass::GraphQL,
+            \WebCareProScanner\Contracts\RouteClass::AuthLogin,
+            \WebCareProScanner\Contracts\RouteClass::Membership,
+            \WebCareProScanner\Contracts\RouteClass::Commerce,
+            \WebCareProScanner\Contracts\RouteClass::RestApi,
+        ], true)
             || $has_login_post
             || $hints_custom_login
             || $is_xmlrpc
             || $is_admin
-            || $is_cli
-        ) {
+            || $is_cli;
+        if ($needs_auth) {
             \WebCareProScanner\Auth\TwoFactorAuth::init();
             \WebCareProScanner\Auth\LoginHardening::init();
             \WebCareProScanner\Auth\WebAuthnManager::init();
         }
 
-        // Application Passwords, REST inventory, and WordPress 7.2 Abilities runtime guards strictly belong on REST API, XML-RPC, Admin, and CLI
         if ($route_class === \WebCareProScanner\Contracts\RouteClass::RestApi || $is_xmlrpc || $is_admin || $is_cli) {
-            \WebCareProScanner\Auth\ApplicationPasswordSentinel::init();
-            \WebCareProScanner\WordPress\RestApiInventory::init();
-            if (class_exists(\WebCareProScanner\Firewall\NextGen\AbilitiesApiShield::class)) {
-                \WebCareProScanner\Firewall\NextGen\AbilitiesApiShield::registerRuntimeHooks();
-            }
+            self::register_rest_protections();
+        } else {
+            // The REST server can be created after early classification, including by other plugins.
+            add_action('rest_api_init', static function () use ($needs_auth): void {
+                if (!$needs_auth) {
+                    \WebCareProScanner\Auth\TwoFactorAuth::init();
+                }
+                self::register_rest_protections();
+            }, 0, 0);
         }
 
         // Session binding and forensics protect any logged-in session, REST passkey/auth logins, and custom logins

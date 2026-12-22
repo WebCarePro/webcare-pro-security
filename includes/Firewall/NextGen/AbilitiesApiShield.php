@@ -232,23 +232,7 @@ final readonly class AbilitiesApiShield implements WafEvaluatorInterface {
      * Extract normalized `/wp-abilities/v1/...` path if this request targets the WP 7.0 Abilities API.
      */
     public static function extract_abilities_path(RequestContext $ctx): ?string {
-        $uri_lower = strtolower($ctx->uri);
-
-        if (preg_match('#/wp-json(/wp-abilities/v\d+/[^\s?]*)#i', $ctx->uri, $m)) {
-            return strtolower($m[1]);
-        }
-
-        if (str_contains($uri_lower, 'rest_route=')) {
-            $rest_route = (string) ($ctx->queryParams['rest_route'] ?? '');
-            if ($rest_route === '' && preg_match('/[?&]rest_route=([^&]+)/i', $ctx->uri, $qm)) {
-                $rest_route = rawurldecode($qm[1]);
-            }
-            if ($rest_route !== '' && preg_match('#^/?wp-abilities/v\d+/#i', $rest_route)) {
-                return '/' . ltrim(strtolower($rest_route), '/');
-            }
-        }
-
-        return null;
+        return preg_match('#^/wp-abilities/v\d+/#D', $ctx->restRoute) === 1 ? $ctx->restRoute : null;
     }
 
     /**
