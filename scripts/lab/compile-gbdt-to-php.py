@@ -139,7 +139,7 @@ def php_val(v: Any) -> str:
     if isinstance(v, int):
         return str(v)
     if isinstance(v, float):
-        return f"{v:.6f}".rstrip("0").rstrip(".") if "." in f"{v:.6f}" else str(v)
+        return repr(v)
     if isinstance(v, str):
         escaped = v.replace("\\", "\\\\").replace("'", "\\'")
         return f"'{escaped}'"
@@ -159,8 +159,9 @@ def render_quorum_model_php(model: Dict[str, Any]) -> str:
         "",
         "// Calibrated 36-feature 32-tree Monotonic GBDT model (v0.0.1) — verified via quorum-model.php.sig",
         "return [",
-        f"    'format'             => {php_val(model['format'])},",
-        f"    'version'            => {php_val(model['version'])},",
+        f"    'format'                   => {php_val(model['format'])},",
+        f"    'feature_contract_version' => {php_val(model.get('feature_contract_version', 'wcp_gbdt_v1.1'))},",
+        f"    'version'                  => {php_val(model['version'])},",
         f"    'backend'            => {php_val(model.get('backend', 'gbdt'))},",
         f"    'generated_at_utc'   => {php_val(model['generated_at_utc'])},",
         f"    'base_score'         => {php_val(model['base_score'])},",
