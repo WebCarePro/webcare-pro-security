@@ -472,6 +472,7 @@ def main() -> int:
 
     model_payload = {
         "format": "wcp_gbdt_v1",
+        "feature_contract_version": "wcp_gbdt_v1.1",
         "version": "0.0.1",
         "backend": backend,
         "generated_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
