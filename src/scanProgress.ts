@@ -106,3 +106,28 @@ export function scanOutcome(scan: any, detail?: any): ScanOutcome {
   }
   return result(open > 0 ? 'review' : 'clear', true);
 }
+
+/** True only when every file was either freshly checked or matched a verified prior content hash. */
+export function allFilesVerifiedWithReuse(scan: any, detail?: any): boolean {
+  const total = measurement(scan?.total_files);
+  const checked = measurement(scan?.scanned_files);
+  if (!scan || scan.status !== 'completed' || !scan.completed_at || !total || checked !== total) {
+    return false;
+  }
+  const diag = detail?.diagnostics ?? scan.diagnostics;
+  const coverage = detail ? reportCoverage(detail) : reportCoverage({
+    scan, manifest_summary: { is_finalized: true, files_count: total, coverage: scan.coverage },
+  });
+  const enginesCompleted = measurement(diag?.engines_completed);
+  return Boolean(
+    coverage && diag && diag.is_complete === true && diag.engine_status === 'complete'
+    && enginesCompleted !== null && enginesCompleted > 0
+    && coverage.incomplete_engines === 0
+    && coverage.partial_files === 0
+    && coverage.skipped_files === 0
+    && coverage.error_files === 0
+    && coverage.reused_metadata === 0
+    && coverage.reused_verified_bytes > 0
+    && coverage.complete_files + coverage.reused_verified_bytes === total
+  );
+}

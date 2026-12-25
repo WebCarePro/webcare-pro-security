@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-22T20:24:23.132Z",
+  "generated_at": "2026-12-25T09:16:33.685Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -61,11 +61,11 @@
       "size": 546
     },
     "build/admin.asset.php": {
-      "sha256": "db5b9d13f7ba2f32023e43297b8f769224ac04d46e7b232a8bf2a0736cc5cf00",
+      "sha256": "7e54777c11a9f9475368678ce7fea948b9c574a205940e2396efd3c314ac650f",
       "size": 212
     },
     "build/admin.js": {
-      "sha256": "c21ce9d2e70c8f7239260452f4f81465dbac5e231b3d60fb7492ec1a1cffc794",
+      "sha256": "80068400fcd4df7851253601dcd235ab6594cd9a3702c1965671b9b2fa6ea6a6",
       "size": 8198
     },
     "build/base-rtl.css": {
@@ -212,9 +212,9 @@
       "sha256": "0d5d3179a441ce1500e2cd5f8c86c3d7ea056458b8c64a7616e43a45681d20c5",
       "size": 149999
     },
-    "build/part-284.56f36b6d8d.js": {
-      "sha256": "11a4d00f39f211ba83b7e611cb13b9d0267d168dee354328ecf826ebf1282f30",
-      "size": 41958
+    "build/part-284.621d497d07.js": {
+      "sha256": "aaf71eb67106b5d63da69ace2a54b06fb2150aac703ae30cdbe60661f8df894f",
+      "size": 42517
     },
     "build/part-2904.bd89b24fbf.js": {
       "sha256": "2d0517b6689624ebfe6e2c47d0ef7e32630b2944f9ef1fb164103c897a5751a8",
@@ -296,9 +296,9 @@
       "sha256": "202ac92afd2f46e05c55a907b0207209da7126c929182817aee2854c780e3e4f",
       "size": 13753
     },
-    "build/part-4323.9ffda5f705.js": {
-      "sha256": "47d6685c86fe599de81960cbd2605f18f2a713eb51a290b172e23542cd67cd45",
-      "size": 85416
+    "build/part-4323.e0d4e10516.js": {
+      "sha256": "4f48eafaeef22565048f5e01f9cdfe313bc354ba45aec93eea4fceb1c8caa8fb",
+      "size": 85971
     },
     "build/part-4440.4911006f8b.js": {
       "sha256": "6c5f20a2ba3f3f961929012a1eb5879df465751c3a3c561f5ab578b23848bb2b",
@@ -661,8 +661,8 @@
       "size": 50044
     },
     "includes/Api/Controllers/ScanController.php": {
-      "sha256": "437cb467631ec587e56a4a6e26d0d7bb5590c7f5aff6ecef03f76c445069be69",
-      "size": 352695
+      "sha256": "e9eb99d7156b3d478bddf957e9248d1f8617a882ca9a610635a975db2fee9e48",
+      "size": 354306
     },
     "includes/Api/Controllers/SystemController.php": {
       "sha256": "eecee86574caadf45ebe1b2994c1d9822231947a6149c998defedfe5e70045bc",

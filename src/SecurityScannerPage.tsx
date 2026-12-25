@@ -92,7 +92,7 @@ import { getScanTargetInfo, getFindingDisplayTitle, canDeleteIssueFile, isUnconf
 import { copyToClipboard } from './utils/clipboard';
 import { lazyPanel } from './components/ui/lazyPanel';
 
-import { scanOutcome } from './scanProgress';
+import { allFilesVerifiedWithReuse, scanOutcome } from './scanProgress';
 
 export interface SecurityScannerPageProps {
   apiRequest: import('./hooks/useScanRecords').ReportRequest;
@@ -528,8 +528,8 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
       <div className="webcare-scan-launcher-card" style={{ marginBottom: '20px' }}>
         {scanStartError && !scanning && (
           <div role="alert" className="webcare-firewall-rule-card" style={{ padding: 16, marginBottom: 16, overflowWrap: 'anywhere' }}>
-            <strong>Scan start problem</strong>
-            <p style={{ marginBottom: 0 }}>{scanStartError}</p>
+            <strong>{__('Scan start problem', 'webcare-pro-security')}</strong>
+            <p style={{ marginBottom: 0, whiteSpace: 'pre-line' }}>{scanStartError}</p>
           </div>
         )}
         <div className="webcare-scan-heading">
@@ -980,9 +980,11 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
           {!detail && !loading && !report.error && <p>{__('Choose a scope above to run your first scan. You can review the results before making changes.', 'webcare-pro-security')}</p>}
           {detail && <>
             {timestamp && <p>{formatTelemetryDateFull(timestamp)}</p>}
-            <p>{__('Fully checked', 'webcare-pro-security')} {currentScan.coverage?.complete_files ?? '—'} · {__('Checks completed', 'webcare-pro-security')} {detail.diagnostics?.engines_completed ?? '—'} · {__('Open findings', 'webcare-pro-security')} {detail.status_counts.open ?? '—'}</p>
+            <p>{__('Fully checked', 'webcare-pro-security')} {currentScan.coverage?.complete_files ?? '—'}{(currentScan.coverage?.reused_verified_bytes ?? 0) > 0 && <> · {__('Verified unchanged', 'webcare-pro-security')} {currentScan.coverage.reused_verified_bytes}</>}{(currentScan.coverage?.reused_metadata ?? 0) > 0 && <> · {__('Reused metadata', 'webcare-pro-security')} {currentScan.coverage.reused_metadata}</>} · {__('Checks completed', 'webcare-pro-security')} {detail.diagnostics?.engines_completed ?? '—'} · {__('Open findings', 'webcare-pro-security')} {detail.status_counts.open ?? '—'}</p>
             {!outcome.complete && outcome.state !== 'running' && <p className="webcare-report-notice">
-              {__('Some checks could not be confirmed. Open the report to see what needs another scan.', 'webcare-pro-security')}
+              {allFilesVerifiedWithReuse(currentScan, detail)
+                ? __('No files were skipped or failed. Unchanged files matched verified content hashes from an earlier scan.', 'webcare-pro-security')
+                : __('Some checks could not be confirmed. Open the report to see what needs another scan.', 'webcare-pro-security')}
             </p>}
             <div className="webcare-report-actions">
               <a className="webcare-btn webcare-btn-secondary" href={reportLink(currentScan.id)}>{__('Open full report', 'webcare-pro-security')}</a>

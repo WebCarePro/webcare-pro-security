@@ -251,6 +251,28 @@ final class ScanController extends AbstractApiController {
         return self::queue_scan($request, true);
     }
 
+    private static function storage_unavailable_message(): string {
+        $server = isset($_SERVER['SERVER_SOFTWARE']) && is_string($_SERVER['SERVER_SOFTWARE'])
+            ? strtolower(sanitize_text_field(wp_unslash($_SERVER['SERVER_SOFTWARE'])))
+            : '';
+
+        if (str_contains($server, 'nginx')) {
+            return __(
+                "The scanner needs a private folder that Nginx cannot serve publicly.\nOption 1 (recommended, works in Strict Local Mode): Set WEBCARE_WAF_STORAGE_DIR in wp-config.php to a writable, site-specific folder outside the web root (for example /var/lib/webcare-site).\nOption 2 (uploads folder): Add \"location ^~ /wp-content/uploads/webcare-pro-security/ { deny all; return 403; }\" to your Nginx server block and reload Nginx. Note: verifying webroot denial requires Strict Local Mode to be off so the site can check its own URL.",
+                'webcare-pro-security'
+            );
+        }
+
+        if (str_contains($server, 'caddy')) {
+            return __(
+                "The scanner needs a private folder that Caddy cannot serve publicly.\nOption 1 (recommended, works in Strict Local Mode): Set WEBCARE_WAF_STORAGE_DIR in wp-config.php to a writable, site-specific folder outside the web root.\nOption 2 (uploads folder): Add a Caddy rule returning 403 for /wp-content/uploads/webcare-pro-security/* and reload Caddy. Note: verifying webroot denial requires Strict Local Mode to be off so the site can check its own URL.",
+                'webcare-pro-security'
+            );
+        }
+
+        return __('The scanner needs a private folder. Ask your host to check write access, disk space and PHP directory restrictions. On a new installation, set WEBCARE_WAF_STORAGE_DIR to a site-specific folder outside the web root.', 'webcare-pro-security');
+    }
+
     private static function queue_scan(\WP_REST_Request $request, bool $scheduled) {
         if (!(defined('WEBCAREPROSCAN_TESTING') ? (bool) WEBCAREPROSCAN_TESTING : false)) {
             if (function_exists('ignore_user_abort')) {
@@ -367,7 +389,7 @@ final class ScanController extends AbstractApiController {
         if (!$ready) {
             return new \WP_Error(
                 'scan_storage_unavailable',
-                __('The scanner needs a private folder. Ask your host to check write access, disk space and PHP directory restrictions. On a new installation, set WEBCARE_WAF_STORAGE_DIR to a site-specific folder outside the web root.', 'webcare-pro-security'),
+                self::storage_unavailable_message(),
                 ['status' => 503]
             );
         }
