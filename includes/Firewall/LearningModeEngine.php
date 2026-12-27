@@ -327,7 +327,8 @@ class LearningModeEngine {
                     self::WINDOW_NAMESPACE,
                     $route_key . ':' . $profile['window_id'],
                     $profile['benign_count'],
-                    $profile['window_expires']
+                    $profile['window_expires'],
+                    $route_key === 'rest:wp/v2'
                 );
                 if ($progress === null) {
                     return;
@@ -358,7 +359,21 @@ class LearningModeEngine {
         // Only flag option updates if new params were discovered or graduation status shifted
         $params_changed = count($p['learned_params']) > $prev_param_count;
         $status_changed = ($p['status'] !== $prev_status);
-        $should_save = $new || $params_changed || $status_changed || ($progress > 0 && $progress % 20 === 0);
+        // Use a private window checkpoint for routine counts. Keep semantic changes in MySQL.
+        $periodic = $progress > 0 && $progress % 20 === 0;
+        if ($periodic && !$new && !$params_changed && !$status_changed && $route_key === 'rest:wp/v2') {
+            try {
+                $periodic = !FastLocalStore::save_local_count(
+                    self::WINDOW_NAMESPACE,
+                    $route_key . ':' . $profile['window_id'],
+                    $progress,
+                    $profile['window_expires']
+                );
+            } catch (\RuntimeException) {
+                // Keep the database checkpoint when private storage is unavailable.
+            }
+        }
+        $should_save = $new || $params_changed || $status_changed || $periodic;
 
         if (!$should_save) {
             return;
@@ -462,6 +477,22 @@ class LearningModeEngine {
         }
 
         $profiles = self::with_pending_count($profiles);
+        // Display live progress only. A missing or expired counter cannot graduate a route.
+        $key = 'rest:wp/v2';
+        $saved = $profiles[$key] ?? null;
+        if (is_array($saved) && self::has_checkpoint($saved, $key, time())) {
+            try {
+                $count = FastLocalStore::local_count(self::WINDOW_NAMESPACE, $key . ':' . $saved['window_id']);
+                if (is_int($count) && $count > $saved['benign_count'] && $count <= PHP_INT_MAX - $saved['threat_count']) {
+                    $threshold = max(1, (int) self::get_settings()['graduation_threshold']);
+                    $profiles[$key]['benign_count'] = $count;
+                    $profiles[$key]['request_count'] = $count + $saved['threat_count'];
+                    $profiles[$key]['confidence'] = (int) min(100, $count / $threshold * 100);
+                }
+            } catch (\RuntimeException) {
+                // Retain the last confirmed database checkpoint.
+            }
+        }
         foreach ($profiles as &$profile) {
             unset($profile['window_id'], $profile['window_expires']);
             if (($profile['forced_status'] ?? '') === 'learning' && !self::is_forced_learning_active($profile)) {

@@ -22,6 +22,13 @@ final class RuntimeConfigCache {
 
     public const string FILENAME = 'runtime-config.json';
     private const int SCHEMA_VERSION = 1;
+    // The compiler emits a flat, fixed-size set of flags and timestamps.
+    private const int MAX_SNAPSHOT_BYTES = 4096;
+    private const array SNAPSHOT_FLAGS = [
+        'waf_enabled', 'velocity_shield_enabled', 'form_spam_enabled',
+        'egress_firewall_enabled', 'ghost_trap_enabled', 'prompt_guard_enabled',
+        'script_monitor_enabled', 'security_headers_enabled',
+    ];
 
     /**
      * Fixed settings used on public reads and form submissions. Keep large rule sets,
@@ -338,18 +345,30 @@ final class RuntimeConfigCache {
             return null;
         }
 
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
-        $raw = @file_get_contents($path);
-        if (!is_string($raw) || $raw === '' || !json_validate($raw)) {
+        // Read one extra byte so an oversized file cannot masquerade as a valid prefix.
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Bounded local runtime snapshot.
+        $raw = @file_get_contents($path, false, null, 0, self::MAX_SNAPSHOT_BYTES + 1);
+        if (!is_string($raw) || $raw === '' || strlen($raw) > self::MAX_SNAPSHOT_BYTES) {
             return null;
         }
 
-        $data = json_decode($raw, true);
-        if (!is_array($data) || (int) ($data['version'] ?? 0) !== self::SCHEMA_VERSION) {
+        $data = json_decode($raw, true, 3);
+        if (!is_array($data) || ($data['version'] ?? null) !== self::SCHEMA_VERSION
+            || count($data) !== count(self::SNAPSHOT_FLAGS) + 5
+            || !is_int($data['compiled_at'] ?? null)
+            || !is_int($data['waf_learning_until'] ?? null)
+            || !is_int($data['safe_mode_paused_until'] ?? null)
+            || !in_array($data['waf_mode'] ?? null, ['enabled', 'disabled', 'learning'], true)
+        ) {
             return null;
         }
+        foreach (self::SNAPSHOT_FLAGS as $flag) {
+            if (!is_bool($data[$flag] ?? null)) {
+                return null;
+            }
+        }
 
-        self::$memoized = ($data['waf_mode'] ?? '') === 'learning'
+        self::$memoized = $data['waf_mode'] === 'learning'
             ? SettingsManager::apply_learning_deadline($data)
             : $data;
         return self::$memoized;
@@ -406,7 +425,7 @@ final class RuntimeConfigCache {
         ];
 
         $json_body = wp_json_encode($snapshot);
-        if (!is_string($json_body)) {
+        if (!is_string($json_body) || strlen($json_body) > self::MAX_SNAPSHOT_BYTES) {
             return false;
         }
 

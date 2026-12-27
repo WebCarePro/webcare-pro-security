@@ -417,10 +417,10 @@ final readonly class PrivacyGate {
      *
      * @param false|array<string, mixed>|\WP_Error $preempt
      * @param array<string, mixed>                 $parsed_args
-     * @param string                               $url
+     * @param mixed                                $url
      * @return false|array<string, mixed>|\WP_Error
      */
-    public static function filter_plugin_http_request(mixed $preempt, array $parsed_args, string $url): mixed {
+    public static function filter_plugin_http_request(mixed $preempt, array $parsed_args, mixed $url): mixed {
         if ($preempt !== false) {
             return $preempt;
         }
@@ -429,7 +429,8 @@ final readonly class PrivacyGate {
             return $preempt;
         }
 
-        if (self::is_same_origin_loopback($url)) {
+        // WordPress runs this shared filter before validating third-party URLs.
+        if (is_string($url) && self::is_same_origin_loopback($url)) {
             return $preempt;
         }
 
@@ -437,7 +438,7 @@ final readonly class PrivacyGate {
             return $preempt;
         }
 
-        $parsed = wp_parse_url($url);
+        $parsed = is_string($url) ? wp_parse_url($url) : false;
         $host   = (is_array($parsed) && !empty($parsed['host'])) ? strtolower((string) $parsed['host']) : 'unknown';
 
         self::record_outbound_event('runtime_guard', $host, false, 'blocked_by_strict_local_safety_net');

@@ -143,7 +143,7 @@ final class FastLocalStore {
      * Only the worker that creates a missing entry may credit the checkpoint.
      * An ambiguous result must never be retried as a second observation.
      */
-    public static function increment_from_checkpoint(string $namespace, string $key, int $saved, int $expires): ?int {
+    public static function increment_from_checkpoint(string $namespace, string $key, int $saved, int $expires, bool $recover_local = false): ?int {
         $ttl = $expires - time();
         if ($ttl < 1 || $ttl > DAY_IN_SECONDS || $saved < 0 || $saved >= PHP_INT_MAX) {
             return null;
@@ -158,6 +158,12 @@ final class FastLocalStore {
                 : wp_cache_incr($full_key, 1, self::CACHE_GROUP);
         } elseif (self::use_apcu()) {
             $success = true;
+            if ($recover_local && !\apcu_exists($full_key)) {
+                $floor = self::shard_get($full_key, null);
+                if (is_int($floor) && $floor > $saved && $floor < PHP_INT_MAX) {
+                    $saved = $floor;
+                }
+            }
             $count = \apcu_add($full_key, $saved + 1, $ttl)
                 ? $saved + 1
                 : \apcu_inc($full_key, 1, $success, $ttl);
@@ -206,8 +212,8 @@ final class FastLocalStore {
         $cursor      = 0;
         if (is_file($cursor_path) && is_readable($cursor_path)) {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
-            $raw_cursor = trim((string) @file_get_contents($cursor_path));
-            if (ctype_digit($raw_cursor)) {
+            $raw_cursor = (string) @file_get_contents($cursor_path, false, null, 0, 3);
+            if (strlen($raw_cursor) <= 2 && ctype_digit($raw_cursor)) {
                 $cursor = ((int) $raw_cursor) % self::SHARD_COUNT;
             }
         }
@@ -242,9 +248,8 @@ final class FastLocalStore {
                         }
                     }
                     $delta = $before - count($entries);
-                    if ($delta > 0) {
+                    if ($delta > 0 && self::write_shard_to_handle($fh, $entries)) {
                         $removed += $delta;
-                        self::write_shard_to_handle($fh, $entries);
                     }
                     @flock($fh, LOCK_UN);
                 }
@@ -343,6 +348,27 @@ final class FastLocalStore {
         return 'wcp_' . $site_scope . '_' . $ns . '_' . sha1($key);
     }
 
+    /** Persist only bounded, window-specific counts. Shared cache installations keep the shared checkpoint. */
+    public static function save_local_count(string $namespace, string $key, int $count, int $expires): bool {
+        $ttl = $expires - time();
+        if ($ttl < 1 || $ttl > DAY_IN_SECONDS || $count < 1 || self::use_ext_object_cache()) {
+            return false;
+        }
+        // The file counter already committed this increment under the shard lock.
+        return !self::use_apcu() || self::shard_set(self::build_key($namespace, $key), $count, $ttl);
+    }
+
+    public static function local_count(string $namespace, string $key): ?int {
+        if (self::use_ext_object_cache()) {
+            return null;
+        }
+        $value = self::get($namespace, $key);
+        if ($value === null && self::use_apcu()) {
+            $value = self::shard_get(self::build_key($namespace, $key), null);
+        }
+        return is_int($value) && $value > 0 ? $value : null;
+    }
+
     private static function use_ext_object_cache(): bool {
         if (self::$force_file_tier_for_testing) {
             return false;
@@ -386,8 +412,8 @@ final class FastLocalStore {
                 $entries = self::read_shard_from_handle($fh);
                 @flock($fh, LOCK_UN);
                 if (isset($entries[$full_key]) && is_array($entries[$full_key])) {
-                    $exp = (int) ($entries[$full_key]['exp'] ?? 0);
-                    if ($exp > time()) {
+                    $exp = $entries[$full_key]['exp'] ?? null;
+                    if (is_int($exp) && $exp > time()) {
                         return $entries[$full_key]['v'] ?? $default;
                     }
                 }
@@ -536,7 +562,7 @@ final class FastLocalStore {
     private static function read_shard_from_handle($fh): array {
         rewind($fh);
         $raw = stream_get_contents($fh, self::MAX_SHARD_BYTES + 1);
-        if (!is_string($raw) || $raw === '' || strlen($raw) > self::MAX_SHARD_BYTES || !json_validate($raw)) {
+        if (!is_string($raw) || $raw === '' || strlen($raw) > self::MAX_SHARD_BYTES) {
             return [];
         }
         $decoded = json_decode($raw, true);
